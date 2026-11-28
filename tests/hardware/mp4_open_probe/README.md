@@ -24,7 +24,9 @@ also appear with the returned handle in the opt-in persistent diagnostic log.
 an open callback-backed file, and calls ExitProcess(0). The runtime must log
 `PROCESS_EXIT_WITH_LIVE_MP4_HANDLES native_process_exit=1 guest_callbacks_skipped=1`
 and terminate the native title. Guest close/free callbacks detect and report
-unexpected invocation after the exit request. This case must not be described
+unexpected invocation after the exit request. The leak guest retains its report
+descriptor so those callbacks can still append a FAIL record; the native
+process exit closes the descriptor. This case must not be described
 as ordinary in-process cleanup: `load_process_close` must not run afterward.
 Require a direct return to HOME/A Start without a software-error dialog; the
 guard marker alone does not establish a clean native exit.

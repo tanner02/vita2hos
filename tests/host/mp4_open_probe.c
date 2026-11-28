@@ -47,6 +47,7 @@ int main(int argc,char **argv)
     assert(SceMp4_finish()<0 && exit_expected && pool_live && !source.closes && !frees);
     /* Source-model cleanup only. The native title must exit without these
      * callbacks; actual process termination is verified separately on Switch. */
+    assert(report_fd>=0 && !sceIoClose(report_fd));report_fd=-1;
     exit_expected=false;unsigned count=0;
     for(unsigned i=0;i<MP4_FILES;++i)if(files[i].state==LIVE){++count;assert(!sceMp4CloseFile(files[i].handle));}
     assert(count==1 && !SceMp4_finish());

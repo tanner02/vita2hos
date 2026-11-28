@@ -119,8 +119,8 @@ int module_start(unsigned argc,const void *argv)
     REQUIRE("leak_open",h && (int32_t)h>0,h);
     REQUIRE("leak_before_exit",pool_live && allocations==1 && !frees && source.opens==1 && !source.closes && guards(),allocations);
     exit_expected=true;
-    if(sceIoClose(report_fd)<0)++failed;
-    report_fd=-1;
+    /* Keep the descriptor usable if a broken host teardown invokes a guest
+     * callback after this exit request. Horizon closes it with the process. */
     sceKernelExitProcess(failed?1:0);return failed?1:0;
 #else
     REQUIRE("null_path",!sceMp4OpenFile(NULL,NULL,NULL,0,0,0,0),0);

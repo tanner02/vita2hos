@@ -127,3 +127,14 @@ raw ExitProcess SVC caused a software-error dialog. Guarded native exits now
 use libnx's applet exit continuation before the fallback SVC; this skips guest
 teardown and libc destructors while allowing AM to close the title. The owned
 probe must verify both the marker and an error-free return to HOME.
+
+Runtime 69023c1 repeated the 23-check normal batch with process/launch/cleanup
+zero and HOME/A Start. Two retained-handle runs reached the MP4 guard and applet
+exit continuation, then returned directly to HOME without an error dialog or
+ordinary load_process_close. The second keeps the diagnostic report descriptor
+open until process termination, so unexpected guest close/free callbacks can
+still append FAIL records. All three records passed. Original payloads and
+settings were restored by readback; shader cache was preserved. These tests
+exercise the owned guest ABI and implementation, not Sony provider equivalence
+or video playback. Other retained-resource guards share the helper but were
+not independently triggered in these runs.
