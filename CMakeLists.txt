@@ -102,6 +102,7 @@ add_executable(vita2hos
     source/mp4_movie.c
     source/mp4_samples.c
     source/mp4_avc.c
+    source/mp4_audio.c
     source/video_frame.c
     source/modules/SceMp4.c
     source/missing_import_stubs.cpp

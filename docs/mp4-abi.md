@@ -138,3 +138,39 @@ settings were restored by readback; shader cache was preserved. These tests
 exercise the owned guest ABI and implementation, not Sony provider equivalence
 or video playback. Other retained-resource guards share the helper but were
 not independently triggered in these runs.
+
+
+## Retained codec configuration
+
+The internal session API now copies avcC or MPEG-4 audio DecoderSpecificInfo
+into an independently retained configuration object. It validates the one-based
+sample-description index, preserves sample cursors, uses the copied allocator
+and shares the 64-object / 16-MiB payload budget with media packets. Configs
+survive successful or failed file closure and can be released concurrently.
+A reentrant CloseFile that encounters a busy session preserves its live handle
+so that an actual close remains possible after the callback returns.
+
+The audio reader accepts version-zero ISO mp4a entries and bounded ES (03),
+DecoderConfig (04) and optional DecoderSpecificInfo (05) descriptors. It handles
+1–4-byte descriptor lengths and the optional ES dependency/URL/OCR fields,
+checks each nested parent, rejects duplicate known descriptors and caps the
+ESDS payload at 1 MiB / 65536 descriptors. Unknown descriptors stay within their
+parent; QuickTime version 1/2, wave nesting and encrypted entries are unsupported.
+Its extraction shape is corroborated by the pinned
+[FFmpeg 8.0.1 ISO media parser](https://github.com/FFmpeg/FFmpeg/blob/n8.0.1/libavformat/isom.c).
+No FFmpeg parsing implementation was copied.
+
+AudioSpecificConfig is retained verbatim, without interpreting its effective
+channels/rate, object type extensions, SBR or program configuration. Container
+audio fields are not a decoder support promise. In particular, object type 40
+is MPEG-4 audio, which also covers formats other than AAC. MPEG audio entries
+without DecoderSpecificInfo retain an empty config and their object-type metadata.
+
+Focused host ASan/UBSan/Werror and ARM32 QEMU UBSan checks cover malformed lengths,
+parent boundaries, short-read failures, output preservation, callback reentry,
+allocation failure/alignment, shared count/byte limits and concurrent release
+across failed close. Generated mono 44.1-kHz AAC, stereo 48-kHz AAC and combined
+H.264/AAC files compare every retained configuration byte after session closure
+with ffprobe extradata. This is host integration evidence, not Switch execution,
+private Sony structure conformance or native AAC decoding. No new guest
+streaming exports or normal MP4 sysmodule availability are enabled by this change.

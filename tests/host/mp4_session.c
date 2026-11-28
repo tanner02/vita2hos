@@ -7,14 +7,17 @@
 #include "../../source/mp4_movie.c"
 #include "../../source/mp4_samples.c"
 #include "../../source/mp4_input.c"
+#include "../../source/mp4_avc.c"
+#include "../../source/mp4_audio.c"
 #include "../../source/mp4_session.c"
 #include "mp4_session_fixture.h"
+#include "mp4_codec_fixture.h"
 
 typedef struct {atomic_uint attempts,allocated,freed;unsigned fail;bool misalign;} Memory;
 typedef struct {
-    unsigned char data[sizeof(fixture)+16];uint64_t size;
+    unsigned char data[2048];uint64_t size,payload_start,fail_offset;
     unsigned opens,closes,payload_reads;int open_error,close_error;
-    bool fail_all,fail_payload,recursive,fast;Mp4Session **owner;
+    bool fail_all,fail_payload,fail_config,recursive,fast;Mp4Session **owner;
 } File;
 static void *memory_allocate(void *object,uint32_t alignment,uint32_t size)
 {
@@ -37,6 +40,7 @@ static void recurse(File *f)
     assert(mp4_session_reset(*f->owner,0)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
     assert(!mp4_session_movie(*f->owner));
+    Mp4CodecConfig *config=NULL;assert(mp4_session_codec_config(*f->owner,0,1,&config)==MP4_SESSION_BUSY && !config);
 }
 static int file_open(void *object,const char *path)
 {
@@ -51,8 +55,8 @@ static int file_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
     File *f=object;recurse(f);
     assert(offset<=f->size && size<=f->size-offset);
-    if(f->fail_all)return -1;
-    if(offset>=FIXTURE_PAYLOAD) {++f->payload_reads;if(f->fail_payload)return 0;}
+    if(f->fail_all || (f->fail_config && offset==f->fail_offset))return -1;
+    if(offset>=f->payload_start) {++f->payload_reads;if(f->fail_payload)return 0;}
     uint32_t n=f->fast?size:size>7?7:size;
     memset(data,0x47,n);
     if(offset<sizeof(f->data)) {
@@ -62,7 +66,7 @@ static int file_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
     }
     return (int)n;
 }
-static void init(File *f) {memset(f,0,sizeof(*f));memcpy(f->data,fixture,sizeof(fixture));f->size=sizeof(fixture);}
+static void init(File *f) {memset(f,0,sizeof(*f));memcpy(f->data,fixture,sizeof(fixture));f->size=sizeof(fixture);f->payload_start=FIXTURE_PAYLOAD;}
 static Mp4SessionResult open_file(File *f,Memory *m,Mp4Session **out)
 {
     SceAvPlayerFileReplacement io={f,file_open,file_close,file_read,file_size};
@@ -150,9 +154,113 @@ static void concurrent_releases(void)
     }
 }
 static void store32(unsigned char *p,uint32_t n) {p[0]=n>>24;p[1]=n>>16;p[2]=n>>8;p[3]=n;}
-int main(void)
+typedef struct {const unsigned char *file,*config;size_t size,config_size;uint32_t payload;} CodecCase;
+static const CodecCase codec_cases[]={
+    {codec_avc,config_avc,sizeof(codec_avc),sizeof(config_avc),CODEC_AVC_PAYLOAD},
+    {codec_audio,config_audio,sizeof(codec_audio),sizeof(config_audio),CODEC_AUDIO_PAYLOAD},
+    {codec_audio_nodsi,config_audio_nodsi,sizeof(codec_audio_nodsi),0,CODEC_AUDIO_NODSI_PAYLOAD}
+};
+static void codec_init(File *f,unsigned index)
 {
-    failure_tests();lifetime_tests();concurrent_releases();
+    init(f);const CodecCase *c=&codec_cases[index];assert(c->size<=sizeof(f->data));
+    memcpy(f->data,c->file,c->size);f->size=c->size;f->payload_start=c->payload;
+}
+typedef struct {Mp4CodecConfig **configs;unsigned first,last;} CodecReleases;
+static void *codec_release_worker(void *object)
+{
+    CodecReleases *r=object;for(unsigned i=r->first;i<r->last;++i)mp4_codec_config_release(&r->configs[i]);return NULL;
+}
+static void codec_tests(void)
+{
+    File f;init(&f);Memory m={0};Mp4Session *s=NULL;Mp4CodecConfig *invalid=(void *)1;
+    assert(open_file(&f,&m,&s)==MP4_SESSION_OK);
+    assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_UNSUPPORTED && invalid==(void *)1);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK);balance(&m);
+    for(unsigned index=0;index<3;++index) {
+        codec_init(&f,index);memset(&m,0,sizeof(m));const CodecCase *c=&codec_cases[index];
+        assert(open_file(&f,&m,&s)==MP4_SESSION_OK);f.recursive=true;f.owner=&s;
+        for(unsigned bad=0;bad<3;++bad) {
+            assert(mp4_session_codec_config(s,bad==2?1:0,bad==0?0:bad==1?2:1,&invalid)==MP4_SESSION_INVALID && invalid==(void *)1);
+        }
+        Mp4CodecConfig *configs[63]={0};
+        assert(mp4_session_codec_config(s,0,1,&configs[0])==MP4_SESSION_OK);
+        Mp4CodecView v;assert(mp4_codec_config_view(configs[0],&v));
+        assert(v.track==0 && v.description_index==1 && v.size==c->config_size && !memcmp(v.data,c->config,v.size));
+        if(!index)assert(v.kind==MP4_CODEC_AVC && v.metadata.avc.width==320 && v.metadata.avc.height==240 && v.metadata.avc.nal_length_size==4);
+        else assert(v.kind==MP4_CODEC_MPEG4_AUDIO && v.metadata.audio.channels==2 && v.metadata.audio.object_type==(index==1?0x40:0x6b));
+        m.fail=atomic_load(&m.attempts)+1;
+        assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_MEMORY && invalid==(void *)1);m.fail=0;
+        m.misalign=true;assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_MEMORY && invalid==(void *)1);m.misalign=false;
+        if(v.size) {
+            f.fail_offset=index?v.metadata.audio.data_offset:v.metadata.avc.data_offset;f.fail_config=true;
+            assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_IO_ERROR && invalid==(void *)1);f.fail_config=false;
+        }
+        Mp4Packet *packets[2]={0};assert(mp4_session_read(s,0,&packets[0])==MP4_SESSION_OK);view(packets[0],0);
+        for(unsigned i=1;i<63;++i)assert(mp4_session_codec_config(s,0,1,&configs[i])==MP4_SESSION_OK);
+        assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_LIMIT && invalid==(void *)1);
+        mp4_codec_config_release(&configs[1]);assert(mp4_session_codec_config(s,0,1,&configs[1])==MP4_SESSION_OK);
+        Mp4Packet *next=(void *)1;assert(mp4_session_read(s,0,&next)==MP4_SESSION_LIMIT && next==(void *)1);
+        mp4_codec_config_release(&configs[2]);assert(mp4_session_read(s,0,&packets[1])==MP4_SESSION_OK);view(packets[1],1);
+        /* Immutable copies remain while release threads race a failed close. */
+        f.close_error=-1;CodecReleases a={configs,1,32},b={configs,32,63};pthread_t one,two;
+        assert(!pthread_create(&one,NULL,codec_release_worker,&a) && !pthread_create(&two,NULL,codec_release_worker,&b));
+        assert(mp4_session_close(&s)==MP4_SESSION_IO_ERROR && !s && f.closes==1);
+        memset(f.data,0,sizeof(f.data));
+        assert(!pthread_join(one,NULL) && !pthread_join(two,NULL));
+        assert(mp4_codec_config_view(configs[0],&v) && v.size==c->config_size && !memcmp(v.data,c->config,v.size));
+        view(packets[0],0);view(packets[1],1);mp4_packet_release(&packets[0]);mp4_packet_release(&packets[1]);
+        mp4_codec_config_release(&configs[0]);mp4_codec_config_release(&configs[0]);mp4_codec_config_release(NULL);balance(&m);
+    }
+    /* Real aggregate bytes: two 8-MiB packets fit only after a held 2-byte
+     * audio config is released. Failure must leave the second cursor intact. */
+    codec_init(&f,1);memset(&m,0,sizeof(m));f.fast=true;
+    store32(f.data+CODEC_AUDIO_SIZES,8u<<20);store32(f.data+CODEC_AUDIO_SIZES+4,8u<<20);
+    f.size=CODEC_AUDIO_PAYLOAD+(16u<<20);store32(f.data+CODEC_AUDIO_PAYLOAD-8,(uint32_t)(f.size-CODEC_AUDIO_PAYLOAD+8));
+    assert(open_file(&f,&m,&s)==MP4_SESSION_OK);Mp4CodecConfig *config=NULL;
+    assert(mp4_session_codec_config(s,0,1,&config)==MP4_SESSION_OK);Mp4Packet *large[2]={0};
+    assert(mp4_session_read(s,0,&large[0])==MP4_SESSION_OK);
+    assert(mp4_session_read(s,0,&large[1])==MP4_SESSION_LIMIT && !large[1]);
+    mp4_codec_config_release(&config);assert(mp4_session_read(s,0,&large[1])==MP4_SESSION_OK);
+    Mp4PacketView pv;assert(mp4_packet_view(large[1],&pv) && pv.sample.dts==10 && pv.sample.offset==CODEC_AUDIO_PAYLOAD+(8u<<20));
+    assert(mp4_session_codec_config(s,0,1,&invalid)==MP4_SESSION_LIMIT && invalid==(void *)1);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK);mp4_packet_release(&large[0]);mp4_packet_release(&large[1]);balance(&m);
+}
+typedef struct {FILE *stream;} RealSource;
+static int real_open(void *object,const char *path)
+{
+    RealSource *f=object;f->stream=fopen(path,"rb");return f->stream?0:-1;
+}
+static int real_close(void *object){RealSource *f=object;int result=fclose(f->stream);f->stream=NULL;return result;}
+static uint64_t real_size(void *object)
+{
+    RealSource *f=object;if(fseeko(f->stream,0,SEEK_END))return 0;
+    off_t size=ftello(f->stream);return size<0?0:(uint64_t)size;
+}
+static int real_read(void *object,uint8_t *out,uint64_t offset,uint32_t size)
+{
+    RealSource *f=object;if(offset>INT64_MAX || size>INT32_MAX || fseeko(f->stream,(off_t)offset,SEEK_SET))return -1;
+    size_t n=fread(out,1,size,f->stream);return ferror(f->stream)?-1:(int)n;
+}
+static int real_configs(const char *path)
+{
+    RealSource f={0};SceAvPlayerFileReplacement io={&f,real_open,real_close,real_read,real_size};Mp4Session *s=NULL;
+    assert(mp4_session_open(path,&io,NULL,&s)==MP4_SESSION_OK);const Mp4Movie *movie=mp4_session_movie(s);
+    unsigned count=movie->track_count;assert(count<=MP4_MAX_TRACKS);Mp4CodecConfig *configs[MP4_MAX_TRACKS]={0};
+    for(unsigned i=0;i<count;++i)assert(mp4_session_codec_config(s,i,1,&configs[i])==MP4_SESSION_OK);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK && !f.stream);
+    for(unsigned i=0;i<count;++i) {
+        Mp4CodecView v;assert(mp4_codec_config_view(configs[i],&v));
+        printf("CONFIG %u %u %u %u ",i,(unsigned)v.kind,v.sample_entry,v.size);
+        const unsigned char *data=v.data;for(unsigned j=0;j<v.size;++j)printf("%02x",data[j]);
+        if(!v.size)printf("-");
+        putchar('\n');mp4_codec_config_release(&configs[i]);
+    }
+    return 0;
+}
+int main(int argc,char **argv)
+{
+    if(argc==2)return real_configs(argv[1]);
+    assert(argc==1);failure_tests();lifetime_tests();concurrent_releases();codec_tests();
     File f;init(&f);Memory m={0};Mp4Session *s=NULL;
     store32(f.data+FIXTURE_SIZES,(16u<<20)+1);
     f.size=FIXTURE_PAYLOAD+(16u<<20)+1+5;store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));

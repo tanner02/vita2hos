@@ -21,11 +21,17 @@ struct Mp4Packet {
     uint32_t track;
     unsigned char data[];
 };
+struct Mp4CodecConfig {
+    Mp4Session *owner;
+    Mp4CodecView view;
+    unsigned char data[];
+};
 #if UINTPTR_MAX==UINT32_MAX
 _Static_assert(sizeof(Mp4Allocator)==12,"MP4 allocator ABI");
 #endif
 _Static_assert(sizeof(Mp4Session)<UINT32_MAX,"allocator size transport");
 _Static_assert(sizeof(Mp4Packet)+BYTE_LIMIT<=UINT32_MAX,"packet allocation size transport");
+_Static_assert(sizeof(Mp4CodecConfig)+BYTE_LIMIT<=UINT32_MAX,"config allocation size transport");
 static void *default_allocate(void *object,uint32_t alignment,uint32_t size)
 {
     (void)object;(void)alignment;return malloc(size);
@@ -119,6 +125,53 @@ Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)
     if(s->busy)return MP4_SESSION_BUSY;
     if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
     memset(&s->cursors[track],0,sizeof(s->cursors[track]));return MP4_SESSION_OK;
+}
+Mp4SessionResult mp4_session_codec_config(Mp4Session *s,uint32_t track,uint32_t index,Mp4CodecConfig **out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4Box description;Mp4CodecView view={.track=track,.description_index=index};
+    Mp4SessionResult result=sample_result(mp4_sample_description(&s->samples[track],index,&description));
+    if(result!=MP4_SESSION_OK)goto done;
+    view.sample_entry=description.type;uint64_t offset;
+    if(description.type==MP4_FOURCC('a','v','c','1') || description.type==MP4_FOURCC('a','v','c','3')) {
+        view.kind=MP4_CODEC_AVC;
+        result=sample_result(mp4_avc_config(&s->input.reader,&description,&view.metadata.avc));
+        offset=view.metadata.avc.data_offset;view.size=view.metadata.avc.data_size;
+    } else if(description.type==MP4_FOURCC('m','p','4','a')) {
+        view.kind=MP4_CODEC_MPEG4_AUDIO;
+        result=sample_result(mp4_audio_config(&s->input.reader,&description,&view.metadata.audio));
+        offset=view.metadata.audio.data_offset;view.size=view.metadata.audio.data_size;
+    } else {result=MP4_SESSION_UNSUPPORTED;goto done;}
+    if(result!=MP4_SESSION_OK)goto done;
+    if(view.size>BYTE_LIMIT || atomic_load(&s->bytes)>BYTE_LIMIT-view.size || atomic_load(&s->packets)>=PACKET_LIMIT) {
+        result=MP4_SESSION_LIMIT;goto done;
+    }
+    Mp4CodecConfig *config=allocate(&s->allocator,_Alignof(Mp4CodecConfig),sizeof(*config)+view.size);
+    if(!config) {result=MP4_SESSION_MEMORY;goto done;}
+    if(view.size && !s->input.reader.read_at(s->input.reader.context,offset,config->data,view.size)) {
+        s->allocator.deallocate(s->allocator.object,config);result=MP4_SESSION_IO_ERROR;goto done;
+    }
+    view.data=config->data;config->view=view;config->owner=s;
+    atomic_fetch_add(&s->bytes,view.size);atomic_fetch_add(&s->packets,1);atomic_fetch_add(&s->references,1);
+    *out=config;
+done:
+    s->busy=false;return result;
+}
+bool mp4_codec_config_view(const Mp4CodecConfig *config,Mp4CodecView *out)
+{
+    if(!config || !out)return false;
+    *out=config->view;return true;
+}
+void mp4_codec_config_release(Mp4CodecConfig **owner)
+{
+    if(!owner || !*owner)return;
+    Mp4CodecConfig *config=*owner;*owner=NULL;
+    Mp4Session *s=config->owner;uint32_t size=config->view.size;
+    s->allocator.deallocate(s->allocator.object,config);
+    atomic_fetch_sub(&s->bytes,size);atomic_fetch_sub(&s->packets,1);drop_reference(s);
 }
 bool mp4_packet_view(const Mp4Packet *packet,Mp4PacketView *out)
 {

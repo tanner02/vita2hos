@@ -141,7 +141,13 @@ EXPORT(SceMp4,0x920623C8,int,sceMp4CloseFile,uint32_t handle)
      * error family. Do not invent MP4 error constants. */
     if(!f)return -1;
     Mp4SessionResult result=mp4_session_close(&f->session);
-    mutexLock(&files_guard);memset(slot,0,sizeof(*slot));mutexUnlock(&files_guard);drop_file(f);
+    mutexLock(&files_guard);
+    if(result==MP4_SESSION_BUSY)slot->state=LIVE;
+    else memset(slot,0,sizeof(*slot));
+    mutexUnlock(&files_guard);
+    /* A callback may try to close its busy session. Its ownership was not
+     * consumed, so keep the handle available for a later real close. */
+    if(result!=MP4_SESSION_BUSY)drop_file(f);
     return result==MP4_SESSION_OK?0:-1;
 }
 int SceMp4_finish(void)

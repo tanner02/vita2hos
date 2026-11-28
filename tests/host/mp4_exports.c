@@ -12,6 +12,8 @@
 #include "../../source/mp4_movie.c"
 #include "../../source/mp4_samples.c"
 #include "../../source/mp4_input.c"
+#include "../../source/mp4_avc.c"
+#include "../../source/mp4_audio.c"
 #include "../../source/mp4_session.c"
 #include "../../source/modules/SceMp4.c"
 #include "../../source/module.c"
@@ -41,7 +43,8 @@ int sceIoGetstatByFd(SceUID fd,SceIoStat *info)
 }
 typedef struct {
     atomic_uint opens,closes,allocations,frees;
-    bool bad_allocation,readonly_allocation,failed_open,failed_close,reenter,mutate;
+    bool bad_allocation,readonly_allocation,failed_open,failed_close,reenter,mutate,close_on_read,close_on_allocate;
+    unsigned busy_closes;
     uint32_t handle;SceAvPlayerFileReplacement *original;
 } Source;
 static int source_open(void *object,const char *path)
@@ -62,13 +65,16 @@ static int source_close(void *object)
 }
 static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
-    (void)object;assert(offset<=sizeof(fixture) && size<=sizeof(fixture)-offset);
+    Source *s=object;
+    if(s->close_on_read){assert(sceMp4CloseFile(s->handle)<0 && SceMp4_finish()<0);++s->busy_closes;}
+    assert(offset<=sizeof(fixture) && size<=sizeof(fixture)-offset);
     unsigned n=size>5?5:size;memcpy(data,fixture+(size_t)offset,n);return (int)n;
 }
 static uint64_t source_size(void *object){(void)object;return sizeof(fixture);}
 static void *source_allocate(void *object,uint32_t alignment,uint32_t size)
 {
     Source *s=object;assert(alignment<=_Alignof(max_align_t));
+    if(s->close_on_allocate){assert(sceMp4CloseFile(s->handle)<0 && SceMp4_finish()<0);++s->busy_closes;}
     if(s->bad_allocation)return (void *)1;
     if(s->readonly_allocation)return (void *)fixture;
     void *p=malloc(size);if(p)atomic_fetch_add(&s->allocations,1);return p;
@@ -118,7 +124,11 @@ int main(void)
     source.failed_open=false;source.mutate=true;source.original=&io;source.reenter=true;
     source.handle=opened("owned",&io,&a,0x11111111,2,3,4);assert(source.handle && SceMp4_finish()<0);
     assert(file_for(source.handle)->configuration[0]==0x11111111);
-    Mp4Packet *packet=NULL;assert(mp4_session_read(file_for(source.handle)->session,0,&packet)==MP4_SESSION_OK);
+    source.close_on_read=source.close_on_allocate=true;
+    Mp4File *owner=file_for(source.handle);
+    Mp4Packet *packet=NULL;assert(mp4_session_read(owner->session,0,&packet)==MP4_SESSION_OK);
+    assert(file_for(source.handle)==owner && source.busy_closes>=2 && !source.closes);
+    source.close_on_read=source.close_on_allocate=false;
     source.failed_close=true;assert(closed(source.handle)<0 && SceMp4_finish()<0);
     Mp4PacketView v;assert(mp4_packet_view(packet,&v) && v.sample.size==3 && !memcmp(v.data,"ONE",3));
     assert(closed(source.handle)<0);mp4_packet_release(&packet);
