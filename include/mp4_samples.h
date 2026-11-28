@@ -1,0 +1,45 @@
+#ifndef VITA2HOS_MP4_SAMPLES_H
+#define VITA2HOS_MP4_SAMPLES_H
+#include "mp4_movie.h"
+
+typedef struct { uint64_t offset; uint32_t count, stride; uint8_t version; } Mp4Table;
+typedef struct { uint64_t begin,end; } Mp4MediaRange;
+typedef struct {
+    Mp4Reader reader;
+    Mp4Table sizes,chunks,mapping,timing,composition,sync;
+    uint32_t sample_count,constant_size,description_count,media_count;
+    uint8_t compact_bits;
+    bool has_sync;
+    Mp4MediaRange media[64];
+} Mp4Samples;
+typedef struct {
+    uint32_t index,chunk,chunk_left,chunk_samples,description,mapping_index;
+    uint32_t timing_index,timing_left,delta,composition_index,composition_left;
+    uint32_t sync_index,next_sync;
+    uint64_t next_change,offset,dts;
+    int64_t composition_offset;
+} Mp4SampleCursor;
+typedef struct {
+    uint64_t offset,dts;
+    int64_t pts; /* media ticks, before track edits */
+    uint32_t size,duration,description_index;
+    bool sync;
+} Mp4Sample;
+typedef enum {
+    MP4_SAMPLE_OK,MP4_SAMPLE_END,MP4_SAMPLE_INVALID,MP4_SAMPLE_IO_ERROR,
+    MP4_SAMPLE_UNSUPPORTED,MP4_SAMPLE_LIMIT
+} Mp4SampleResult;
+
+/* Requires a validated, unmodified track from mp4_movie_read and a stable
+ * source. Nonfragmented self-contained tracks only; at most 64 media ranges,
+ * 64 data references and 2^22 samples/table entries. No payload buffering.
+ * Fragmented tables require a separate fragment iterator. Outputs unchanged
+ * on errors. Table values and totals are validated at open; individual sample
+ * extents are checked against mdat payloads by next, before exposing them. */
+Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out);
+/* Start/reset with an all-zero cursor; subsequently pass the unmodified cursor
+ * and samples returned by these APIs. Cursor/output unchanged on END/error.
+ * Description indices are one-based. Caller must resolve codec configs and
+ * apply edits before decoding/scheduling; no codec support is implied. */
+Mp4SampleResult mp4_sample_next(const Mp4Samples *samples,Mp4SampleCursor *cursor,Mp4Sample *out);
+#endif

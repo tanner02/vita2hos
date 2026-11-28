@@ -285,6 +285,26 @@ sample timing and edit lists must be processed before scheduling playback.
 Field references: https://developer.apple.com/documentation/quicktime-file-format/movie_header_atom
 and https://developer.apple.com/documentation/quicktime-file-format/track_header_atom .
 
+mp4_samples.c exercises the nonfragmented streaming sample cursor with owned
+fixtures: constant and variable stsz, 4/8/16-bit stz2, stco/co64 (sparse positions
+above 4 GiB), changing stsc runs, stts, signed/unsigned ctts, stss/absent sync,
+negative PTS, reset/end, missing/external references, malformed totals, and
+mdat payload containment. Every open/next read failure preserves output/state.
+No media payload is read by the cursor. Index opening bounds table sizes,
+checks reference/description indices and totals; sample extents are checked
+when emitted. Fixed budgets and unsupported fragments are explicit.
+
+Optional integration check (ffmpeg/ffprobe with libx264/AAC required): build
+tests/host/mp4_samples.c with the host sanitizer flags, then run
+`python3 tests/host/verify-mp4-samples-files.py --binary /path/to/mp4_samples --output /path/to/private-fixtures`.
+It generates original ordinary/faststart/signed-ctts/version1 audio+video and
+fragmented files. All samples compare positions, sizes, raw timing, sync flags
+and payload SHA256 to ffprobe. Edits are disabled; DTS is explicitly normalized
+to zero for comparison because FFmpeg shifts DTS for negative composition
+offsets (https://ffmpeg.org/doxygen/8.0/mov_8c_source.html, dts_shift).
+This does not validate guest API ABI, codec configuration, edits or decoding.
+Sample-table reference: https://developer.apple.com/documentation/quicktime-file-format/using_sample_atoms .
+
 Controller tests use a native pthread sampler driven by controlled timer ticks
 and deterministic pad states. Peek returns up to 64 actual cached samples;
 ReadBufferPositive waits for a fresh batch and consumes it. Both return newest
