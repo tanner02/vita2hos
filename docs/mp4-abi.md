@@ -1,0 +1,89 @@
+# MP4 guest ABI evidence
+
+This is an implementation ledger, not a complete Sony ABI specification.
+The streaming box/movie/sample/AVC readers and native video decoder already
+exist. The remaining guest-facing MP4 interface needs independent verification.
+
+## Evidence and limits
+
+Read-only Thumb disassembly of the available statically linked SDK caller was
+bound to ELF SHA256
+`061c0a2e7c248ad84bcbb4dcaff8801be817a7151ab089f741cbae0955850ad6`.
+Addresses below identify that SDK caller, not hardcoded runtime behavior. The
+runtime must implement the shared API for all callers. No game bytes, assembly
+listing, title checks or media skips are included here.
+
+The private scan found 20 direct callsites to 19 library-scoped imports in
+library `0x8feacabd`. It excludes indirect calls and does not establish behavior
+inside the original MP4 provider. Linear Capstone disassembly is static evidence,
+not an observed invocation, CFG proof, or REA Evidence. The previously attempted
+Windows REA/Ghidra provider rejects ARM ELF; that unchanged attempt was not repeated.
+
+Public corroboration, each pinned to the inspected revision:
+
+- [VitaSDK callback types](../external/vita-headers/include/psp2/avplayer.h):
+  file callbacks are `{object, open, close, readOffset, size}`; read takes a
+  64-bit offset and size returns 64 bits. The complete table is 20 bytes on ARM32.
+- [VitaSharp MP4](https://github.com/guilhermerochas/VitaSharp/blob/1983f9dddad6af41b6d7963e0e9f5567a5da202c/src/VitaSharp.Core/Hle/Modules/Mp4.cs)
+  and [ScarletNX MP4 declarations](https://github.com/scarletnx/ScarletNX/blob/972773b3784386dcdf6b2948bd784ac35bdd1a7e/src/vita/hle/mp4.hook)
+  describe working assumptions. They disagree on unit flags, stream layouts,
+  enable/data argument counts and time conversion details. Their implementations
+  are not copied, and these claims alone are insufficient to fix an ABI.
+
+## Independently observed caller contracts
+
+| Import/NID | Caller observations | Still unproven |
+| --- | --- | --- |
+| OpenFile `05474af0` | `8153b80a` supplies four register words and three stack words. R0 is the path; R1 points to a 20-byte callback table; R2 points to a separate 12-byte allocation table. R0 result is stored as a handle; only zero is failure. | Exact roles/constraints of work words and flags; provider allocation policy and failure codes. |
+| StartFileStreaming `30e49e4d` | `8153b876` supplies handle, stream-count output, and an output later loaded with LDRD. Negative result is failure. | Duration unit, output atomicity and state transitions inside the provider. |
+| CloseFile `920623c8` | `8153b8d6` supplies the handle; negative result is logged. | Buffer ownership and post-close behavior. |
+| ReleaseBuffer `7b4832fe` | `8153b8fc` is called **after CloseFile**, with the same saved handle and pointer to the retained unit record. | Whether it frees independent unit storage after handle closure; must not assume ordinary live-handle lookup. |
+| Unnamed `d5b26179` | `8153b93a` supplies handle, index and a caller-zeroed 0x140-byte stack buffer. See fields below. | Actual provider write extent; relation to named GetStreamInfo `8be0e3d3`. |
+| EnableStream `609e57ad` | `8153ba7c` passes handle/index/R2=1; `8153ba9e` passes handle/index/R2=0. | Invalid-index/error/state policy. A two-argument success stub loses disable semantics. |
+| Reset `40351e1a` | `8153bab4` forwards the handle. | Seek/reset effects on held buffers and enabled streams. |
+| GetNextUnit `20a01112`, 2Ref `32a15788`, 3Ref `40c64dc0` | `8153baec/bafc/bb08` select among the three and pass handle plus a unit buffer. Negative result takes the error path; nonnegative results proceed. | Reference ownership differences, end-of-stream behavior and mutation rules. |
+| GetNextUnitData `d092a066` | `8153bb64` loads the handle and forwards the other argument registers. | Actual argument count, capacity rules and return convention. Do not infer a two-argument prototype from this wrapper alone. |
+| JumpPTS `96676ba0` | `8153bb82` forwards handle in R0 and a 64-bit value in R2/R3. | Time unit. R1 can simply be the AAPCS alignment hole before a uint64 argument; it is not proof of a formal unused parameter. |
+| PTSToTime `a7c09746`, TimeToPTS `6b69f900` | `8153bb8e/bb9a` move R2/R3 into R0/R1 before calling. | Units, rounding, signedness, overflow and sentinel behavior. There are no direct calls to these wrapper addresses in the scan; indirect use remains possible. |
+
+The five other unnamed imports forward a handle, with remaining arguments
+insufficiently established. Their presence is not justification for returning
+success without the requested effect.
+
+## Observed records
+
+The OpenFile caller allocates **12 bytes** for `{object, allocate, deallocate}`
+and copies those three words from its memory-replacement configuration at
+`8153b7b8..b7ce`. This is not the complete 20-byte public AvPlayer memory
+replacement struct, which additionally contains texture allocation callbacks.
+The file callback table is separately built at `8153b73e..b786` with defaults
+for missing open/close/read/size callbacks. Merely opening the pathname directly
+would bypass archive-backed callback sources.
+
+The consumer of unnamed stream-info `d5b26179` uses:
+
+- Common +0 type, +4 codec; language bytes at +0x38..0x3b.
+- Video +8/+0xc dimensions, +0x10/+0x14 narrowed to 16 bits,
+  +0x18/+0x1c narrowed to bytes, +0x20 a word and +0x30 a 64-bit value.
+- Audio +8 a word and +0x1c narrowed to 16 bits. It does not use the named
+  stream-info layout claimed by another public implementation.
+
+The retained unit begins at SDK object +0x28. At `8153bb32..bb5a` its consumer
+loads +8 as size, +0x10/+0x18 as 64-bit timestamps, +0x28 as a boolean-tested
+word, +0x2c as the stream/index word (low byte copied), and +0x30 as a flag byte.
+The meanings of the +0x28 boolean and every flag bit remain unproven. In
+particular, placing stream type at +0x30 contradicts this caller's use.
+
+## Implemented input boundary
+
+`Mp4Input` connects the public file callback types to `Mp4Reader` without
+guessing guest MP4 structures or errors. It copies the callback table, retains
+one successful open, preserves 64-bit size/offsets, joins short positive reads,
+rejects zero/negative/overreported reads, checks ranges before invoking a
+callback, prevents recursive operations, and closes once even when close fails.
+It reads metadata/payload ranges on demand, without loading the whole movie.
+The owner is thread-confined and immovable; its reader expires on close.
+
+This adapter is not yet wired to OpenFile, and it does not make the MP4
+sysmodule available. Guest exports must retain honest failure behavior until
+their handle, output, buffer and timestamp contracts are implemented and tested.

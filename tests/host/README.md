@@ -279,6 +279,15 @@ from the two sources share a library/NID/stub site, not a call counter.
 Duplicates are log occurrences, not call counts; only the first caller per
 traced import/lifetime is recorded. Missing records do not prove an API was unused.
 
+mp4_input.c tests the public AvPlayer file-callback bridge into the positional
+reader. It checks a 64-bit extent and reads crossing 4 GiB, copied callback
+tables, partial reads, negative/zero/overreported reads, pointer/extent overflow,
+failed open, exactly-once close including close failure, recursive calls, empty
+sources and real box iteration. The same source passes ARM32 QEMU with UBSan,
+which exercises the callback's aligned uint64 argument and uint64 return.
+It is an internal reader adapter; guest MP4 OpenFile/streaming remain unavailable.
+See [MP4 ABI evidence](../../docs/mp4-abi.md) before adding guest exports.
+
 mp4_box.c tests the allocation-free positional MP4/QuickTime box reader with
 owned byte fixtures, nested bounds, extended and UUID headers, skipped media
 payloads beyond 4 GiB, truncation, I/O failures, and unchanged outputs on errors.

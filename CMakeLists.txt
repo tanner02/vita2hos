@@ -96,6 +96,7 @@ add_executable(vita2hos
     source/missing_imports.c
     source/media_probe.c
     source/mp4_box.c
+    source/mp4_input.c
     source/mp4_movie.c
     source/mp4_samples.c
     source/mp4_avc.c
