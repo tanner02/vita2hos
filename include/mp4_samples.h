@@ -46,4 +46,13 @@ Mp4SampleResult mp4_sample_description(const Mp4Samples *samples,uint32_t index,
  * Description indices are one-based. Caller must resolve codec configs and
  * apply edits before decoding/scheduling; no codec support is implied. */
 Mp4SampleResult mp4_sample_next(const Mp4Samples *samples,Mp4SampleCursor *cursor,Mp4Sample *out);
+/* Position BEFORE the sample whose decode interval contains media_dts; return
+ * a preview without consuming it. Optionally move to the preceding sync sample.
+ * END means beyond decode duration or no preceding sync sample. This is DTS,
+ * not a PTS/edit-list/roll-recovery/private JumpPTS policy. Held data unaffected.
+ * Scans table runs, binary-searches sync entries and batches size summation
+ * within one chunk. No media payload reads or full sample-cursor walk.
+ * Cursor/preview unchanged on every failure, including END. */
+Mp4SampleResult mp4_sample_seek_dts(const Mp4Samples *samples,uint64_t media_dts,bool preceding_sync,
+                                   Mp4SampleCursor *cursor,Mp4Sample *preview);
 #endif

@@ -17,6 +17,7 @@
 #include "../../source/mp4_input.c"
 #include "../../source/mp4_avc.c"
 #include "../../source/mp4_audio.c"
+#include "../../source/mp4_time.c"
 #include "../../source/mp4_session.c"
 #include "../../source/modules/SceMp4.c"
 static const char *probe_root;

@@ -6,8 +6,9 @@
 #include "../../source/mp4_box.c"
 #include "../../source/mp4_movie.c"
 #include "../../source/mp4_samples.c"
+#include "../../source/mp4_time.c"
 
-static uint8_t bytes[4096];
+static uint8_t bytes[10000];
 static size_t used,ref_flags,description_ref,stsc_entry,stts_entry,ctts_version,stss_entry,size_header,chunk_entries;
 static uint64_t file_size,payload;
 static unsigned reads,fail_read;
@@ -23,7 +24,7 @@ static bool memory_read(void *ctx,uint64_t p,void *data,size_t n)
     assert(p<=used && n<=used-p); memcpy(data,bytes+(size_t)p,n); return true;
 }
 static Mp4Reader fixture_reader(void) { return (Mp4Reader){memory_read,NULL,file_size}; }
-static void make(unsigned bits,bool wide,bool signed_offsets)
+static void make_count(unsigned bits,bool wide,bool signed_offsets,uint32_t count)
 {
     used=0; reads=0; fail_read=0; memset(bytes,0,sizeof(bytes));
     size_t trak=box_start(FCC('t','r','a','k'));
@@ -36,18 +37,19 @@ static void make(unsigned bits,bool wide,bool signed_offsets)
     size_t stsd=box_start(FCC('s','t','s','d')); put32(0); put32(1);
     size_t avc1=box_start(FCC('a','v','c','1')); put32(0); description_ref=used; put32(1); box_end(avc1); box_end(stsd);
     size_t stsc=box_start(FCC('s','t','s','c')); put32(0); put32(2); stsc_entry=used;
-    put32(1); put32(2); put32(1); put32(3); put32(1); put32(1); box_end(stsc);
+    put32(1); put32(count==5?2:1); put32(1); put32(count==5?3:2); put32(count==5?1:(count-1)/2); put32(1); box_end(stsc);
     size_t stts=box_start(FCC('s','t','t','s')); put32(0); put32(2); stts_entry=used;
-    put32(3); put32(10); put32(2); put32(20); box_end(stts);
+    put32(3); put32(10); put32(count-3); put32(20); box_end(stts);
     size_t ctts=box_start(FCC('c','t','t','s')); ctts_version=used; put32(signed_offsets?0x01000000:0); put32(2);
-    put32(2); put32(7); put32(3); put32(signed_offsets?UINT32_C(0xfffffffb):5); box_end(ctts);
+    put32(2); put32(7); put32(count-2); put32(signed_offsets?UINT32_C(0xfffffffb):5); box_end(ctts);
     size_t stss=box_start(FCC('s','t','s','s')); put32(0); put32(2); stss_entry=used; put32(1); put32(4); box_end(stss);
     size_t stsz=box_start(bits && bits!=32?FCC('s','t','z','2'):FCC('s','t','s','z'));
-    size_header=used; put32(0); put32(bits && bits!=32?bits:bits?0:2); put32(5);
-    if(bits==4) { bytes[used++]=0x32; bytes[used++]=0x41; bytes[used++]=0x20; }
-    if(bits==8) { memcpy(bytes+used,"\3\2\4\1\2",5); used+=5; }
-    if(bits==16) { memcpy(bytes+used,"\0\3\0\2\0\4\0\1\0\2",10); used+=10; }
-    if(bits==32) { put32(3); put32(2); put32(4); put32(1); put32(2); }
+    size_header=used; put32(0); put32(bits && bits!=32?bits:bits?0:2); put32(count);
+    const uint32_t sizes[]={3,2,4,1,2};
+    if(bits==4)for(uint32_t i=0;i<count;i+=2)bytes[used++]=(uint8_t)((sizes[i%5]<<4)|(i+1<count?sizes[(i+1)%5]:0));
+    if(bits==8)for(uint32_t i=0;i<count;++i)bytes[used++]=(uint8_t)sizes[i%5];
+    if(bits==16)for(uint32_t i=0;i<count;++i){bytes[used++]=0;bytes[used++]=(uint8_t)sizes[i%5];}
+    if(bits==32)for(uint32_t i=0;i<count;++i)put32(sizes[i%5]);
     box_end(stsz);
     size_t offsets=box_start(wide?FCC('c','o','6','4'):FCC('s','t','c','o')); put32(0); put32(3); chunk_entries=used;
     for(unsigned i=0;i<3;++i) { if(wide)put64(0); else put32(0); }
@@ -56,14 +58,15 @@ static void make(unsigned bits,bool wide,bool signed_offsets)
     size_t mdat=box_start(FCC('m','d','a','t'));
     if(wide) { patch32(mdat,1); put64(UINT64_C(0x100000030)); }
     payload=used+(wide?UINT64_C(0x100000000):0);
-    file_size=wide?mdat+UINT64_C(0x100000030):used+32;
-    if(!wide) { used+=32; box_end(mdat); }
+    file_size=wide?mdat+UINT64_C(0x100000030):used+(count==5?32:4096);
+    if(!wide) { used+=count==5?32:4096; box_end(mdat); }
     for(unsigned i=0;i<3;++i) {
         uint64_t offset=payload+i*8;
         if(wide) { patch32(chunk_entries+i*8,offset>>32); patch32(chunk_entries+i*8+4,offset); }
         else patch32(chunk_entries+i*4,offset);
     }
 }
+static void make(unsigned bits,bool wide,bool sign){make_count(bits,wide,sign,5);}
 static Mp4SampleResult fixture_open(Mp4Samples *s) { Mp4Reader r=fixture_reader(); return mp4_samples_open(&r,&fixture_track,s); }
 static void open_error(Mp4SampleResult expected)
 {
@@ -75,6 +78,37 @@ static void next_error(Mp4Samples *s,Mp4SampleCursor *c,Mp4SampleResult expected
     Mp4SampleCursor before=*c; Mp4Sample sample,old; memset(&sample,0xa5,sizeof(sample)); memcpy(&old,&sample,sizeof(old));
     assert(mp4_sample_next(s,c,&sample)==expected);
     assert(!memcmp(c,&before,sizeof(before)) && !memcmp(&sample,&old,sizeof(old)));
+}
+static bool same_sample(const Mp4Sample *a,const Mp4Sample *b)
+{
+    return a->offset==b->offset && a->dts==b->dts && a->pts==b->pts && a->size==b->size &&
+        a->duration==b->duration && a->description_index==b->description_index && a->sync==b->sync;
+}
+static void seek_error(const Mp4Samples *s,uint64_t target,bool sync,Mp4SampleResult expected)
+{
+    Mp4SampleCursor c,before;Mp4Sample sample,old;memset(&c,0xa5,sizeof(c));before=c;
+    memset(&sample,0xa5,sizeof(sample));old=sample;
+    assert(mp4_sample_seek_dts(s,target,sync,&c,&sample)==expected);
+    assert(!memcmp(&c,&before,sizeof(c)) && !memcmp(&sample,&old,sizeof(sample)));
+}
+static void seek_tests(const Mp4Samples *s)
+{
+    Mp4Sample expected[5];Mp4SampleCursor linear={0};
+    for(unsigned i=0;i<5;++i)assert(mp4_sample_next(s,&linear,&expected[i])==MP4_SAMPLE_OK);
+    for(unsigned i=0;i<5;++i)for(unsigned position=0;position<3;++position)for(unsigned sync=0;sync<2;++sync) {
+        uint64_t target=expected[i].dts+(position==0?0:position==1?expected[i].duration/2:expected[i].duration?expected[i].duration-1:0);
+        unsigned selected=5;
+        for(unsigned j=0;j<5;++j)if(target>=expected[j].dts && target-expected[j].dts<expected[j].duration)selected=j;
+        if(sync && selected<5){while(selected && !expected[selected].sync)--selected;if(!expected[selected].sync)selected=5;}
+        if(selected==5){seek_error(s,target,sync,MP4_SAMPLE_END);continue;}
+        Mp4SampleCursor c;Mp4Sample preview;reads=0;
+        assert(mp4_sample_seek_dts(s,target,sync,&c,&preview)==MP4_SAMPLE_OK && c.index==selected && same_sample(&preview,&expected[selected]));
+        unsigned calls=reads;
+        for(unsigned n=1;n<=calls;++n){reads=0;fail_read=n;seek_error(s,target,sync,MP4_SAMPLE_IO_ERROR);}fail_read=0;
+        for(unsigned j=selected;j<5;++j){Mp4Sample sample;assert(mp4_sample_next(s,&c,&sample)==MP4_SAMPLE_OK && same_sample(&sample,&expected[j]));}
+        next_error((Mp4Samples *)s,&c,MP4_SAMPLE_END);
+    }
+    seek_error(s,expected[4].dts+expected[4].duration,false,MP4_SAMPLE_END);seek_error(s,UINT64_MAX,true,MP4_SAMPLE_END);
 }
 static bool file_read(void *ctx,uint64_t p,void *data,size_t n)
 {
@@ -110,9 +144,33 @@ int main(int argc,char **argv)
         }
         next_error(&s,&c,MP4_SAMPLE_END);
         next_error(&s,&c,MP4_SAMPLE_END);
+        seek_tests(&s);
         c=(Mp4SampleCursor){0}; Mp4Sample reset;
         assert(mp4_sample_next(&s,&c,&reset)==MP4_SAMPLE_OK && reset.offset==payload && !reset.dts);
     }
+    for(unsigned format=0;format<5;++format) {
+        make_count(formats[format],false,true,259);Mp4Samples many;assert(fixture_open(&many)==MP4_SAMPLE_OK);
+        Mp4Sample expected[259];Mp4SampleCursor walk={0};
+        for(unsigned i=0;i<259;++i)assert(mp4_sample_next(&many,&walk,&expected[i])==MP4_SAMPLE_OK);
+        for(unsigned i=129;i<259;i+=129) {
+            Mp4SampleCursor cursor;Mp4Sample sample;reads=0;
+            assert(mp4_sample_seek_dts(&many,expected[i].dts,false,&cursor,&sample)==MP4_SAMPLE_OK && same_sample(&sample,&expected[i]));
+            unsigned calls=reads;assert(calls<25);
+            for(unsigned n=1;n<=calls;++n){reads=0;fail_read=n;seek_error(&many,expected[i].dts,false,MP4_SAMPLE_IO_ERROR);}fail_read=0;
+            assert(mp4_sample_next(&many,&cursor,&sample)==MP4_SAMPLE_OK && same_sample(&sample,&expected[i]));
+        }
+    }
+    make(32,false,true);patch32(stts_entry+4,0);Mp4Samples zero;assert(fixture_open(&zero)==MP4_SAMPLE_OK);seek_tests(&zero);
+    make(32,false,true);patch32(stss_entry,2);assert(fixture_open(&zero)==MP4_SAMPLE_OK);seek_tests(&zero);
+    make(32,false,true);patch32(stss_entry-12,FCC('f','r','e','e'));assert(fixture_open(&zero)==MP4_SAMPLE_OK);seek_tests(&zero);
+    /* Four million constant-size samples: jump by runs, not sample iteration. */
+    make(0,true,true);patch32(size_header+8,ENTRY_LIMIT);patch32(ctts_version+8,ENTRY_LIMIT-3);
+    patch32(stts_entry,ENTRY_LIMIT-2);patch32(stsc_entry+4,(ENTRY_LIMIT-2)/2);patch32(stsc_entry+16,2);
+    size_t mdat_at=(size_t)fixture_track.container.size;patch32(mdat_at+12,0x30+(ENTRY_LIMIT*2));file_size+=ENTRY_LIMIT*2;
+    assert(fixture_open(&zero)==MP4_SAMPLE_OK);reads=0;Mp4SampleCursor jump;Mp4Sample preview;
+    uint64_t last_dts=(uint64_t)(ENTRY_LIMIT-2)*10+20;
+    assert(mp4_sample_seek_dts(&zero,last_dts+19,false,&jump,&preview)==MP4_SAMPLE_OK && jump.index==ENTRY_LIMIT-1 && preview.dts==last_dts);
+    assert(reads<20);printf("Indexed seek over %u samples: %u metadata reads, no payload reads\n",ENTRY_LIMIT,reads);
     make(32,false,true); Mp4Samples s; assert(fixture_open(&s)==MP4_SAMPLE_OK); unsigned total=reads;
     for(unsigned call=1;call<=total;++call) { reads=0; fail_read=call; open_error(MP4_SAMPLE_IO_ERROR); }
     make(32,false,true); patch32(stsc_entry,2); open_error(MP4_SAMPLE_INVALID);
@@ -151,7 +209,18 @@ int main(int argc,char **argv)
             Mp4SampleResult opened=mp4_samples_open(&r,&movie.tracks[i],&s);
             if(movie.fragmented) { assert(opened==MP4_SAMPLE_UNSUPPORTED); continue; }
             assert(opened==MP4_SAMPLE_OK); c=(Mp4SampleCursor){0};
+            Mp4Timeline timeline;assert(mp4_timeline_open(&r,&movie.tracks[i],movie.timescale,&timeline)==MP4_TIME_OK);
+            printf("TIMELINE %u %u %u %llu %u %u\n",i,timeline.movie_scale,timeline.media_scale,(unsigned long long)timeline.duration,timeline.edited,timeline.count);
+            unsigned edit=0;if(timeline.edited){while(edit<timeline.count && (timeline.edits[edit].media_start<0 || timeline.edits[edit].dwell))++edit;assert(edit<timeline.count);}
+
             for(;;) { Mp4Sample sample; Mp4SampleResult result=mp4_sample_next(&s,&c,&sample); if(result==MP4_SAMPLE_END)break; assert(result==MP4_SAMPLE_OK);
+                int64_t floor_pts,ceil_pts;
+                assert(mp4_timeline_timestamp(&timeline,edit,sample.pts,MP4_TIME_FLOOR,&floor_pts)==MP4_TIME_OK);
+                assert(mp4_timeline_timestamp(&timeline,edit,sample.pts,MP4_TIME_CEIL,&ceil_pts)==MP4_TIME_OK);
+                printf("TIME %u %u %lld %lld\n",i,c.index,(long long)floor_pts,(long long)ceil_pts);
+                Mp4SampleCursor seek;Mp4Sample preview;
+                assert(mp4_sample_seek_dts(&s,sample.dts,false,&seek,&preview)==MP4_SAMPLE_OK && same_sample(&sample,&preview));
+                Mp4Sample reread;assert(mp4_sample_next(&s,&seek,&reread)==MP4_SAMPLE_OK && same_sample(&reread,&sample));
                 printf("SAMPLE %u %u %llu %u %llu %lld %u %u\n",i,c.index,(unsigned long long)sample.offset,sample.size,(unsigned long long)sample.dts,(long long)sample.pts,sample.duration,sample.sync);
             }
         }

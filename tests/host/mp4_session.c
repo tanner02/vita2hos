@@ -9,6 +9,7 @@
 #include "../../source/mp4_input.c"
 #include "../../source/mp4_avc.c"
 #include "../../source/mp4_audio.c"
+#include "../../source/mp4_time.c"
 #include "../../source/mp4_session.c"
 #include "mp4_session_fixture.h"
 #include "mp4_codec_fixture.h"
@@ -40,6 +41,8 @@ static void recurse(File *f)
     assert(mp4_session_reset(*f->owner,0)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
     assert(!mp4_session_movie(*f->owner));
+    Mp4Timeline timeline;assert(mp4_session_timeline(*f->owner,0,&timeline)==MP4_SESSION_BUSY);
+    Mp4Sample preview;assert(mp4_session_seek_dts(*f->owner,0,0,false,&preview)==MP4_SESSION_BUSY);
     Mp4CodecConfig *config=NULL;assert(mp4_session_codec_config(*f->owner,0,1,&config)==MP4_SESSION_BUSY && !config);
 }
 static int file_open(void *object,const char *path)
@@ -110,6 +113,10 @@ static void lifetime_tests(void)
     assert(open_file(&f,&m,&s)==MP4_SESSION_OK);
     const Mp4Movie *movie=mp4_session_movie(s);assert(movie && movie->track_count==1 && movie->timescale==1000 && movie->duration==20);
     f.owner=&s;f.recursive=true;
+    Mp4Timeline timeline;assert(mp4_session_timeline(s,0,&timeline)==MP4_SESSION_OK && !timeline.edited && timeline.duration==20);
+    Mp4Timeline saved=timeline;f.fail_all=true;
+    assert(mp4_session_timeline(s,0,&timeline)==MP4_SESSION_IO_ERROR && !memcmp(&timeline,&saved,sizeof(saved)));f.fail_all=false;
+    assert(mp4_session_timeline(s,1,&timeline)==MP4_SESSION_INVALID && !memcmp(&timeline,&saved,sizeof(saved)));
     Mp4Packet *first=NULL,*second=(void *)1;
     assert(mp4_session_read(s,0,&first)==MP4_SESSION_OK);view(first,0);
     f.fail_payload=true;
@@ -119,6 +126,16 @@ static void lifetime_tests(void)
     Mp4Packet *end=(void *)1;
     assert(mp4_session_read(s,0,&end)==MP4_SESSION_END && end==(void *)1);
     assert(mp4_session_read(s,0,&end)==MP4_SESSION_END && end==(void *)1);
+    Mp4Sample preview,saved_sample;memset(&preview,0xa5,sizeof(preview));saved_sample=preview;
+    assert(mp4_session_seek_dts(s,1,0,false,&preview)==MP4_SESSION_INVALID && !memcmp(&preview,&saved_sample,sizeof(saved_sample)));
+    assert(mp4_session_seek_dts(s,0,15,false,&preview)==MP4_SESSION_OK && preview.dts==10 && preview.pts==8);
+    saved_sample=preview;f.fail_all=true;
+    assert(mp4_session_seek_dts(s,0,0,false,&preview)==MP4_SESSION_IO_ERROR && !memcmp(&preview,&saved_sample,sizeof(saved_sample)));f.fail_all=false;
+    Mp4Packet *seek_packet=NULL;assert(mp4_session_read(s,0,&seek_packet)==MP4_SESSION_OK);view(seek_packet,1);mp4_packet_release(&seek_packet);
+    assert(mp4_session_seek_dts(s,0,20,false,&preview)==MP4_SESSION_END && !memcmp(&preview,&saved_sample,sizeof(saved_sample)));
+    assert(mp4_session_read(s,0,&end)==MP4_SESSION_END && end==(void *)1);
+    assert(mp4_session_seek_dts(s,0,0,true,&preview)==MP4_SESSION_OK && preview.dts==0);
+    assert(mp4_session_read(s,0,&seek_packet)==MP4_SESSION_OK);view(seek_packet,0);mp4_packet_release(&seek_packet);
     assert(mp4_session_reset(s,1)==MP4_SESSION_INVALID);
     assert(mp4_session_reset(s,0)==MP4_SESSION_OK);
     Mp4Packet *again=NULL;assert(mp4_session_read(s,0,&again)==MP4_SESSION_OK);view(again,0);mp4_packet_release(&again);

@@ -174,3 +174,49 @@ H.264/AAC files compare every retained configuration byte after session closure
 with ffprobe extradata. This is host integration evidence, not Switch execution,
 private Sony structure conformance or native AAC decoding. No new guest
 streaming exports or normal MP4 sysmodule availability are enabled by this change.
+
+
+## ISO timeline and indexed decode-time seek
+
+Internal timing now distinguishes movie ticks from track media ticks. Checked
+integer rescaling provides mathematical FLOOR/CEIL for signed and unsigned
+64-bit values with nonzero 32-bit scales, including INT64_MIN. It uses no
+floating point or compiler-specific 128-bit native type. A small 96-bit fallback
+handles a negative edit offset whose oversized intermediate cancels against a
+large movie origin. Failure preserves the caller's output.
+
+The bounded v0/v1 edit reader preserves empty edits, zero-duration entries,
+repeated media intervals and ISO dwell edits. Movie selection uses half-open
+intervals. Media-to-movie conversion takes an explicit edit index and retains
+signed preroll instead of clipping it; dwell has no unique inverse. Missing
+edits use identity mapping and the track duration. Rates other than 0/1, more
+than 64 edits, malformed/duplicate lists and overflowing duration totals fail
+explicitly. The session exposes a copied timeline without consuming samples.
+See Apple's [encoder-delay timing explanation](https://developer.apple.com/documentation/quicktime-file-format/using_track_structures_to_represent_encode_delay_explictly)
+and the ISO [edit-list amendment](https://cdn.standards.iteh.ai/samples/75506/23dfb25cd5994763b503c63f82ebf602/ISO-IEC-FDIS-14496-12-DAmd-1.pdf)
+for the separate time scales and ISO dwell meaning. These ISO units do not
+establish private Sony PTSToTime, TimeToPTS or JumpPTS conventions.
+
+The sample/session seek API deliberately accepts media DTS. It locates a decode
+interval through stts runs, optionally binary-searches a preceding stss sync
+sample, reconstructs chunk/composition state and batches size-prefix reads
+within that chunk. It previews/validates the selected sample without consuming
+it; only a successful seek publishes the new cursor. Retained packet/config
+owners remain valid. This is not a PTS seek, full decoder recovery policy or
+edit-aware multi-track seek. Table-run scans and variable-size prefix sums are
+still bounded work; no persistent seek index/cache is allocated.
+
+Tests compare 3200 Python arbitrary-precision vectors and an explicit oversized
+cancellation case; inject every parser/seek read failure; exercise gaps, dwell,
+repeats, signed composition offsets, co64 and all five sample-size forms.
+Batched odd-nibble and multi-batch prefixes are checked against linear reads.
+The structural 4194304-sample constant-size case reaches its final sample in
+11 metadata reads without accessing media payloads. This is a metadata-work
+measurement, not a Switch/gameplay performance result.
+
+Generated ordinary, faststart, signed-ctts and 64-bit-edit H.264/AAC files compare
+every movie PTS floor/ceil with rescaled ffprobe presentation PTS, including
+negative AAC preroll; every raw sample also seeks/rereads identically. The
+existing sample verifier independently compares offsets, sizes, raw timing,
+flags and payload hashes. No new private guest export, normal MP4 availability
+or native playback claim follows from these host tests.

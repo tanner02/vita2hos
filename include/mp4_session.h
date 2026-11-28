@@ -4,6 +4,7 @@
 #include "mp4_samples.h"
 #include "mp4_avc.h"
 #include "mp4_audio.h"
+#include "mp4_time.h"
 
 /* The observed MP4 allocator contains these three public AvPlayer fields,
  * not the two additional texture callbacks. Its cookie must outlive leases. */
@@ -42,6 +43,14 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until 
  * failure/END; ownership of a returned packet must be moved, never copied. */
 Mp4SessionResult mp4_session_read(Mp4Session *session,uint32_t track,Mp4Packet **out);
 Mp4SessionResult mp4_session_reset(Mp4Session *session,uint32_t track);
+/* Copy the track's ISO edit map. Does not consume samples or enable playback;
+ * private Sony time units remain unverified. Output unchanged on failure. */
+Mp4SessionResult mp4_session_timeline(Mp4Session *session,uint32_t track,Mp4Timeline *out);
+/* Explicit media DTS seek; next read returns the previewed sample. Only the
+ * selected track cursor changes, atomically on success. Existing packet/config
+ * owners remain valid. This does not define the private guest JumpPTS ABI. */
+Mp4SessionResult mp4_session_seek_dts(Mp4Session *session,uint32_t track,uint64_t media_dts,
+                                     bool preceding_sync,Mp4Sample *preview);
 /* One-based description index, independent of sample cursors. Retains an
  * immutable config copy with the same allocator/after-close lifetime as a
  * packet. Configs and packets share the 64-object / 16-MiB payload budget.

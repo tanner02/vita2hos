@@ -245,3 +245,104 @@ Mp4SampleResult mp4_sample_next(const Mp4Samples *s,Mp4SampleCursor *cursor,Mp4S
     c.offset+=sample.size; c.dts+=c.delta;
     *cursor=c; *out=sample; return MP4_SAMPLE_OK;
 }
+static Mp4SampleResult prefix_sizes(const Mp4Samples *s,uint32_t first,uint32_t count,uint64_t *out)
+{
+    if(s->constant_size) {*out=(uint64_t)count*s->constant_size;return MP4_SAMPLE_OK;}
+    uint64_t total=0;unsigned bits=s->compact_bits?s->compact_bits:32;
+    while(count) {
+        uint32_t take=count>64?64:count;unsigned phase=bits==4?(first&1):0;
+        uint8_t data[256];size_t bytes=((size_t)take*bits+phase*4+7)/8;
+        Mp4SampleResult result=read_bytes(&s->reader,s->sizes.offset+(uint64_t)first*bits/8,data,bytes);
+        if(result!=MP4_SAMPLE_OK)return result;
+        for(uint32_t i=0;i<take;++i) {
+            if(bits==4)total+=((i+phase)&1)?data[(i+phase)/2]&15:data[(i+phase)/2]>>4;
+            else if(bits==8)total+=data[i];
+            else if(bits==16)total+=(uint32_t)data[i*2]<<8|data[i*2+1];
+            else total+=s32(data+i*4);
+        }
+        first+=take;count-=take;
+    }
+    *out=total;return MP4_SAMPLE_OK;
+}
+static Mp4SampleResult sync_before(const Mp4Samples *s,uint32_t *index)
+{
+    if(!s->has_sync)return MP4_SAMPLE_OK;
+    uint32_t low=0,high=s->sync.count;uint8_t data[4];
+    while(low<high) {
+        uint32_t mid=low+(high-low)/2;Mp4SampleResult result=entry(s,s->sync,mid,data);
+        if(result!=MP4_SAMPLE_OK)return result;
+        if(s32(data)<=*index+1)low=mid+1;else high=mid;
+    }
+    if(!low)return MP4_SAMPLE_END;
+    Mp4SampleResult result=entry(s,s->sync,low-1,data);if(result!=MP4_SAMPLE_OK)return result;
+    *index=s32(data)-1;return MP4_SAMPLE_OK;
+}
+static Mp4SampleResult cursor_at(const Mp4Samples *s,uint32_t index,Mp4SampleCursor *out)
+{
+    Mp4SampleCursor c={.index=index};uint8_t data[12];uint32_t base=0;uint64_t dts=0;
+    for(uint32_t i=0;i<s->timing.count;++i) {
+        Mp4SampleResult result=entry(s,s->timing,i,data);if(result!=MP4_SAMPLE_OK)return result;
+        uint32_t count=s32(data),delta=s32(data+4);
+        if(index-base<count) {
+            c.timing_index=i+1;c.timing_left=count-(index-base);c.delta=delta;c.dts=dts+(uint64_t)(index-base)*delta;break;
+        }
+        base+=count;dts+=(uint64_t)count*delta;
+    }
+    if(!c.timing_left)return MP4_SAMPLE_INVALID;
+    base=0;
+    for(uint32_t i=0;i<s->mapping.count;++i) {
+        Mp4SampleResult result=entry(s,s->mapping,i,data);if(result!=MP4_SAMPLE_OK)return result;
+        uint32_t first=s32(data),per=s32(data+4),description=s32(data+8),next=s->chunks.count+1;
+        if(i+1<s->mapping.count) {result=entry(s,s->mapping,i+1,data);if(result!=MP4_SAMPLE_OK)return result;next=s32(data);}
+        uint64_t count=(uint64_t)(next-first)*per;
+        if(index-base<count) {
+            uint32_t relative=index-base,within=relative%per;
+            c.chunk=first+relative/per;c.chunk_samples=per;c.chunk_left=per-within;c.description=description;
+            c.mapping_index=i;c.next_change=i+1<s->mapping.count?next:UINT64_MAX;
+            result=entry(s,s->chunks,c.chunk-1,data);if(result!=MP4_SAMPLE_OK)return result;
+            uint64_t offset=s->chunks.stride==8?s64(data):s32(data),prefix;
+            result=prefix_sizes(s,index-within,within,&prefix);if(result!=MP4_SAMPLE_OK)return result;
+            if(prefix>UINT64_MAX-offset)return MP4_SAMPLE_INVALID;
+            c.offset=offset+prefix;break;
+        }
+        base+=(uint32_t)count;
+    }
+    if(!c.chunk_left)return MP4_SAMPLE_INVALID;
+    base=0;
+    for(uint32_t i=0;i<s->composition.count;++i) {
+        Mp4SampleResult result=entry(s,s->composition,i,data);if(result!=MP4_SAMPLE_OK)return result;
+        uint32_t count=s32(data);
+        if(index-base<count) {
+            uint32_t v=s32(data+4);c.composition_index=i+1;c.composition_left=count-(index-base);
+            c.composition_offset=s->composition.version && v>=UINT32_C(0x80000000)?(int64_t)v-INT64_C(4294967296):v;break;
+        }
+        base+=count;
+    }
+    if(s->has_sync) {
+        uint32_t low=0,high=s->sync.count;
+        while(low<high) {
+            uint32_t mid=low+(high-low)/2;Mp4SampleResult result=entry(s,s->sync,mid,data);if(result!=MP4_SAMPLE_OK)return result;
+            if(s32(data)<index+1)low=mid+1;else high=mid;
+        }
+        c.sync_index=low;
+    }
+    *out=c;return MP4_SAMPLE_OK;
+}
+Mp4SampleResult mp4_sample_seek_dts(const Mp4Samples *s,uint64_t target,bool sync,Mp4SampleCursor *out,Mp4Sample *preview)
+{
+    if(!s || !out || !preview || !s->reader.read_at)return MP4_SAMPLE_INVALID;
+    uint64_t time=target;uint32_t index=0;bool found=false;uint8_t data[8];
+    for(uint32_t i=0;i<s->timing.count;++i) {
+        Mp4SampleResult result=entry(s,s->timing,i,data);if(result!=MP4_SAMPLE_OK)return result;
+        uint32_t count=s32(data),delta=s32(data+4);uint64_t duration=(uint64_t)count*delta;
+        if(time<duration) {index+=(uint32_t)(time/delta);found=true;break;}
+        time-=duration;index+=count;
+    }
+    if(!found || index>=s->sample_count)return MP4_SAMPLE_END;
+    Mp4SampleResult result;
+    if(sync) {result=sync_before(s,&index);if(result!=MP4_SAMPLE_OK)return result;}
+    Mp4SampleCursor cursor;result=cursor_at(s,index,&cursor);if(result!=MP4_SAMPLE_OK)return result;
+    Mp4SampleCursor after=cursor;Mp4Sample sample;
+    result=mp4_sample_next(s,&after,&sample);if(result!=MP4_SAMPLE_OK)return result;
+    *out=cursor;*preview=sample;return MP4_SAMPLE_OK;
+}

@@ -126,6 +126,33 @@ Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)
     if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
     memset(&s->cursors[track],0,sizeof(s->cursors[track]));return MP4_SESSION_OK;
 }
+Mp4SessionResult mp4_session_timeline(Mp4Session *s,uint32_t track,Mp4Timeline *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4TimeResult result=mp4_timeline_open(&s->input.reader,&s->movie.tracks[track],s->movie.timescale,out);
+    s->busy=false;
+    switch(result) {
+    case MP4_TIME_OK:return MP4_SESSION_OK;
+    case MP4_TIME_IO_ERROR:return MP4_SESSION_IO_ERROR;
+    case MP4_TIME_LIMIT:return MP4_SESSION_LIMIT;
+    case MP4_TIME_UNSUPPORTED:return MP4_SESSION_UNSUPPORTED;
+    default:return MP4_SESSION_INVALID;
+    }
+}
+Mp4SessionResult mp4_session_seek_dts(Mp4Session *s,uint32_t track,uint64_t dts,bool sync,Mp4Sample *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SampleCursor cursor;Mp4Sample sample;
+    Mp4SessionResult result=sample_result(mp4_sample_seek_dts(&s->samples[track],dts,sync,&cursor,&sample));
+    if(result==MP4_SESSION_OK) {s->cursors[track]=cursor;*out=sample;}
+    s->busy=false;return result;
+}
 Mp4SessionResult mp4_session_codec_config(Mp4Session *s,uint32_t track,uint32_t index,Mp4CodecConfig **out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
