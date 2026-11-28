@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "guest_memory_host.c"
 #include "../../source/mp4_box.c"
 #include "../../source/mp4_movie.c"
@@ -19,6 +21,7 @@
 #include "../../source/modules/SceMp4.c"
 #include "../../source/module.c"
 #include "mp4_session_fixture.h"
+#include "mp4_provider_time_vectors.h"
 static unsigned default_opens,default_closes;static bool default_bad,default_failed;
 static bool descriptors[1024];
 void media_probe_record(const char *format,...){(void)format;}
@@ -100,6 +103,39 @@ static void *parallel(void *object)
     }
     return NULL;
 }
+static void release_record_tests(uint32_t stale)
+{
+    __typeof__(&sceMp4ReleaseBuffer) release=module_get_func_export(0x8feacabd,0x7b4832fe);
+    assert(release==sceMp4ReleaseBuffer);
+    __typeof__(&sceMp4PTSToTime) pts_to_time=module_get_func_export(0x8feacabd,0xa7c09746);
+    __typeof__(&sceMp4TimeToPTS) time_to_pts=module_get_func_export(0x8feacabd,0x6b69f900);
+    assert(pts_to_time==sceMp4PTSToTime && time_to_pts==sceMp4TimeToPTS);
+    for(unsigned i=0;i<sizeof(provider_time_vectors)/sizeof(*provider_time_vectors);++i) {
+        assert(pts_to_time(provider_time_vectors[i].input)==provider_time_vectors[i].pts_to_time);
+        assert(time_to_pts(provider_time_vectors[i].input)==provider_time_vectors[i].time_to_pts);
+    }
+    const uint32_t unsupported[]={0x94e1305d,0xefe299c9,0xa870587f};
+    for(unsigned i=0;i<3;++i) {
+        int (*function)(void)=module_get_func_export(0x8feacabd,unsupported[i]);
+        assert(function && function()==-1 && !SceMp4_finish());
+    }
+    struct {uint32_t before,unit[6],after;} record;
+    const uint32_t handles[]={0,stale,UINT32_MAX};
+    for(unsigned i=0;i<3;++i) {
+        memset(&record,0xa5,sizeof(record));release(handles[i],record.unit);
+        assert(record.before==0xa5a5a5a5 && record.after==0xa5a5a5a5);
+        for(unsigned j=0;j<6;++j)assert(record.unit[j]==(j<3?0:UINT32_C(0xa5a5a5a5)));
+    }
+    release(stale,NULL);release(stale,(void *)1);release(stale,(void *)fixture);
+    /* A partially writable prefix must not be partially zeroed. */
+    long page_size=sysconf(_SC_PAGESIZE);assert(page_size>0);size_t page=(size_t)page_size;
+    unsigned char *pages=NULL;assert(!posix_memalign((void **)&pages,page,page*2));memset(pages,0xa5,page*2);
+    assert(!mprotect(pages+page,page,PROT_NONE));release(stale,pages+page-8);
+    for(unsigned i=0;i<8;++i)assert(pages[page-8+i]==0xa5);
+    assert(!mprotect(pages+page,page,PROT_READ|PROT_WRITE));
+    for(unsigned i=0;i<12;++i)assert(pages[page-8+i]==0xa5);
+    free(pages);
+}
 int main(void)
 {
     assert(sizeof(fixture_fragmented)==sizeof(fixture)+8);
@@ -134,6 +170,8 @@ int main(void)
     Mp4PacketView v;assert(mp4_packet_view(packet,&v) && v.sample.size==3 && !memcmp(v.data,"ONE",3));
     assert(closed(source.handle)<0);mp4_packet_release(&packet);
     assert(!SceMp4_finish() && source.allocations==source.frees);
+    release_record_tests(source.handle);
+    assert(!SceMp4_finish());
     default_failed=true;assert(!opened("owned",NULL,NULL,0,0,0,0));default_failed=false;
     unsigned before=default_closes;default_bad=true;
     assert(!opened("owned",NULL,NULL,0,0,0,0) && default_closes==before+1);default_bad=false;

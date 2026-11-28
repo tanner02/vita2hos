@@ -8,6 +8,13 @@ uint32_t sceMp4OpenFile(const char *path,const SceAvPlayerFileReplacement *file,
     const Mp4Allocator *allocator,uint32_t configuration3,uint32_t configuration4,
     uint32_t configuration5,uint32_t configuration6);
 int sceMp4CloseFile(uint32_t handle);
+/* Observed provider operation: clear the first 12 record bytes. The handle
+ * is ignored, including after CloseFile; no allocation is freed here. */
+void sceMp4ReleaseBuffer(uint32_t handle,void *unit);
+/* Raw unsigned two-register behavior verified against the inspected provider;
+ * the named conversions are asymmetric. Do not infer an inverse relationship. */
+uint64_t sceMp4PTSToTime(uint64_t value);
+uint64_t sceMp4TimeToPTS(uint64_t value);
 /* Nonzero requires native process exit: host teardown cannot run guest callbacks. */
 int SceMp4_finish(void);
 #endif

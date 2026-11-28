@@ -155,4 +155,32 @@ int SceMp4_finish(void)
     mutexLock(&files_guard);int result=atomic_load(&active_files)?-1:0;
     mutexUnlock(&files_guard);return result;
 }
+EXPORT(SceMp4,0x7B4832FE,void,sceMp4ReleaseBuffer,uint32_t handle,void *unit)
+{
+    (void)handle;
+    /* The inspected provider clears only its three-word prefix and does not
+     * access the file owner. Do not require a live handle or free a packet. */
+    if(!guest_memory_range(unit,12,GUEST_MEMORY_WRITE)) {
+        media_probe_record("MP4_INVALID_RELEASE_RECORD address=0x%08" PRIxPTR,(uintptr_t)unit);
+        return;
+    }
+    memset(unit,0,12);
+}
+/* These three exports tail-call constant -1 functions in the inspected
+ * provider. Preserve its unsupported result rather than trapping an import
+ * or advertising an effect. Their input registers are not consumed. */
+EXPORT(SceMp4,0x94E1305D,int,sceMp4_94E1305D,void) {return -1;}
+EXPORT(SceMp4,0xEFE299C9,int,sceMp4_EFE299C9,void) {return -1;}
+EXPORT(SceMp4,0xA870587F,int,sceMp4_A870587F,void) {return -1;}
+EXPORT(SceMp4,0xA7C09746,uint64_t,sceMp4PTSToTime,uint64_t value)
+{
+    return value/UINT64_C(90000);
+}
+EXPORT(SceMp4,0x6B69F900,uint64_t,sceMp4TimeToPTS,uint64_t value)
+{
+    /* The original multiplies in two words before dividing. Unsigned wrap
+     * is observable and must precede division; replacing this with value*9
+     * or a checked ISO timeline rescale would change its large-input result. */
+    return (value*UINT64_C(90000))/UINT64_C(10000);
+}
 DECLARE_LIBRARY(SceMp4,0x8FEACABD);

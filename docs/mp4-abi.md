@@ -37,14 +37,14 @@ Public corroboration, each pinned to the inspected revision:
 | OpenFile `05474af0` | `8153b80a` supplies four register words and three stack words. R0 is the path; R1 points to a 20-byte callback table; R2 points to a separate 12-byte allocation table. R0 result is stored as a handle; only zero is failure. | Exact roles/constraints of work words and flags; provider allocation policy and failure codes. |
 | StartFileStreaming `30e49e4d` | `8153b876` supplies handle, stream-count output, and an output later loaded with LDRD. Negative result is failure. | Duration unit, output atomicity and state transitions inside the provider. |
 | CloseFile `920623c8` | `8153b8d6` supplies the handle; negative result is logged. | Buffer ownership and post-close behavior. |
-| ReleaseBuffer `7b4832fe` | `8153b8fc` is called **after CloseFile**, with the same saved handle and pointer to the retained unit record. | Whether it frees independent unit storage after handle closure; must not assume ordinary live-handle lookup. |
+| ReleaseBuffer `7b4832fe` | `8153b8fc` is called **after CloseFile**, with the same saved handle and pointer to the retained unit record. | Provider evidence below resolves the three-word clear; unit-read variants still determine data lifetime. |
 | Unnamed `d5b26179` | `8153b93a` supplies handle, index and a caller-zeroed 0x140-byte stack buffer. See fields below. | Actual provider write extent; relation to named GetStreamInfo `8be0e3d3`. |
 | EnableStream `609e57ad` | `8153ba7c` passes handle/index/R2=1; `8153ba9e` passes handle/index/R2=0. | Invalid-index/error/state policy. A two-argument success stub loses disable semantics. |
 | Reset `40351e1a` | `8153bab4` forwards the handle. | Seek/reset effects on held buffers and enabled streams. |
 | GetNextUnit `20a01112`, 2Ref `32a15788`, 3Ref `40c64dc0` | `8153baec/bafc/bb08` select among the three and pass handle plus a unit buffer. Negative result takes the error path; nonnegative results proceed. | Reference ownership differences, end-of-stream behavior and mutation rules. |
 | GetNextUnitData `d092a066` | `8153bb64` loads the handle and forwards the other argument registers. | Actual argument count, capacity rules and return convention. Do not infer a two-argument prototype from this wrapper alone. |
 | JumpPTS `96676ba0` | `8153bb82` forwards handle in R0 and a 64-bit value in R2/R3. | Time unit. R1 can simply be the AAPCS alignment hole before a uint64 argument; it is not proof of a formal unused parameter. |
-| PTSToTime `a7c09746`, TimeToPTS `6b69f900` | `8153bb8e/bb9a` move R2/R3 into R0/R1 before calling. | Units, rounding, signedness, overflow and sentinel behavior. There are no direct calls to these wrapper addresses in the scan; indirect use remains possible. |
+| PTSToTime `a7c09746`, TimeToPTS `6b69f900` | `8153bb8e/bb9a` move R2/R3 into R0/R1 before calling. | Raw unsigned arithmetic is resolved by the provider evidence below. Do not infer inverse conversions or universal application time units from names. |
 
 The five other unnamed imports forward a handle, with remaining arguments
 insufficiently established. Their presence is not justification for returning
@@ -220,3 +220,59 @@ negative AAC preroll; every raw sample also seeks/rereads identically. The
 existing sample verifier independently compares offsets, sizes, raw timing,
 flags and payload hashes. No new private guest export, normal MP4 availability
 or native playback claim follows from these host tests.
+
+
+## Provider-backed exports (local firmware observation)
+
+A local installed Vita3K firmware module supplies library `8feacabd` with 21
+function exports. Its original SELF SHA256 is
+`79c81102d0099b12054c278da844f1caa951eb72fa30c2932bd83f9542b50c86`; the
+private unpacked ELF SHA256 is
+`280084b64d3f296af618b2d127a307a02d8bb6a2d94af899c30b686a32d1ded6`.
+The existing offline Vita3K-derived firmware-copy helper produced an analysis
+copy. No original was modified or started, and no firmware bytes or pseudocode
+are distributed here.
+
+REA 6.8.0 / Ghidra 12.1.4 now runs under WSL with a privately extracted JDK21
+and verified Linux Node24. Windows P0 still rejects ARM ELF. The original
+large SDK ELF analysis reached its 600-second startup bound and closed; it
+was not retried unchanged. A separate exact-byte SDK window with explicitly
+declared Thumb entry hints produced scoped caller dossiers. The provider
+analysis view preserves all load-segment bytes and declared addresses, adds
+symbols from the real export table and selects an exported entry. Its ELF
+container metadata is an analysis adaptation, not an original executable
+identity. Full inline Evidence and derivation/hash manifests stay private.
+
+The following raw contracts are implemented in the shared NID dispatcher:
+
+| Export | Observed contract | Evidence |
+| --- | --- | --- |
+| ReleaseBuffer `7b4832fe` | Ignores the handle, clears exactly the first 12 bytes of the record, performs no deallocation. Compatible with a stale handle after close. The HLE additionally rejects unwritable/partial mappings without a partial clear. | `ev_fa2a6421db52143cb223e6a00d1931a5636833141b1e14d109bde263fa2aac5b` |
+| PTSToTime `a7c09746` | Raw unsigned R0/R1 input/output: `value / 90000`. | `ev_d3463997fdf5e885cab2cf8d11c0db50da4ba1900050fe9f03fdea2b37dfaca1` |
+| TimeToPTS `6b69f900` | Raw unsigned R0/R1 input/output: `((value * 90000) mod 2^64) / 10000`. Preserve multiply wrap before division; simplifying to `value * 9` changes large-input results. | `ev_a46f38e47229e3d7a4d31c6daa041e53e09d77607506434c636f9b169faa1eb1` |
+| Unnamed `94e1305d`, `efe299c9`, `a870587f` | Their tail targets return constant `-1`, consuming no input registers. Preserve the provider's failure; this does not advertise a supported feature. | `ev_242f396b0ae979dfa3e4626f9d3d760c60a1c99047a12d1119347fcb602ece45`, `ev_fbc324d108bfe8855641f8365ce7bcdd94b0bba30592c35894bd33a6633690a3`, `ev_e43c761105bc659360a0cd581a5c93b6e7887409f765482031da3675828278ab` |
+
+The division helper dossier is
+`ev_89e2c75846b84b027d11b466eba0cda35e62761f99931ed13906eca6839b62cb`.
+Decompiler-inferred void/32-bit signatures are not proof of the machine return
+ABI. Separate bounded Unicorn 2.1.4 Cortex-A9/Thumb emulation checked both
+register words for 81 inputs per time export, including high words and multiply
+overflow. The image, stack and return sentinel were the only mapped memory;
+interrupts were forbidden and no system, device or filesystem bindings existed.
+VFP was enabled after the first diagnostic attempt exposed its use by the
+integer-division helper. All 162 results matched the formulas above. The host
+test vectors retain only numerical inputs/results, not provider code.
+
+These names do not imply inverse operations: e.g. PTSToTime(90000)=1 while
+TimeToPTS(10000)=90000 in this inspected provider. Higher-level time meaning and
+other firmware revisions require their own evidence. The checked ISO timeline
+API remains separate from these raw compatibility exports. Likewise, internal
+owned packet/config leases are not evidence that Sony ReleaseBuffer frees or
+extends guest unit-data lifetime.
+
+Start, stream-info, read/ref variants, Reset and other helper dossiers are now
+available privately for the remaining lifecycle/structure work. Their state
+transitions and ownership need integration with the shared core; the existing
+Open/Close tests establish current HLE behavior, not complete Sony conformance.
+Normal MP4 availability and playback remain gated. This batch has no new
+Switch execution or gameplay/performance claim.
