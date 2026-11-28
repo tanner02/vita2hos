@@ -14,7 +14,7 @@ typedef struct {atomic_uint attempts,allocated,freed;unsigned fail;bool misalign
 typedef struct {
     unsigned char data[sizeof(fixture)+16];uint64_t size;
     unsigned opens,closes,payload_reads;int open_error,close_error;
-    bool fail_all,fail_payload,recursive;Mp4Session **owner;
+    bool fail_all,fail_payload,recursive,fast;Mp4Session **owner;
 } File;
 static void *memory_allocate(void *object,uint32_t alignment,uint32_t size)
 {
@@ -53,8 +53,13 @@ static int file_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
     assert(offset<=f->size && size<=f->size-offset);
     if(f->fail_all)return -1;
     if(offset>=FIXTURE_PAYLOAD) {++f->payload_reads;if(f->fail_payload)return 0;}
-    uint32_t n=size>7?7:size;
-    for(unsigned i=0;i<n;++i)data[i]=offset+i<sizeof(f->data)?f->data[offset+i]:0x47;
+    uint32_t n=f->fast?size:size>7?7:size;
+    memset(data,0x47,n);
+    if(offset<sizeof(f->data)) {
+        size_t present=sizeof(f->data)-(size_t)offset;
+        if(present>n)present=n;
+        memcpy(data,f->data+(size_t)offset,present);
+    }
     return (int)n;
 }
 static void init(File *f) {memset(f,0,sizeof(*f));memcpy(f->data,fixture,sizeof(fixture));f->size=sizeof(fixture);}
@@ -155,6 +160,19 @@ int main(void)
     Mp4Packet *p=(void *)1;
     assert(mp4_session_read(s,0,&p)==MP4_SESSION_LIMIT && p==(void *)1 && !f.payload_reads);
     assert(mp4_session_close(&s)==MP4_SESSION_OK);balance(&m);
+    init(&f);f.fast=true;
+    store32(f.data+FIXTURE_SIZES,8u<<20);store32(f.data+FIXTURE_SIZES+4,8u<<20);
+    f.size=FIXTURE_PAYLOAD+(16u<<20);store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));
+    Mp4Packet *large[2]={0};
+    assert(open_file(&f,&m,&s)==MP4_SESSION_OK);
+    assert(mp4_session_read(s,0,&large[0])==MP4_SESSION_OK && mp4_session_read(s,0,&large[1])==MP4_SESSION_OK);
+    assert(mp4_session_reset(s,0)==MP4_SESSION_OK);p=(void *)1;
+    assert(mp4_session_read(s,0,&p)==MP4_SESSION_LIMIT && p==(void *)1);
+    mp4_packet_release(&large[0]);
+    assert(mp4_session_read(s,0,&large[0])==MP4_SESSION_OK);
+    Mp4PacketView v;assert(mp4_packet_view(large[0],&v) && v.sample.offset==FIXTURE_PAYLOAD && v.sample.dts==0);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK);
+    mp4_packet_release(&large[0]);mp4_packet_release(&large[1]);balance(&m);
     init(&f);assert(open_file(&f,NULL,&s)==MP4_SESSION_OK);
     assert(mp4_session_read(s,0,&p)==MP4_SESSION_OK);view(p,0);
     assert(mp4_session_close(&s)==MP4_SESSION_OK);view(p,0);mp4_packet_release(&p);
