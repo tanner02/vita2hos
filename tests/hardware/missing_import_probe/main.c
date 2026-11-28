@@ -4,7 +4,7 @@
 #include <stdint.h>
 #ifdef MEDIA_PROBE
 #include <psp2/sysmodule.h>
-extern uint32_t owned_mp4_open(uint32_t,uint32_t,uint32_t,uint32_t);
+extern uint32_t owned_mp4_open(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 #define PROBE_REPORT "app0:/missing-import-media-probe-v3.txt"
 #else
 #define PROBE_REPORT "app0:/missing-import-probe.txt"
@@ -37,9 +37,9 @@ int module_start(unsigned args,void *argp)
     else status|=record(fd,"PASS module_unload\n");
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)!=(int)SCE_SYSMODULE_ERROR_UNLOADED){record(fd,"FAIL final_unloaded\n");status=28;}
     else status|=record(fd,"PASS final_unloaded\n");
-    static uint32_t open_guard[4]={0x11223344,0x55667788,0xaabbccdd,0x55aa55aa};
-    if(owned_mp4_open((uint32_t)open_guard,0,0xffffffff,0x8002d00b)!=0 ||
-        open_guard[0]!=0x11223344 || open_guard[1]!=0x55667788 ||
+    static uint32_t open_guard[4]={0x11223344,0,0xaabbccdd,0x55aa55aa};
+    if(owned_mp4_open((uint32_t)"owned-reject",0,(uint32_t)open_guard,0x8002d00b,0,0,0)!=0 ||
+        open_guard[0]!=0x11223344 || open_guard[1]!=0 ||
         open_guard[2]!=0xaabbccdd || open_guard[3]!=0x55aa55aa) {
         record(fd,"FAIL null_open_handle_and_guards\n");status=29;
     } else status|=record(fd,"PASS null_open_handle_and_guards\n");

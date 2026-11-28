@@ -21,6 +21,10 @@ bool SceNet_is_initialized(void){return false;}
 bool SceNpTrophy_is_initialized(void){return false;}
 bool SceAppUtil_is_initialized(void){return false;}
 void log_printf(const char *format,...){(void)format;}
+SceUID sceIoOpen(const char *p,int f,SceMode m){(void)p;(void)f;(void)m;assert(0);return -1;}
+int sceIoClose(SceUID fd){(void)fd;assert(0);return -1;}
+int sceIoPread(SceUID fd,void *p,SceSize n,SceOff o){(void)fd;(void)p;(void)n;(void)o;assert(0);return -1;}
+int sceIoGetstatByFd(SceUID fd,SceIoStat *p){(void)fd;(void)p;assert(0);return -1;}
 uintptr_t missing_import_stub_address(unsigned index){return UINT32_C(0x70000000)+index*4;}
 static size_t read_report(char *out,size_t capacity)
 {
@@ -49,14 +53,14 @@ int main(void)
     assert(!sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4));
     assert(!sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4));
     assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
-    uint32_t (*open_export)(uint32_t,uint32_t,uint32_t,uint32_t)=
+    __typeof__(&sceMp4OpenFile) open_export=
         module_get_func_export(0x8feacabd,0x05474af0);
     assert(open_export==(void *)sceMp4OpenFile);
-    uint32_t guard[4]={0x13579bdf,0x2468ace0,0x12345678,0xa5a55a5a},before_guard[4];
-    memcpy(before_guard,guard,sizeof(guard));
-    assert(open_export((uint32_t)(uintptr_t)guard,0,UINT32_MAX,0x8002d00b)==0);
-    assert(!memcmp(guard,before_guard,sizeof(guard)));
-    assert(open_export(0,1,2,3)==0);
+    struct {uint32_t before;Mp4Allocator value;uint32_t after;} guard={0x13579bdf,{NULL,NULL,NULL},0xa5a55a5a},before_guard;
+    memcpy(&before_guard,&guard,sizeof(guard));
+    assert(open_export("owned",NULL,&guard.value,0,0,0,0)==0);
+    assert(!memcmp(&guard,&before_guard,sizeof(guard)));
+    assert(open_export(NULL,(void *)1,(void *)2,3,4,5,6)==0);
     unsigned owner=0;
     assert(missing_import_bind(&owner,0x8feacabd,0x05474af0,0x8177bad0)==missing_import_stub_address(0));
     assert(missing_import_report(0,0x8153470f,0x11,0x22,0x33,0x44)==(int)SCE_KERNEL_ERROR_MODULEMGR_NO_FUNC_NID);
@@ -66,7 +70,7 @@ int main(void)
     char output[65536];read_report(output,sizeof(output));
     assert(strstr(output,"SYSMODULE_LOAD id=0x002d result=0x00000000"));
     assert(strstr(output,"module_presence_only=1 decoder_implemented=0"));
-    assert(strstr(output,"MP4_OPEN_UNAVAILABLE result=0x00000000"));
+    assert(strstr(output,"MP4_OPEN_RESULT result=0x00000000"));
     assert(strstr(output,"library=0x8feacabd nid=0x05474af0 stub=0x8177bad0"));
     assert(strstr(output,"return_address=0x8153470f r0=0x00000011 r1=0x00000022 r2=0x00000033 r3=0x00000044"));
     assert(strstr(output,"result=0x8002d00b"));

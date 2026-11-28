@@ -30,6 +30,7 @@
 #include "modules/SceAudioInOut.h"
 #include "modules/SceAudiodec.h"
 #include "modules/SceVideodec.h"
+#include "modules/SceMp4.h"
 #include "modules/SceSysmodule.h"
 #include "modules/SceDisplay.h"
 #include "modules/SceGxm.h"
@@ -134,6 +135,10 @@ static int launch(LoadProcess *process)
         svcExitProcess();
     }
 
+    if(SceMp4_finish()!=0) {
+        LOG("PROCESS_EXIT_WITH_LIVE_MP4_HANDLES native_process_exit=1 guest_callbacks_skipped=1");
+        svcExitProcess();
+    }
     if(SceCtrl_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_CTRL_SAMPLER status=0x%x native_process_exit=1 teardown_skipped=1",ret);
         svcExitProcess();

@@ -285,7 +285,7 @@ tables, partial reads, negative/zero/overreported reads, pointer/extent overflow
 failed open, exactly-once close including close failure, recursive calls, empty
 sources and real box iteration. The same source passes ARM32 QEMU with UBSan,
 which exercises the callback's aligned uint64 argument and uint64 return.
-It is an internal reader adapter; guest MP4 OpenFile/streaming remain unavailable.
+It is an internal reader adapter; guest MP4 streaming remains unavailable.
 See [MP4 ABI evidence](../../docs/mp4-abi.md) before adding guest exports.
 
 mp4_session.c exercises real callback-backed container/sample indexing with an
@@ -299,7 +299,20 @@ The fixture contains raw test bytes, not playable codec media. Generate its
 header with `python3 tests/host/mp4_session_fixture.py /path/to/mp4_session_fixture.h`
 and add that directory to the include path when building this test manually.
 Session results are internal enums, not invented Sony MP4 errors; timestamps
-remain in media ticks before edit-list mapping. Guest exports are still pending.
+remain in media ticks before edit-list mapping. Guest streaming exports are still pending.
+
+guest_memory.c tests mapping/permission walks, range overflow, gaps, ARM/Thumb
+entry alignment and bounded string copying at an inaccessible page boundary.
+Mapping checks do not pin memory or prove callback signatures. Host integration
+uses Linux `/proc/self/maps`; native builds query Horizon memory permissions.
+
+mp4_exports.c resolves the actual OpenFile/CloseFile NIDs, then tests valid,
+invalid and stale handles; callback/allocator snapshots; malformed callback
+addresses and allocator returns; callback reentry; file/parse/close failures;
+16-owner limits; simultaneous callers; ID exhaustion; and the teardown guard.
+It also retains an internal packet across guest CloseFile to verify that the
+retired allocator owner survives. Private constructor options and exact Sony
+error codes remain unverified, and normal MP4 module loading stays unavailable.
 
 mp4_box.c tests the allocation-free positional MP4/QuickTime box reader with
 owned byte fixtures, nested bounds, extended and UUID headers, skipped media
@@ -727,7 +740,8 @@ Controller trace guest-poll counts cover valid positive read/peek requests;
 invalid arguments are rejected before this counter. A frozen counter alone
 cannot rule out invalid requests or other APIs.
 
-The media fixture also verifies the SceMp4 OpenFile export returns a NULL handle
-without dereferencing opaque argument words or changing guards. The reviewed
-SDK caller checks only for zero; a generic negative error would be a non-NULL
-handle. Argument roles and a functioning MP4 demux/decoder remain unimplemented.
+The media fixture verifies invalid path/callback inputs return a zero OpenFile
+handle with the seven-word signature and untouched guards. Valid-path Open/Close
+behavior is tested separately. The SDK caller checks only for zero, so generic
+negative errors must never be returned as failed-open handles. Remaining MP4
+streaming/layout/time contracts are recorded in the ABI evidence document.

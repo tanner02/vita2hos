@@ -84,9 +84,20 @@ callback, prevents recursive operations, and closes once even when close fails.
 It reads metadata/payload ranges on demand, without loading the whole movie.
 The owner is thread-confined and immovable; its reader expires on close.
 
-This adapter is not yet wired to OpenFile, and it does not make the MP4
-sysmodule available. Guest exports must retain honest failure behavior until
-their handle, output, buffer and timestamp contracts are implemented and tested.
+OpenFile and CloseFile now use the input/session implementation through their
+library-scoped imports. OpenFile returns a nonzero monotonic handle only after
+container/sample-table validation, and zero on failure. File callback tables
+and their executable entry points are checked before use; NULL file callbacks
+use the existing guest file-I/O implementation. The allocator table is copied,
+and returned blocks require readable/writable mapped storage before initialization.
+These checks are mapping snapshots: callers must retain mappings and allocator
+cookies through the last use, including outstanding packet release.
+
+The four private constructor words are retained, but scratch-pool, worker
+priority and logging-option semantics are not established/applied. CloseFile
+uses zero success / negative failure; exact Sony private errors remain unknown.
+These are partial exports, not a complete MP4 implementation. Normal sysmodule
+loading remains fatal until streaming and the other required contracts exist.
 
 `Mp4Session` now composes that adapter with movie and sample-table validation.
 It uses the three-field allocator shape, rolls back failed opens, and provides
@@ -98,3 +109,11 @@ There are limits of 64 held packets and 16 MiB of held payload per session.
 These are internal ownership primitives: they do not define guest handles,
 packet layouts/flags, inter-stream ordering, Annex B conversion or edit/time
 mapping, nor do they claim that every indexed track has a supported codec.
+
+The guest registry has 16 live-or-retired file owners, with no reused positive
+IDs in a native process. Reservations, publishing and close transitions are
+locked; guest callbacks run outside the registry lock. Heap-backed owners and
+their copied allocator state survive slot retirement while packet allocations
+remain. The host teardown guard refuses live owners/reservations/leases. After
+guest threads stop, main exits the native process on that failure rather than
+calling guest close/free callbacks from a host thread without guest TLS.

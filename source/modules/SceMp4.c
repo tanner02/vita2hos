@@ -1,18 +1,152 @@
+#include <switch.h>
 #include <inttypes.h>
-#include <stddef.h>
-#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdatomic.h>
+#undef st_ctime
+#undef st_atime
+#undef st_mtime
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include "module.h"
 #include "media_probe.h"
+#include "guest_memory.h"
 #include "modules/SceMp4.h"
-/* No MP4 demux backend yet. A generic signed error is a non-NULL pointer and
- * the SDK would pass it into later handle APIs. Reject the open with NULL. */
-EXPORT(SceMp4,0x05474AF0,uint32_t,sceMp4OpenFile,
-    uint32_t argument0,uint32_t argument1,uint32_t argument2,uint32_t argument3)
+
+#define MP4_FILES 16
+#define MP4_PATH 1024
+typedef struct {
+    uint32_t configuration[4];
+    Mp4Session *session;
+    SceAvPlayerFileReplacement file;
+    Mp4Allocator allocator;
+    SceUID fd;
+    atomic_uint references;
+    bool custom_allocator;
+    char path[MP4_PATH];
+} Mp4File;
+typedef struct {enum {FREE,OPENING,LIVE,CLOSING} state;uint32_t handle;Mp4File *file;} Mp4Slot;
+static Mutex files_guard;
+static Mp4Slot files[MP4_FILES];
+static atomic_uint active_files;
+static uint32_t next_handle=1;
+_Static_assert(ATOMIC_INT_LOCK_FREE==2,"MP4 file references need lock-free counters");
+static void drop_file(Mp4File *f)
 {
-    media_probe_record("MP4_OPEN_UNAVAILABLE result=0x00000000 caller=0x%08" PRIxPTR
-        " r0=0x%08" PRIx32 " r1=0x%08" PRIx32 " r2=0x%08" PRIx32 " r3=0x%08" PRIx32,
-        (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)),
-        argument0,argument1,argument2,argument3);
-    return 0;
+    if(atomic_fetch_sub_explicit(&f->references,1,memory_order_acq_rel)==1) {
+        free(f);atomic_fetch_sub(&active_files,1);
+    }
+}
+static void *native_allocate(void *object,uint32_t alignment,uint32_t size)
+{
+    (void)object;(void)alignment;return malloc(size);
+}
+static void native_deallocate(void *object,void *data) {(void)object;free(data);}
+static int default_open(void *object,const char *path)
+{
+    Mp4File *f=object;f->fd=sceIoOpen(path,SCE_O_RDONLY,0);return f->fd<0?-1:0;
+}
+static int default_close(void *object)
+{
+    Mp4File *f=object;SceUID fd=f->fd;f->fd=-1;return sceIoClose(fd);
+}
+static int default_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
+{
+    Mp4File *f=object;return offset>INT64_MAX?-1:sceIoPread(f->fd,data,size,(SceOff)offset);
+}
+static uint64_t default_size(void *object)
+{
+    Mp4File *f=object;SceIoStat info;
+    return sceIoGetstatByFd(f->fd,&info)<0 || info.st_size<0?0:(uint64_t)info.st_size;
+}
+static void *guest_allocate(void *object,uint32_t alignment,uint32_t size)
+{
+    Mp4File *f=object;void *p=f->allocator.allocate(f->allocator.object,alignment,size);
+    if(p && f->custom_allocator && !guest_memory_range(p,size,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE)) {
+        /* Do not initialize an unmapped/undersized allocator result or pass
+         * an invalid pointer to another guest callback. */
+        media_probe_record("MP4_INVALID_ALLOCATION address=0x%08" PRIxPTR " size=%" PRIu32,(uintptr_t)p,size);
+        return NULL;
+    }
+    if(p)atomic_fetch_add(&f->references,1);
+    return p;
+}
+static void guest_deallocate(void *object,void *data)
+{
+    Mp4File *f=object;f->allocator.deallocate(f->allocator.object,data);drop_file(f);
+}
+static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *file,
+    const Mp4Allocator *allocator,const uint32_t configuration[4])
+{
+    char copy[MP4_PATH];
+    if(!guest_memory_string(copy,sizeof(copy),path))return 0;
+    SceAvPlayerFileReplacement io={0};Mp4Allocator a={0};
+    if(file) {
+        if(!guest_memory_range(file,sizeof(*file),GUEST_MEMORY_READ))return 0;
+        memcpy(&io,file,sizeof(io));
+        if(!guest_memory_function((uintptr_t)io.open) || !guest_memory_function((uintptr_t)io.close) ||
+            !guest_memory_function((uintptr_t)io.readOffset) || !guest_memory_function((uintptr_t)io.size))return 0;
+    }
+    if(allocator) {
+        if(!guest_memory_range(allocator,sizeof(*allocator),GUEST_MEMORY_READ))return 0;
+        memcpy(&a,allocator,sizeof(a));
+        if(!guest_memory_function((uintptr_t)a.allocate) || !guest_memory_function((uintptr_t)a.deallocate))return 0;
+    }
+    Mp4File *f=calloc(1,sizeof(*f));if(!f)return 0;
+    atomic_init(&f->references,1);
+    mutexLock(&files_guard);
+    Mp4Slot *slot=NULL;
+    if(next_handle<INT32_MAX && atomic_load(&active_files)<MP4_FILES)
+        for(unsigned i=0;i<MP4_FILES;++i)if(files[i].state==FREE) {slot=&files[i];break;}
+    if(slot) {atomic_fetch_add(&active_files,1);slot->state=OPENING;slot->file=f;slot->handle=next_handle++;}
+    mutexUnlock(&files_guard);
+    if(!slot){free(f);return 0;}
+    /* OPENING is invisible to CloseFile. No registry lock is held across
+     * file or allocation callbacks, including reentrant guest calls. */
+    memcpy(f->path,copy,strlen(copy)+1);memcpy(f->configuration,configuration,sizeof(f->configuration));
+    f->file=io;f->allocator=allocator?a:(Mp4Allocator){NULL,native_allocate,native_deallocate};
+    f->custom_allocator=allocator!=NULL;f->fd=-1;
+    if(!file)io=(SceAvPlayerFileReplacement){f,default_open,default_close,default_read,default_size};
+    Mp4Allocator proxy={f,guest_allocate,guest_deallocate};
+    Mp4SessionResult result=mp4_session_open(f->path,&io,&proxy,&f->session);
+    mutexLock(&files_guard);
+    uint32_t handle=0;
+    if(result==MP4_SESSION_OK) {slot->state=LIVE;handle=slot->handle;}
+    else memset(slot,0,sizeof(*slot));
+    mutexUnlock(&files_guard);
+    if(!handle)drop_file(f);
+    return handle;
+}
+EXPORT(SceMp4,0x05474AF0,uint32_t,sceMp4OpenFile,const char *path,
+    const SceAvPlayerFileReplacement *file,const Mp4Allocator *allocator,
+    uint32_t configuration3,uint32_t configuration4,uint32_t configuration5,uint32_t configuration6)
+{
+    uint32_t configuration[]={configuration3,configuration4,configuration5,configuration6};
+    uint32_t handle=open_file(path,file,allocator,configuration);
+    media_probe_record("MP4_OPEN_RESULT result=0x%08" PRIx32 " caller=0x%08" PRIxPTR
+        " configuration=%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32,
+        handle,(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)),
+        configuration3,configuration4,configuration5,configuration6);
+    return handle;
+}
+EXPORT(SceMp4,0x920623C8,int,sceMp4CloseFile,uint32_t handle)
+{
+    mutexLock(&files_guard);
+    Mp4Slot *slot=NULL;
+    for(unsigned i=0;i<MP4_FILES;++i)if(files[i].state==LIVE && files[i].handle==handle) {slot=&files[i];break;}
+    Mp4File *f=slot?slot->file:NULL;
+    if(slot)slot->state=CLOSING;
+    mutexUnlock(&files_guard);
+    /* Only negative failure is confirmed by the caller, not a private Sony
+     * error family. Do not invent MP4 error constants. */
+    if(!f)return -1;
+    Mp4SessionResult result=mp4_session_close(&f->session);
+    mutexLock(&files_guard);memset(slot,0,sizeof(*slot));mutexUnlock(&files_guard);drop_file(f);
+    return result==MP4_SESSION_OK?0:-1;
+}
+int SceMp4_finish(void)
+{
+    mutexLock(&files_guard);int result=atomic_load(&active_files)?-1:0;
+    mutexUnlock(&files_guard);return result;
 }
 DECLARE_LIBRARY(SceMp4,0x8FEACABD);

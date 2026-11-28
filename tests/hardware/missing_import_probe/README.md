@@ -42,6 +42,7 @@ after the requested experiment.
 
 The current `--media-probe` variant is v3, with a distinct v3 report. It also
 imports SceMp4 OpenFile and checks a NULL result with untouched guarded words
-for the unavailable backend. The enabled persistent report therefore adds one
-MP4_OPEN_UNAVAILABLE record to the module and two owned missing-call records.
+for rejected arguments using the seven-word signature. The enabled persistent
+report therefore adds one MP4_OPEN_RESULT record to the module and two owned
+missing-call records.
 Its seven checks verify rejection and diagnostic ABI contracts only.
