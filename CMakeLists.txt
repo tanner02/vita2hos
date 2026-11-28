@@ -206,6 +206,7 @@ target_link_libraries(vita2hos PRIVATE
     $<$<CONFIG:Debug>:deko3dd>
     $<$<CONFIG:Release>:deko3d>
 )
+include("${CMAKE_SOURCE_DIR}/cmake/AvcDecoder.cmake")
 
 target_link_directories(vita2hos PRIVATE
     ${NX_ROOT}/lib

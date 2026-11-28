@@ -318,6 +318,27 @@ testsrc2 frames change over time and include non-macroblock-aligned dimensions.
 This verifies extraction/framing with a host decoder, not a Switch decoder.
 Configuration reference: https://developer.apple.com/documentation/quicktime-file-format/avc_decoder_configuration_atom .
 
+The optional real AVC provider is tested separately from the ordinary host suite.
+Use unmodified FFmpeg 8.0.1 source from https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
+(archive SHA256 `05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41`).
+`sh tools/build-avc-ffmpeg.sh host /path/to/ffmpeg-8.0.1 /path/to/new-host-build`
+builds a threadless H.264-only provider with ASan/UBSan. After generating the
+owned MP4 fixtures above, run
+`python3 tests/host/verify-avc-decoder.py --ffmpeg-source /path/to/ffmpeg-8.0.1 --ffmpeg-build /path/to/new-host-build --fixtures /path/to/private-fixtures --output /path/to/verification`.
+This compares all decoded YUV420 bytes to direct FFmpeg, including drain/replay,
+reset with held output, capacity guards and concurrent decoder owners. Every
+FFmpeg call serializes behind one provider lock; the library has no OS threads.
+
+For experimental native compilation, run the same builder with `switch32` and
+`DEVKITPRO` set, then pass `VITA2HOS_AVC_FFMPEG_SOURCE` and
+`VITA2HOS_AVC_FFMPEG_BUILD` to CMake. Both paths are required; neither changes the
+SDK. The bridge alone uses full-size FFmpeg enums; its interface has fixed-width
+fields and the libnx lock TU uses the normal runtime ABI. GNU ld still reports
+mixed enum attributes; these warnings are not suppressed. Native execution and
+guest API integration remain unverified. This optional provider is not enabled
+by default or connected to guest videodec exports, and FFmpeg distribution/source
+and license packaging must be integrated before shipping a decoder-enabled NSP.
+
 Controller tests use a native pthread sampler driven by controlled timer ticks
 and deterministic pad states. Peek returns up to 64 actual cached samples;
 ReadBufferPositive waits for a fresh batch and consumes it. Both return newest
