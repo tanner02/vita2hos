@@ -328,11 +328,14 @@ remain unimplemented. Normal MP4 loading stays gated.
 
 Provider Reset evidence
 `ev_dbe6fcb4ff1f7940e21cdff271660e7dda4738d77728a7ec7e87ded2aca741fa`
-clears per-enabled-stream bookkeeping, without a parser seek or cursor reset.
-Enable consumes the low byte of its boolean argument and performs additional
-stream state work on a disabled-to-enabled transition. Neither export is
-implemented by mapping it to the internal cursor-reset API or by returning an
-unconditional success.
+clears each enabled stream's sample index. Packet selection in
+`ev_2bc531ff142aa386c742d8c810c842f7420b073744efbcd52c39d41fa62b47dd`
+uses that index for end-of-stream and sample lookup, so this restarts enabled
+streams through positional reads without an explicit parser seek. Disabled
+indices remain unchanged. Enable consumes the low byte of its boolean argument and performs additional
+stream state work on a disabled-to-enabled transition. Neither export is implemented yet; Reset integration must select enabled
+tracks and preserve retained buffers rather than resetting every track or
+returning an unconditional success.
 
 Focused tests cover unprepared operations, failed preparation/retry, callback
 reentry, close before preparation, retained packets after close, repeated
