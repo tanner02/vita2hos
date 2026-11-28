@@ -241,7 +241,11 @@ declared Thumb entry hints produced scoped caller dossiers. The provider
 analysis view preserves all load-segment bytes and declared addresses, adds
 symbols from the real export table and selects an exported entry. Its ELF
 container metadata is an analysis adaptation, not an original executable
-identity. Full inline Evidence and derivation/hash manifests stay private.
+identity. Full inline Evidence and derivation/hash manifests stay private. Some larger
+function dossiers extend through an unmodeled stack-check failure into adjacent
+code; their inferred prototypes and complete pseudocode are not a specification.
+The short export bodies below are checked directly, and the raw time results
+have independent bounded emulation evidence.
 
 The following raw contracts are implemented in the shared NID dispatcher:
 
