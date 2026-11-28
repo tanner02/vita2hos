@@ -86,6 +86,13 @@ int main(int argc,char **argv)
     for(unsigned f=0;f<5;++f)for(unsigned wide=0;wide<2;++wide)for(unsigned sign=0;sign<2;++sign) {
         make(formats[f],wide,sign); Mp4Samples s; assert(fixture_open(&s)==MP4_SAMPLE_OK);
         assert(s.sample_count==5 && s.description_count==1);
+        Mp4Box description,old; memset(&description,0xa5,sizeof(description)); memcpy(&old,&description,sizeof(old));
+        assert(mp4_sample_description(&s,0,&description)==MP4_SAMPLE_INVALID && !memcmp(&description,&old,sizeof(old)));
+        assert(mp4_sample_description(&s,2,&description)==MP4_SAMPLE_INVALID && !memcmp(&description,&old,sizeof(old)));
+        reads=0; fail_read=1;
+        assert(mp4_sample_description(&s,1,&description)==MP4_SAMPLE_IO_ERROR && !memcmp(&description,&old,sizeof(old)));
+        fail_read=0;
+        assert(mp4_sample_description(&s,1,&description)==MP4_SAMPLE_OK && description.type==FCC('a','v','c','1') && description.payload_size==8);
         Mp4SampleCursor c={0}; const uint32_t sizes[]={3,2,4,1,2},times[]={0,10,20,30,50},durations[]={10,10,10,20,20};
         for(unsigned i=0;i<5;++i) {
             Mp4SampleCursor start=c; unsigned first_reads=reads; Mp4Sample sample;

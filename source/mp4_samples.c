@@ -157,6 +157,7 @@ Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Sam
     }
     if((seen&103)!=103)return MP4_SAMPLE_INVALID; /* stsd/stsc/stts/chunks/sizes */
     result=descriptions(r,&minf,&stsd,&s.description_count); if(result!=MP4_SAMPLE_OK)return result;
+    s.descriptions=stsd;
     result=validate(&s); if(result!=MP4_SAMPLE_OK)return result;
     c=mp4_box_root(r);
     for(unsigned steps=0;;++steps) {
@@ -173,6 +174,18 @@ Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Sam
     }
     if(s.sample_count && !s.media_count)return MP4_SAMPLE_INVALID;
     *out=s; return MP4_SAMPLE_OK;
+}
+Mp4SampleResult mp4_sample_description(const Mp4Samples *s,uint32_t index,Mp4Box *out)
+{
+    if(!s || !out || !index || index>s->description_count)return MP4_SAMPLE_INVALID;
+    Mp4BoxCursor c=mp4_box_children(&s->descriptions); c.position+=8;
+    for(uint32_t i=1;i<=index;++i) {
+        Mp4Box b; Mp4BoxResult result=mp4_box_next(&s->reader,&c,&b);
+        if(result==MP4_BOX_IO_ERROR)return MP4_SAMPLE_IO_ERROR;
+        if(result!=MP4_BOX_OK)return MP4_SAMPLE_INVALID;
+        if(i==index) { *out=b; return MP4_SAMPLE_OK; }
+    }
+    return MP4_SAMPLE_INVALID;
 }
 static Mp4SampleResult size_at(const Mp4Samples *s,uint32_t i,uint32_t *size)
 {

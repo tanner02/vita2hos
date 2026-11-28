@@ -305,6 +305,19 @@ offsets (https://ffmpeg.org/doxygen/8.0/mov_8c_source.html, dts_shift).
 This does not validate guest API ABI, codec configuration, edits or decoding.
 Sample-table reference: https://developer.apple.com/documentation/quicktime-file-format/using_sample_atoms .
 
+mp4_avc.c checks indexed avc1/avc3 visual descriptions and avcC configuration
+arrays, 1/2/4-byte NAL lengths, high-profile extensions, in-band parameters,
+duplicates, limits, truncations and positional-read failures. Configuration
+parsing validates framing and parameter-set types; actual SPS/PPS interpretation
+belongs to the decoder. Annex B conversion validates the complete sample before
+writing, checks overlap/capacity, and preserves output/written on failure.
+Add `--avc-binary /path/to/mp4_avc` to the optional generated-file verification
+command to compare every decoded YUV420 frame's size/hash after extraction and
+Annex B conversion to a direct host FFmpeg decode of the source MP4. Generated
+testsrc2 frames change over time and include non-macroblock-aligned dimensions.
+This verifies extraction/framing with a host decoder, not a Switch decoder.
+Configuration reference: https://developer.apple.com/documentation/quicktime-file-format/avc_decoder_configuration_atom .
+
 Controller tests use a native pthread sampler driven by controlled timer ticks
 and deterministic pad states. Peek returns up to 64 actual cached samples;
 ReadBufferPositive waits for a fresh batch and consumes it. Both return newest

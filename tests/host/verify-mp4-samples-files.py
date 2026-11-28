@@ -54,10 +54,22 @@ def verify(binary, path):
             "timeline": "media ticks; ffprobe ignore_editlist=1; DTS normalized to first DTS=0, PTS unchanged"}
 
 
+def decoded_hashes(path, raw=False):
+    text = run(["ffmpeg", "-hide_banner", "-loglevel", "error",
+                *(["-f", "h264"] if raw else []), "-i", path,
+                "-map", "0:v:0", "-an", "-fps_mode", "passthrough",
+                "-pix_fmt", "yuv420p", "-f", "framemd5", "-"])
+    # Timestamps differ for raw Annex B, which has no container edit timeline.
+    return [(int(fields[-2]), fields[-1].strip()) for line in text.splitlines()
+            if line and not line.startswith("#") for fields in [line.split(",")]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--avc-binary", type=Path,
+                        help="Optional tests/host/mp4_avc.c binary for decoded-frame equivalence")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     results = []
@@ -68,11 +80,20 @@ def main():
     for name, options in cases.items():
         path = args.output / (name + ".mp4")
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-             "-f", "lavfi", "-i", "color=c=blue:s=16x16:r=6",
+             "-f", "lavfi", "-i", "testsrc2=size=62x46:rate=6",
              "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
              "-t", "6" if name == "version1" else "2", "-c:v", "libx264",
              "-c:a", "aac", *options, path])
-        results.append(verify(args.binary, path))
+        result = verify(args.binary, path)
+        if args.avc_binary:
+            annexb = path.with_suffix(".h264")
+            run([args.avc_binary, path, annexb])
+            original, extracted = decoded_hashes(path), decoded_hashes(annexb, raw=True)
+            assert original and original == extracted, (name, "decoded frames differ")
+            assert len(set(original)) > 1, (name, "fixture must contain changing frames")
+            result["decoded_frame_equivalence"] = {"frames": len(original),
+                                                   "pixel_format": "yuv420p", "comparison": "frame sizes + MD5"}
+        results.append(result)
     fragmented = args.output / "fragmented.mp4"
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i",
          args.output / "ordinary.mp4", "-c", "copy", "-movflags",
@@ -83,6 +104,7 @@ def main():
     results.append({"file": fragmented.name, "expected": "unsupported fragment iterator"})
     result = {"status": "PASS", "cases": results,
               "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+              "avc_binary_sha256": hashlib.sha256(args.avc_binary.read_bytes()).hexdigest() if args.avc_binary else None,
               "ffmpeg": run(["ffmpeg", "-version"]).splitlines()[0],
               "limitations": "Generated owned fixtures only; no guest ABI, decoder, edits, or hardware validation."}
     (args.output / "verification.json").write_text(json.dumps(result, indent=2) + "\n")

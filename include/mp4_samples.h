@@ -6,6 +6,7 @@ typedef struct { uint64_t offset; uint32_t count, stride; uint8_t version; } Mp4
 typedef struct { uint64_t begin,end; } Mp4MediaRange;
 typedef struct {
     Mp4Reader reader;
+    Mp4Box descriptions;
     Mp4Table sizes,chunks,mapping,timing,composition,sync;
     uint32_t sample_count,constant_size,description_count,media_count;
     uint8_t compact_bits;
@@ -37,6 +38,9 @@ typedef enum {
  * on errors. Table values and totals are validated at open; individual sample
  * extents are checked against mdat payloads by next, before exposing them. */
 Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out);
+/* Return an indexed sample-entry box; codec-specific children/payloads are
+ * interpreted by codec providers. Index is one-based, output atomic on error. */
+Mp4SampleResult mp4_sample_description(const Mp4Samples *samples,uint32_t index,Mp4Box *out);
 /* Start/reset with an all-zero cursor; subsequently pass the unmodified cursor
  * and samples returned by these APIs. Cursor/output unchanged on END/error.
  * Description indices are one-based. Caller must resolve codec configs and
