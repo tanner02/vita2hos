@@ -12,6 +12,9 @@ import zipfile
 spec = importlib.util.spec_from_file_location("guest_elf", Path(__file__).with_name("guest_elf.py"))
 guest_elf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest_elf)
+spec = importlib.util.spec_from_file_location("avc_bundle", Path(__file__).with_name("avc_bundle.py"))
+avc_bundle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(avc_bundle)
 
 
 SAMPLES = {
@@ -34,6 +37,8 @@ def main():
     parser.add_argument("--surface-probe", type=Path, help="Optional locally built freestanding Vita probe")
     parser.add_argument("--draw-probe", type=Path, help="Optional locally built shader/depth/stencil probe")
     parser.add_argument("--visible-cube", type=Path, help="Optional locally built animated textured cube")
+    parser.add_argument("--avc-dependencies", type=Path, help="Exact source/license/relink bundle for an AVC-enabled runtime")
+    parser.add_argument("--videodec-probe", type=Path, help="Optional owned Vita SDK video decoder probe")
     args = parser.parse_args()
     if len(args.commit) != 40 or any(c not in "0123456789abcdef" for c in args.commit):
         parser.error("--commit must be a full lowercase Git commit SHA")
@@ -50,6 +55,14 @@ def main():
 
     files = {"sd/vita2hos/vita2hos.nsp": nsp}
     files["LICENSES/LibAtrac9.txt"] = (repository / "external/Vita3K/external/LibAtrac9/LICENSE").read_bytes()
+    avc = None
+    if args.avc_dependencies:
+        raw = args.avc_dependencies.read_bytes()
+        dependency, notices = avc_bundle.inspect(raw, args.commit, nsp)
+        files[avc_bundle.BUNDLE_PATH] = raw
+        files.update(notices)
+        avc = {"sha256": sha256(raw), "path": avc_bundle.BUNDLE_PATH,
+               "runtime_elf_sha256": dependency["runtime_elf_sha256"]}
     samples = []
     for name, expected in SAMPLES.items():
         url = f"https://github.com/xerpi/vita2hos/releases/download/alpha-0.4/{name}.zip"
@@ -71,12 +84,12 @@ def main():
                         "executable_sha256": sha256(executable)})
 
     for name, path in (("surface_probe", args.surface_probe), ("draw_probe", args.draw_probe),
-                       ("visible_cube", args.visible_cube)):
+                       ("visible_cube", args.visible_cube), ("videodec_probe", args.videodec_probe)):
         if not path: continue
         probe = path.read_bytes()
         guest_elf.validate_guest(probe)
         files[f"samples/{name}/executable"] = probe
-        samples.append({"name": name, "source": "tests/hardware/surface_probe",
+        samples.append({"name": name, "source": "tests/hardware/videodec_probe" if name == "videodec_probe" else "tests/hardware/surface_probe",
                         "executable_sha256": sha256(probe)})
         if name in ("draw_probe", "visible_cube"):
             files["DRAW-PROBE-COPYING.txt"] = (repository / "tests/hardware/surface_probe/COPYING.txt").read_bytes()
@@ -92,6 +105,7 @@ def main():
         "artifact_sha256": sha256(artifact_data),
         "samples": samples,
         "hardware_execution": "not performed",
+        "avc_dependencies": avc,
         "files": {name: sha256(data) for name, data in files.items()},
     }
     files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
@@ -100,7 +114,7 @@ def main():
     with zipfile.ZipFile(args.output, "w") as archive:
         for name, data in sorted(files.items()):
             entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.compress_type = zipfile.ZIP_STORED if name.endswith('.zip') else zipfile.ZIP_DEFLATED
             archive.writestr(entry, data, compresslevel=9)
     print(f"Created {args.output} ({args.output.stat().st_size} bytes)")
     print(f"SHA-256: {sha256(args.output.read_bytes())}")

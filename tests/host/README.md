@@ -334,10 +334,10 @@ For experimental native compilation, run the same builder with `switch32` and
 `VITA2HOS_AVC_FFMPEG_BUILD` to CMake. Both paths are required; neither changes the
 SDK. The bridge alone uses full-size FFmpeg enums; its interface has fixed-width
 fields and the libnx lock TU uses the normal runtime ABI. GNU ld still reports
-mixed enum attributes; these warnings are not suppressed. Native execution and
-Switch execution remains unverified. This optional provider is not enabled
-by default; enabled builds connect the typed Videodec exports. FFmpeg distribution/source
-and license packaging must be integrated before shipping a decoder-enabled NSP.
+mixed enum attributes; these warnings are not suppressed. The owned 32x32 native
+batch passed on runtime 0bec0f1 (60 records/30 frame checks, process and cleanup 0).
+This does not establish full-resolution throughput or game playback. The provider
+is optional; enabled builds connect the typed Videodec exports.
 
 `videodec_disabled.c` checks default unavailable initialization and computed
 query outputs without a real decoder dependency. `video_frame.c` independently
@@ -359,6 +359,25 @@ buffer-0 output is supported; paired-field output and unpopulated VUI timing/
 aspect metadata still need implementation. Memory queries reserve aligned YUV
 staging/reference space under this HLE; exact hardware allocation sizes are
 not claimed. Scalar output conversion and C-only decoding need native profiling.
+
+`tests/hardware/videodec_probe` builds the owned SDK batch and independent media
+references. Its actual C source also runs against the real sanitized provider
+in `tests/host/videodec_probe.c`; the report verifier checks content, while native
+freshness/process/cleanup evidence must be collected separately.
+
+`tools/package-avc-dependencies.py` verifies the pinned unmodified FFmpeg source
+archive, exact application Git archive/runtime stamp and LGPL-only configuration,
+then bundles licenses/config plus native relink objects/archives. Relinking its
+0bec0f1 materials with the original SDK reproduced the full ELF byte-for-byte.
+Use `--avc-dependencies` and `--videodec-probe` when packaging a decoder smoke
+bundle. The former is bound to the exact runtime NSP hash and commit. Standalone
+home-title packaging preserves the source/relink ZIP as an adjacent
+`.avc-dependencies.zip` file and carries the notices into `.licenses.txt`.
+No console keys, guest game media or SDK installation are copied into it.
+Example (paths refer to the native build environment):
+`python3 tools/package-avc-dependencies.py --ffmpeg-archive /path/to/ffmpeg-8.0.1.tar.xz --ffmpeg-source /path/to/ffmpeg-source --ffmpeg-build /path/to/ffmpeg-build --runtime-build /path/to/runtime-build --source-archive /path/to/exact-git-archive.tar --sysroot /path/to/native-sysroot --commit FULL_RUNTIME_COMMIT --output /path/to/dependencies.zip`.
+The supplied Git archive's embedded commit and the runtime version stamp must
+match; output overwrite and source modifications are rejected.
 
 Controller tests use a native pthread sampler driven by controlled timer ticks
 and deterministic pad states. Peek returns up to 64 actual cached samples;

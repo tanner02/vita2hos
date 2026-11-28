@@ -227,7 +227,7 @@ EXPORT(SceVideodecUser,0x25F31020,int,sceAvcdecDecodeFlush,SceAvcdecCtrl *contro
 #endif
     mutexUnlock(&video_guard); return result;
 }
-EXPORT(SceVideodecUser,0x9648D853,int,sceAvcdecDecodeStop,SceAvcdecCtrl *control,SceAvcdecArrayPicture *array)
+EXPORT(SceVideodecUser,0x9648D853,int,sceAvcdecDecodeStop,const SceAvcdecCtrl *control,SceAvcdecArrayPicture *array)
 {
     mutexLock(&video_guard); int result=lookup(control);
     if(!result)result=validate_pictures(array);

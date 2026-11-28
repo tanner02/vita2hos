@@ -18,10 +18,12 @@ typedef int (*QueryAbi)(SceVideodecType,const SceAvcdecQueryDecoderInfo *,SceAvc
 typedef int (*CreateAbi)(SceVideodecType,SceAvcdecCtrl *,const SceAvcdecQueryDecoderInfo *);
 typedef int (*DeleteAbi)(SceAvcdecCtrl *);
 typedef int (*DecodeAbi)(const SceAvcdecCtrl *,const SceAvcdecAu *,SceAvcdecArrayPicture *);
+typedef int (*StopAbi)(const SceAvcdecCtrl *,SceAvcdecArrayPicture *);
 _Static_assert(__builtin_types_compatible_p(__typeof__(&sceAvcdecQueryDecoderMemSize),QueryAbi),"query ABI");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&sceAvcdecCreateDecoder),CreateAbi),"create ABI");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&sceAvcdecDeleteDecoder),DeleteAbi),"delete ABI");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&sceAvcdecDecode),DecodeAbi),"decode ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&sceAvcdecDecodeStop),StopAbi),"SDK 15.2 stop ABI");
 static void all_bytes(const uint8_t *p,size_t n,uint8_t v) { for(size_t i=0;i<n;++i)assert(p[i]==v); }
 static bool read_file(void *context,uint64_t p,void *data,size_t n)
 {

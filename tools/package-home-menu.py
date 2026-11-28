@@ -18,6 +18,9 @@ import zipfile
 spec = importlib.util.spec_from_file_location("title_metadata", Path(__file__).with_name("package-title-profile.py"))
 metadata = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(metadata)
+spec = importlib.util.spec_from_file_location("avc_bundle", Path(__file__).with_name("avc_bundle.py"))
+avc_bundle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(avc_bundle)
 DEFAULT_PROGRAM_ID = "0100f27432680000"
 
 
@@ -106,6 +109,24 @@ def bundle_licenses(bundle):
     return b"\n".join(notices)
 
 
+def bundle_avc_dependencies(bundle, manifest):
+    with zipfile.ZipFile(bundle) as archive:
+        name = avc_bundle.BUNDLE_PATH
+        count = archive.namelist().count(name)
+        if not count:
+            if manifest.get('avc_dependencies'):
+                raise ValueError('Missing declared AVC dependency bundle')
+            return b''
+        if count != 1:
+            raise ValueError('Duplicate AVC dependency bundle')
+        raw = archive.read(name)
+        declared = manifest.get('avc_dependencies') or {}
+        if declared.get('sha256') != hashlib.sha256(raw).hexdigest():
+            raise ValueError('AVC dependency bundle digest mismatch')
+        avc_bundle.inspect(raw, manifest['runtime_commit'], archive.read('sd/vita2hos/vita2hos.nsp'))
+        return raw
+
+
 def run_tool(command, directory):
     result = subprocess.run([str(arg) for arg in command], cwd=directory,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -153,10 +174,12 @@ def main():
         if not path.is_file(): raise ValueError("Required packaging input missing: " + str(path))
     manifest, files = runtime_files(args.bundle, program)
     licenses = bundle_licenses(args.bundle)
+    dependencies = bundle_avc_dependencies(args.bundle, manifest)
     license_output = args.output.with_suffix(".licenses.txt")
+    dependency_output = args.output.with_suffix(".avc-dependencies.zip")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if (args.output.exists() or args.output.with_suffix(".json").exists() or
-            (licenses and license_output.exists())):
+            (licenses and license_output.exists()) or (dependencies and dependency_output.exists())):
         raise ValueError("Output already exists; use a new path")
     with tempfile.TemporaryDirectory(prefix="vita2hos-home-title-") as temp:
         root = Path(temp)
@@ -189,11 +212,16 @@ def main():
         shutil.copyfile(nsp, args.output)
     if licenses:
         license_output.write_bytes(licenses)
+    if dependencies:
+        dependency_output.write_bytes(dependencies)
     evidence = {"runtime_commit": manifest["runtime_commit"], "program_id": f"{program:016x}",
                 "display_name": "vita2hos", "process_architecture": "ARM32 / 32-bit address space",
                 "package_type": "installable homebrew NSP", "nsp_sha256": hashlib.sha256(data).hexdigest(),
                 "content_sha256": contents, "hardware_execution": "not performed",
                 "packer_sha256": hashlib.sha256(args.packer.read_bytes()).hexdigest()}
+    if dependencies:
+        evidence['avc_dependency_bundle'] = {'file': dependency_output.name,
+                                            'sha256': hashlib.sha256(dependencies).hexdigest()}
     args.output.with_suffix(".json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     print(f"Created {args.output} ({len(data)} bytes); title {program:016x}")
     print("Three content archives verified. Installation and hardware launch not performed.")
