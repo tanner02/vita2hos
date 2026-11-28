@@ -16,8 +16,22 @@ uint32_t v2h_video_output_size(uint32_t format,uint32_t pitch,uint32_t height,ui
 }
 static uint8_t channel(int value)
 {
-    value=(value+32768)/65536;
-    return value<0?0:value>255?255:(uint8_t)value;
+    /* Clipping before the unsigned shift preserves the old signed division's
+     * rounded/clipped result, including negative values, without a divide. */
+    value+=32768;
+    if(value<=0)return 0;
+    if(value>=255*65536)return 255;
+    return (uint8_t)((unsigned)value>>16);
+}
+static void rgb_pixel(uint8_t *p,unsigned format,unsigned alpha,int l,int red,int green,int blue)
+{
+    uint8_t r=channel(l+red),g=channel(l-green),b=channel(l+blue);
+    if(!format) { p[0]=r; p[1]=g; p[2]=b; p[3]=(uint8_t)alpha; }
+    else {
+        uint16_t pixel=format==1?(uint16_t)((r>>3)|((g>>2)<<5)|((b>>3)<<11)):
+            (uint16_t)((r>>3)|((g>>3)<<5)|((b>>3)<<10)|((alpha>=128)<<15));
+        p[0]=(uint8_t)pixel; p[1]=(uint8_t)(pixel>>8);
+    }
 }
 uint32_t v2h_video_frame(const V2hAvcFrame *frame,const void *data,uint32_t input_size,const V2hVideoOutput *out)
 {
@@ -50,16 +64,17 @@ uint32_t v2h_video_frame(const V2hAvcFrame *frame,const void *data,uint32_t inpu
     int gu=full?(bt709?12276:22554):(bt709?13975:25675),gv=full?(bt709?30679:46802):(bt709?34925:53279);
     int bu=full?(bt709?121609:116130):(bt709?138438:132201);
     unsigned bpp=out->format==0?4:2;
-    for(uint32_t row=0;row<h;++row)for(uint32_t col=0;col<w;++col) {
-        int l=yy*((int)y[(size_t)row*w+col]-(full?0:16));
+    /* A 4:2:0 chroma sample belongs to up to four luma pixels. Compute its
+     * products once; odd display dimensions use the same bounded edge path. */
+    for(uint32_t row=0;row<h;row+=2)for(uint32_t col=0;col<w;col+=2) {
         int d=(int)u[(size_t)(row/2)*cw+col/2]-128,e=(int)v[(size_t)(row/2)*cw+col/2]-128;
-        uint8_t r=channel(l+rv*e),g=channel(l-gu*d-gv*e),bcol=channel(l+bu*d);
-        uint8_t *p=dst+((size_t)row*out->pitch+col)*bpp;
-        if(!out->format) { p[0]=r; p[1]=g; p[2]=bcol; p[3]=(uint8_t)out->alpha; }
-        else {
-            uint16_t pixel=out->format==1?(uint16_t)((r>>3)|((g>>2)<<5)|((bcol>>3)<<11)):
-                (uint16_t)((r>>3)|((g>>3)<<5)|((bcol>>3)<<10)|((out->alpha>=128)<<15));
-            p[0]=(uint8_t)pixel; p[1]=(uint8_t)(pixel>>8);
+        int red=rv*e,green=gu*d+gv*e,blue=bu*d;
+        uint32_t rows=h-row>=2?2:1,cols=w-col>=2?2:1;
+        for(uint32_t dy=0;dy<rows;++dy) {
+            const uint8_t *luma=y+(size_t)(row+dy)*w+col;
+            uint8_t *p=dst+((size_t)(row+dy)*out->pitch+col)*bpp;
+            for(uint32_t dx=0;dx<cols;++dx)
+                rgb_pixel(p+dx*bpp,out->format,out->alpha,yy*((int)luma[dx]-(full?0:16)),red,green,blue);
         }
     }
     return V2H_AVC_OK;

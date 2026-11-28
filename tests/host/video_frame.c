@@ -7,8 +7,51 @@
 static unsigned seed=0x1827ab;
 static unsigned random_byte(void) { seed^=seed<<13; seed^=seed>>17; seed^=seed<<5; return seed&255; }
 static int reference(double n) { return n<0?0:n>255?255:(int)floor(n+0.5); }
+/* Frozen per-pixel arithmetic from the original scalar converter. Comparing
+ * whole padded buffers exercises the optimized chroma traversal independently. */
+static uint8_t old_channel(int value)
+{
+    value=(value+32768)/65536;
+    return value<0?0:value>255?255:(uint8_t)value;
+}
+static void exact_rgb(void)
+{
+    for(unsigned trial=0;trial<400;++trial) {
+        unsigned w=1+random_byte()%19,h=1+random_byte()%17,pitch=w+random_byte()%5,height=h+3;
+        unsigned cw=(w+1)/2,ch=(h+1)/2,size=w*h+2*cw*ch;
+        uint8_t input[512],actual[8192],expected[8192];
+        assert(size<=sizeof(input));
+        for(unsigned i=0;i<size;++i)input[i]=random_byte();
+        V2hAvcFrame frame={.width=w,.height=h,.full_range=trial&1,.matrix=trial&2?1:6};
+        for(unsigned format=0;format<3;++format)for(unsigned coefficient=0;coefficient<5;++coefficient) {
+            unsigned bpp=format?2:4,alpha=random_byte();
+            memset(actual,0xa5,sizeof(actual));memset(expected,0xa5,sizeof(expected));
+            V2hVideoOutput out={format,pitch,pitch,height,alpha,coefficient,actual+8,pitch*height*bpp};
+            assert(v2h_video_frame(&frame,input,size,&out)==V2H_AVC_OK);
+            bool full=coefficient?coefficient>=3:frame.full_range!=0;
+            bool bt709=coefficient?coefficient==2 || coefficient==4:frame.matrix==1;
+            int yy=full?65536:76309,rv=full?(bt709?103206:91881):(bt709?117489:104597);
+            int gu=full?(bt709?12276:22554):(bt709?13975:25675),gv=full?(bt709?30679:46802):(bt709?34925:53279);
+            int bu=full?(bt709?121609:116130):(bt709?138438:132201);
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                int l=yy*((int)input[y*w+x]-(full?0:16));
+                int d=(int)input[w*h+(y/2)*cw+x/2]-128,e=(int)input[w*h+cw*ch+(y/2)*cw+x/2]-128;
+                unsigned r=old_channel(l+rv*e),g=old_channel(l-gu*d-gv*e),b=old_channel(l+bu*d);
+                uint8_t *p=expected+8+(y*pitch+x)*bpp;
+                if(!format) {p[0]=r;p[1]=g;p[2]=b;p[3]=alpha;}
+                else {
+                    unsigned pixel=format==1?(r>>3)|((g>>2)<<5)|((b>>3)<<11):
+                        (r>>3)|((g>>3)<<5)|((b>>3)<<10)|((alpha>=128)<<15);
+                    p[0]=pixel;p[1]=pixel>>8;
+                }
+            }
+            assert(!memcmp(actual,expected,sizeof(actual)));
+        }
+    }
+}
 int main(void)
 {
+    exact_rgb();
     uint8_t src[]={1,2,3,4,5,6,7,8,9,10,20,30,40,50,60,70,80};
     V2hAvcFrame frame={.width=3,.height=3,.size=17};
     for(unsigned packed=0;packed<2;++packed) {
