@@ -42,3 +42,9 @@ time fell 7.15%, from 32.345 to 30.033 ms/frame. Planar time changed +0.18%.
 Both runs had fresh reports, matching runtime identities, process0, cleanup0,
 observed HOME and original-guest readback restoration. Clocks were not sampled;
 this paired short-workload result is not a sustained-performance guarantee.
+
+The integer NEON RGBA path in `75f564e` passed the identical native workload:
+planar 443675/442404 us; RGBA 585497/585841 us. Mean RGBA API time was
+19.522 ms/frame, 35.0% lower than `9eccf9b` and 39.6% lower than `0bec0f1`.
+The five-format small-frame native probe is a separate correctness check;
+native benchmark freshness/process/cleanup evidence is still required.
