@@ -87,3 +87,14 @@ The owner is thread-confined and immovable; its reader expires on close.
 This adapter is not yet wired to OpenFile, and it does not make the MP4
 sysmodule available. Guest exports must retain honest failure behavior until
 their handle, output, buffer and timestamp contracts are implemented and tested.
+
+`Mp4Session` now composes that adapter with movie and sample-table validation.
+It uses the three-field allocator shape, rolls back failed opens, and provides
+per-track raw indexed packets. Failed reads and resource limits do not advance
+the cursor. Leases retain packet bytes and allocator state after I/O closure;
+their release can run concurrently with owner closure. The owner API itself is
+serialized by its caller and rejects recursive operations during callbacks.
+There are limits of 64 held packets and 16 MiB of held payload per session.
+These are internal ownership primitives: they do not define guest handles,
+packet layouts/flags, inter-stream ordering, Annex B conversion or edit/time
+mapping, nor do they claim that every indexed track has a supported codec.

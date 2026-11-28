@@ -1,0 +1,145 @@
+#include "mp4_session.h"
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PACKET_LIMIT 64u
+#define BYTE_LIMIT (16u<<20)
+_Static_assert(ATOMIC_INT_LOCK_FREE==2,"packet ownership needs lock-free native counters");
+struct Mp4Session {
+    Mp4Allocator allocator;
+    Mp4Input input;
+    Mp4Movie movie;
+    Mp4Samples samples[MP4_MAX_TRACKS];
+    Mp4SampleCursor cursors[MP4_MAX_TRACKS];
+    atomic_uint references,packets,bytes;
+    bool busy,closed;
+};
+struct Mp4Packet {
+    Mp4Session *owner;
+    Mp4Sample sample;
+    uint32_t track;
+    unsigned char data[];
+};
+#if UINTPTR_MAX==UINT32_MAX
+_Static_assert(sizeof(Mp4Allocator)==12,"MP4 allocator ABI");
+#endif
+_Static_assert(sizeof(Mp4Session)<UINT32_MAX,"allocator size transport");
+_Static_assert(sizeof(Mp4Packet)+BYTE_LIMIT<=UINT32_MAX,"packet allocation size transport");
+static void *default_allocate(void *object,uint32_t alignment,uint32_t size)
+{
+    (void)object;(void)alignment;return malloc(size);
+}
+static void default_free(void *object,void *data) {(void)object;free(data);}
+static void *allocate(const Mp4Allocator *a,uint32_t align,uint32_t size)
+{
+    void *p=a->allocate(a->object,align,size);
+    if(p && (uintptr_t)p%align) {a->deallocate(a->object,p);return NULL;}
+    return p;
+}
+static void drop_reference(Mp4Session *s)
+{
+    if(atomic_fetch_sub_explicit(&s->references,1,memory_order_acq_rel)==1) {
+        Mp4Allocator allocator=s->allocator;
+        allocator.deallocate(allocator.object,s);
+    }
+}
+static Mp4SessionResult sample_result(Mp4SampleResult result)
+{
+    switch(result) {
+    case MP4_SAMPLE_OK:return MP4_SESSION_OK;
+    case MP4_SAMPLE_END:return MP4_SESSION_END;
+    case MP4_SAMPLE_IO_ERROR:return MP4_SESSION_IO_ERROR;
+    case MP4_SAMPLE_UNSUPPORTED:return MP4_SESSION_UNSUPPORTED;
+    case MP4_SAMPLE_LIMIT:return MP4_SESSION_LIMIT;
+    default:return MP4_SESSION_INVALID;
+    }
+}
+Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
+                                 const Mp4Allocator *allocator,Mp4Session **out)
+{
+    if(!path || !file || !out || (allocator && (!allocator->allocate || !allocator->deallocate)))return MP4_SESSION_INVALID;
+    Mp4Allocator a=allocator?*allocator:(Mp4Allocator){NULL,default_allocate,default_free};
+    Mp4Session *s=allocate(&a,_Alignof(Mp4Session),sizeof(*s));
+    if(!s)return MP4_SESSION_MEMORY;
+    memset(s,0,sizeof(*s));s->allocator=a;s->busy=true;
+    atomic_init(&s->references,1);atomic_init(&s->packets,0);atomic_init(&s->bytes,0);
+    Mp4InputResult input=mp4_input_open(&s->input,path,file);
+    Mp4SessionResult result=MP4_SESSION_IO_ERROR;
+    if(input!=MP4_INPUT_OK) {
+        if(input==MP4_INPUT_INVALID)result=MP4_SESSION_INVALID;
+        goto fail;
+    }
+    Mp4MovieResult movie=mp4_movie_read(&s->input.reader,&s->movie);
+    if(movie!=MP4_MOVIE_OK) {
+        result=movie==MP4_MOVIE_IO_ERROR?MP4_SESSION_IO_ERROR:movie==MP4_MOVIE_LIMIT?MP4_SESSION_LIMIT:
+            movie==MP4_MOVIE_UNSUPPORTED?MP4_SESSION_UNSUPPORTED:MP4_SESSION_INVALID;
+        goto fail;
+    }
+    if(s->movie.fragmented) {result=MP4_SESSION_UNSUPPORTED;goto fail;}
+    for(uint32_t i=0;i<s->movie.track_count;++i) {
+        result=sample_result(mp4_samples_open(&s->input.reader,&s->movie.tracks[i],&s->samples[i]));
+        if(result!=MP4_SESSION_OK)goto fail;
+    }
+    s->busy=false;*out=s;return MP4_SESSION_OK;
+fail:
+    if(s->input.opened)mp4_input_close(&s->input);
+    a.deallocate(a.object,s);return result;
+}
+const Mp4Movie *mp4_session_movie(const Mp4Session *s)
+{
+    return s && !s->busy && !s->closed?&s->movie:NULL;
+}
+Mp4SessionResult mp4_session_read(Mp4Session *s,uint32_t track,Mp4Packet **out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SampleCursor cursor=s->cursors[track];Mp4Sample sample;
+    Mp4SessionResult result=sample_result(mp4_sample_next(&s->samples[track],&cursor,&sample));
+    if(result!=MP4_SESSION_OK)goto done;
+    if(sample.size>BYTE_LIMIT || atomic_load(&s->bytes)>BYTE_LIMIT-sample.size || atomic_load(&s->packets)>=PACKET_LIMIT) {
+        result=MP4_SESSION_LIMIT;goto done;
+    }
+    Mp4Packet *packet=allocate(&s->allocator,_Alignof(Mp4Packet),sizeof(*packet)+sample.size);
+    if(!packet) {result=MP4_SESSION_MEMORY;goto done;}
+    if(!s->input.reader.read_at(s->input.reader.context,sample.offset,packet->data,sample.size)) {
+        s->allocator.deallocate(s->allocator.object,packet);result=MP4_SESSION_IO_ERROR;goto done;
+    }
+    packet->owner=s;packet->sample=sample;packet->track=track;
+    atomic_fetch_add(&s->bytes,sample.size);atomic_fetch_add(&s->packets,1);atomic_fetch_add(&s->references,1);
+    s->cursors[track]=cursor;*out=packet;
+done:
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)
+{
+    if(!s)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    memset(&s->cursors[track],0,sizeof(s->cursors[track]));return MP4_SESSION_OK;
+}
+bool mp4_packet_view(const Mp4Packet *packet,Mp4PacketView *out)
+{
+    if(!packet || !out)return false;
+    *out=(Mp4PacketView){packet->sample,packet->data,packet->track};return true;
+}
+void mp4_packet_release(Mp4Packet **owner)
+{
+    if(!owner || !*owner)return;
+    Mp4Packet *packet=*owner;*owner=NULL;
+    Mp4Session *s=packet->owner;uint32_t size=packet->sample.size;
+    s->allocator.deallocate(s->allocator.object,packet);
+    atomic_fetch_sub(&s->bytes,size);atomic_fetch_sub(&s->packets,1);drop_reference(s);
+}
+Mp4SessionResult mp4_session_close(Mp4Session **owner)
+{
+    if(!owner || !*owner)return MP4_SESSION_INVALID;
+    Mp4Session *s=*owner;
+    if(s->busy)return MP4_SESSION_BUSY;
+    s->busy=true;s->closed=true;
+    Mp4InputResult result=mp4_input_close(&s->input);
+    *owner=NULL;drop_reference(s);
+    return result==MP4_INPUT_OK?MP4_SESSION_OK:MP4_SESSION_IO_ERROR;
+}

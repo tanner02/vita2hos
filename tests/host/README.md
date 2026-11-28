@@ -288,6 +288,19 @@ which exercises the callback's aligned uint64 argument and uint64 return.
 It is an internal reader adapter; guest MP4 OpenFile/streaming remain unavailable.
 See [MP4 ABI evidence](../../docs/mp4-abi.md) before adding guest exports.
 
+mp4_session.c exercises real callback-backed container/sample indexing with an
+original generated structural MP4 fixture. Allocation and I/O failures preserve
+outputs/cursors and close opened sources. Packet leases retain raw bytes after
+file closure, including close failure; custom allocator state remains alive
+until the last lease is released. It checks 64-packet/16-MiB bounds, retry after
+limits/failures, reset with outstanding packets, malformed sample tables,
+fragment rejection and concurrent packet releases racing owner closure.
+The fixture contains raw test bytes, not playable codec media. Generate its
+header with `python3 tests/host/mp4_session_fixture.py /path/to/mp4_session_fixture.h`
+and add that directory to the include path when building this test manually.
+Session results are internal enums, not invented Sony MP4 errors; timestamps
+remain in media ticks before edit-list mapping. Guest exports are still pending.
+
 mp4_box.c tests the allocation-free positional MP4/QuickTime box reader with
 owned byte fixtures, nested bounds, extended and UUID headers, skipped media
 payloads beyond 4 GiB, truncation, I/O failures, and unchanged outputs on errors.
