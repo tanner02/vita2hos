@@ -1,4 +1,4 @@
-# Optional native provider while guest videodec integration is being developed.
+# Optional native provider for the typed Videodec exports.
 # Prepared FFmpeg builds stay outside the SDK; no dependency download at configure.
 set(VITA2HOS_AVC_FFMPEG_SOURCE "" CACHE PATH "Pinned FFmpeg 8.0.1 source")
 set(VITA2HOS_AVC_FFMPEG_BUILD "" CACHE PATH "Matching ARM32 static FFmpeg build")
@@ -30,4 +30,5 @@ if(VITA2HOS_AVC_FFMPEG_SOURCE OR VITA2HOS_AVC_FFMPEG_BUILD)
         PRIVATE "${VITA2HOS_AVC_FFMPEG_BUILD}" "${VITA2HOS_AVC_FFMPEG_SOURCE}")
     target_link_libraries(vita_avc_decoder PRIVATE vita_ffmpeg_avcodec vita_avc_lock)
     target_link_libraries(vita2hos PRIVATE vita_avc_decoder)
+    target_compile_definitions(vita2hos PRIVATE VITA2HOS_HAS_AVC_DECODER=1)
 endif()

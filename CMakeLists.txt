@@ -99,6 +99,7 @@ add_executable(vita2hos
     source/mp4_movie.c
     source/mp4_samples.c
     source/mp4_avc.c
+    source/video_frame.c
     source/modules/SceMp4.c
     source/missing_import_stubs.cpp
     source/load_module_info.c
@@ -108,6 +109,7 @@ add_executable(vita2hos
     source/modules/SceNpManager.c
     source/modules/SceNgs.c
     source/modules/SceAvcodec.c
+    source/modules/SceVideodec.c
     source/modules/SceAudiodec.c
     source/modules/SceNpUtility.c
     source/modules/SceNpBasic.c

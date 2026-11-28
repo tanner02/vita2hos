@@ -29,6 +29,7 @@
 #include "modules/SceNgs.h"
 #include "modules/SceAudioInOut.h"
 #include "modules/SceAudiodec.h"
+#include "modules/SceVideodec.h"
 #include "modules/SceSysmodule.h"
 #include "modules/SceDisplay.h"
 #include "modules/SceGxm.h"
@@ -145,6 +146,7 @@ static int launch(LoadProcess *process)
     SceDisplay_finish();
     SceKernelThreadMgr_finish();
 
+    SceVideodec_finish();
     SceAudiodec_finish();
     SceSysmem_finish();
 
@@ -158,6 +160,7 @@ done:
         svcExitProcess();
     }
     SceNgs_finish();
+    SceVideodec_finish();
     SceAudiodec_finish();
     SceAudioInOut_finish();
     SceAppUtil_finish();

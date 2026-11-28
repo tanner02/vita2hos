@@ -2,74 +2,26 @@
 #include "module.h"
 #include "log.h"
 
-/* Video and codec-engine stubs. The typed audio decoder provider is in
- * SceAudiodec.c; these remaining interfaces have no decoder backend. */
+/* Remaining legacy unmap/codec-engine interfaces. Typed providers live in
+ * SceVideodec.c and SceAudiodec.c. */
 
 static Mutex codec_lock;
-static int codec_next_decoder_id,codec_next_memblock_id;
+static int codec_next_memblock_id;
 
-/* --- SceVideodecUser (0x163C3727) --- */
-
-EXPORT(SceVideodecUser,0x230A78FF,int,sceVideodecInitLibraryWithUnmapMem,void *config,void *memBlock,unsigned int *size)
+/* Unmap-memory initialization/query signatures are not established by the
+ * public SDK header. Keep these entry points unavailable; no fake sizes or
+ * successful initialization. The typed provider is in SceVideodec.c. */
+EXPORT(SceVideodecUser,0x230A78FF,int,sceVideodecInitLibraryWithUnmapMem,
+    uint32_t r0,uint32_t r1,uint32_t r2,uint32_t r3)
 {
-    LOG("sceVideodecInitLibraryWithUnmapMem config=%p memBlock=%p",config,memBlock);
-    return 0;
+    (void)r0;(void)r1;(void)r2;(void)r3;
+    return (int)0x8062080c;
 }
-
-EXPORT(SceVideodecUser,0x3A5F4924,int,sceVideodecTermLibrary,unsigned int codec)
+EXPORT(SceVideodecUser,0x6731BB2D,int,sceVideodecQueryMemSize,
+    uint32_t r0,uint32_t r1,uint32_t r2,uint32_t r3)
 {
-    LOG("sceVideodecTermLibrary codec=0x%x",(unsigned)codec);
-    return 0;
-}
-
-EXPORT(SceVideodecUser,0x6731BB2D,unsigned int,sceVideodecQueryMemSize,void *config)
-{
-    return 0x4000;
-}
-
-EXPORT(SceVideodecUser,0x97E95EDB,unsigned int,sceAvcdecQueryDecoderMemSize,void *config)
-{
-    return 0x4000;
-}
-
-EXPORT(SceVideodecUser,0xE82BB69B,int,sceAvcdecCreateDecoder,unsigned int codec,void *config,void *memBlock)
-{
-    mutexLock(&codec_lock);
-    int id=++codec_next_decoder_id;
-    mutexUnlock(&codec_lock);
-    LOG("sceAvcdecCreateDecoder codec=0x%x config=%p -> decoder=%d",(unsigned)codec,config,id);
-    return id;
-}
-
-EXPORT(SceVideodecUser,0x8A0E359E,int,sceAvcdecDeleteDecoder,unsigned int codec,void *decoder)
-{
-    LOG("sceAvcdecDeleteDecoder codec=0x%x decoder=%p",(unsigned)codec,decoder);
-    return 0;
-}
-
-/* Video decode reports failure so LBP skips its intro/logo movies instead
- * of waiting on frames that can never arrive. */
-EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,unsigned int codec,void *decoder,void *info)
-{
-    LOG("sceAvcdecDecode codec=0x%x decoder=%p -> failure (skip)",(unsigned)codec,decoder);
-    return -1;
-}
-
-EXPORT(SceVideodecUser,0x25F31020,int,sceAvcdecDecodeFlush,unsigned int codec,void *decoder,void *info)
-{
-    LOG("sceAvcdecDecodeFlush codec=0x%x -> failure",(unsigned)codec);
-    return -1;
-}
-
-EXPORT(SceVideodecUser,0x9648D853,int,sceAvcdecDecodeStop,unsigned int codec,void *decoder,void *info)
-{
-    LOG("sceAvcdecDecodeStop codec=0x%x -> failure",(unsigned)codec);
-    return -1;
-}
-
-EXPORT(SceVideodecUser,0x441673E3,unsigned int,sceAvcdecDecodeAvailableSize,unsigned int codec,void *decoder)
-{
-    return 0;
+    (void)r0;(void)r1;(void)r2;(void)r3;
+    return (int)0x8062080c;
 }
 
 /* --- SceCodecEngineUser (0x469AB062) --- */
@@ -99,5 +51,5 @@ EXPORT(SceCodecEngineUser,0x6A31831D,int,sceCodecEngineFreeMemoryFromUnmapMemBlo
     return 0;
 }
 
-DECLARE_LIBRARY(SceVideodecUser,0x163C3727);
+
 DECLARE_LIBRARY(SceCodecEngineUser,0x469AB062);

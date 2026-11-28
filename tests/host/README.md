@@ -335,9 +335,30 @@ For experimental native compilation, run the same builder with `switch32` and
 SDK. The bridge alone uses full-size FFmpeg enums; its interface has fixed-width
 fields and the libnx lock TU uses the normal runtime ABI. GNU ld still reports
 mixed enum attributes; these warnings are not suppressed. Native execution and
-guest API integration remain unverified. This optional provider is not enabled
-by default or connected to guest videodec exports, and FFmpeg distribution/source
+Switch execution remains unverified. This optional provider is not enabled
+by default; enabled builds connect the typed Videodec exports. FFmpeg distribution/source
 and license packaging must be integrated before shipping a decoder-enabled NSP.
+
+`videodec_disabled.c` checks default unavailable initialization and computed
+query outputs without a real decoder dependency. `video_frame.c` independently
+checks 25,000 color cases against floating-point 601/709/full/limited equations,
+odd-size planar/interleaved YUV with padding canaries, RGB packing, capacity,
+overlap and integer-overflow errors. YUV ignores the unused RGBA option bytes.
+
+`verify-videodec.py` takes the same four paths as `verify-avc-decoder.py` and
+builds actual typed exports with the real sanitized decoder. It feeds owned
+Annex B access units including parameter sets, checks stale handles/lifecycle,
+guarded memory query/create, invalid format/descriptor overlap, reset and delayed
+drain, then compares all planar/interleaved output bytes and RGB values to
+independent references in five output formats. Core prototypes come directly
+from the pinned SDK (https://docs.vitasdk.org/group__SceVideoDecUser.html).
+Flush/Stop/Available extension prototypes follow the pinned Vita3K provider;
+they have not been verified against Sony hardware. Unmap-memory Init/Query
+remain unavailable because their signatures are not established. Progressive
+buffer-0 output is supported; paired-field output and unpopulated VUI timing/
+aspect metadata still need implementation. Memory queries reserve aligned YUV
+staging/reference space under this HLE; exact hardware allocation sizes are
+not claimed. Scalar output conversion and C-only decoding need native profiling.
 
 Controller tests use a native pthread sampler driven by controlled timer ticks
 and deterministic pad states. Peek returns up to 64 actual cached samples;
