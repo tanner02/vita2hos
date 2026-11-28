@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "../../source/video_frame.c"
 static unsigned seed=0x1827ab;
 static unsigned random_byte(void) { seed^=seed<<13; seed^=seed>>17; seed^=seed<<5; return seed&255; }
@@ -16,17 +18,19 @@ static uint8_t old_channel(int value)
 }
 static void exact_rgb(void)
 {
+    const unsigned widths[]={1,2,7,8,9,15,16,17,23,24,25,31,32,33,63,64,65};
     for(unsigned trial=0;trial<400;++trial) {
-        unsigned w=1+random_byte()%19,h=1+random_byte()%17,pitch=w+random_byte()%5,height=h+3;
+        unsigned w=widths[trial%(sizeof(widths)/sizeof(widths[0]))],h=1+random_byte()%17,pitch=w+random_byte()%5,height=h+3;
         unsigned cw=(w+1)/2,ch=(h+1)/2,size=w*h+2*cw*ch;
-        uint8_t input[512],actual[8192],expected[8192];
-        assert(size<=sizeof(input));
+        uint8_t input_storage[4096],actual[8192],expected[8192];
+        uint8_t *input=input_storage+1;
+        assert(size<sizeof(input_storage));
         for(unsigned i=0;i<size;++i)input[i]=random_byte();
         V2hAvcFrame frame={.width=w,.height=h,.full_range=trial&1,.matrix=trial&2?1:6};
         for(unsigned format=0;format<3;++format)for(unsigned coefficient=0;coefficient<5;++coefficient) {
             unsigned bpp=format?2:4,alpha=random_byte();
             memset(actual,0xa5,sizeof(actual));memset(expected,0xa5,sizeof(expected));
-            V2hVideoOutput out={format,pitch,pitch,height,alpha,coefficient,actual+8,pitch*height*bpp};
+            V2hVideoOutput out={format,pitch,pitch,height,alpha,coefficient,actual+9,pitch*height*bpp};
             assert(v2h_video_frame(&frame,input,size,&out)==V2H_AVC_OK);
             bool full=coefficient?coefficient>=3:frame.full_range!=0;
             bool bt709=coefficient?coefficient==2 || coefficient==4:frame.matrix==1;
@@ -37,7 +41,7 @@ static void exact_rgb(void)
                 int l=yy*((int)input[y*w+x]-(full?0:16));
                 int d=(int)input[w*h+(y/2)*cw+x/2]-128,e=(int)input[w*h+cw*ch+(y/2)*cw+x/2]-128;
                 unsigned r=old_channel(l+rv*e),g=old_channel(l-gu*d-gv*e),b=old_channel(l+bu*d);
-                uint8_t *p=expected+8+(y*pitch+x)*bpp;
+                uint8_t *p=expected+9+(y*pitch+x)*bpp;
                 if(!format) {p[0]=r;p[1]=g;p[2]=b;p[3]=alpha;}
                 else {
                     unsigned pixel=format==1?(r>>3)|((g>>2)<<5)|((b>>3)<<11):
@@ -49,9 +53,36 @@ static void exact_rgb(void)
         }
     }
 }
+static void page_edges(void)
+{
+    long page=sysconf(_SC_PAGESIZE);assert(page>0);
+    uint8_t *source=mmap(NULL,(size_t)page*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    uint8_t *dest=mmap(NULL,(size_t)page*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    assert(source!=MAP_FAILED && dest!=MAP_FAILED);
+    assert(!mprotect(source+page,(size_t)page,PROT_NONE) && !mprotect(dest+page,(size_t)page,PROT_NONE));
+    const unsigned widths[]={7,8,9,15,16,17,23,24,25,31,32,33};
+    for(unsigned i=0;i<sizeof(widths)/sizeof(widths[0]);++i)for(unsigned h=1;h<=3;++h) {
+        unsigned w=widths[i],input=w*h+2*((w+1)/2)*((h+1)/2),pitch=w+1,capacity=pitch*h*4;
+        uint8_t *data=source+page-input,*pixels=dest+page-capacity;
+        memset(data,81,w*h);memset(data+w*h,90,((w+1)/2)*((h+1)/2));
+        memset(data+w*h+((w+1)/2)*((h+1)/2),240,((w+1)/2)*((h+1)/2));
+        memset(pixels,0xa5,capacity);
+        V2hAvcFrame frame={.width=w,.height=h};
+        V2hVideoOutput out={0,pitch,pitch,h,239,1,pixels,capacity};
+        assert(v2h_video_frame(&frame,data,input,&out)==V2H_AVC_OK);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<pitch;++x) {
+            const uint8_t *p=pixels+(y*pitch+x)*4;
+            if(x==w)for(unsigned c=0;c<4;++c)assert(p[c]==0xa5);
+            else {assert(p[0]==old_channel(76309*(81-16)+104597*(240-128)));
+                  assert(!p[1] && !p[2] && p[3]==239);}
+        }
+    }
+    assert(!munmap(source,(size_t)page*2) && !munmap(dest,(size_t)page*2));
+}
 int main(void)
 {
     exact_rgb();
+    page_edges();
     uint8_t src[]={1,2,3,4,5,6,7,8,9,10,20,30,40,50,60,70,80};
     V2hAvcFrame frame={.width=3,.height=3,.size=17};
     for(unsigned packed=0;packed<2;++packed) {

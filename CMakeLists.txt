@@ -179,6 +179,11 @@ target_include_directories(vita2hos PRIVATE
 set_source_files_properties(source/gxm_vfp.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
+# Integer NEON color conversion keeps the base PCS: no VFP arguments cross
+# this file's boundary. Other translation units retain their existing options.
+set_source_files_properties(source/video_frame.c PROPERTIES
+    COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
+
 target_compile_options(vita2hos PRIVATE
     -Wextra
     -Wno-unused-parameter

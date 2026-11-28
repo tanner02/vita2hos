@@ -9,6 +9,23 @@ git -C external/Vita3K submodule update --init --depth 1 external/pugixml extern
 sh tests/host/run.sh
 ```
 
+The ARM NEON RGBA converter has a separate cross-execution check. With an
+ARM Linux compiler, its sysroot and QEMU user emulator installed:
+
+```sh
+arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -mfpu=neon -mfloat-abi=hard \
+  -fsanitize=undefined -fno-sanitize-recover=all -Iinclude tests/host/video_frame.c -lm -o /tmp/video-frame-arm
+qemu-arm -cpu cortex-a15 -L /usr/arm-linux-gnueabihf /tmp/video-frame-arm
+```
+
+This executes the actual NEON branch against the frozen scalar pixel arithmetic
+and independent floating-point oracle. It covers unaligned planes/output, odd
+dimensions, SIMD boundary widths, all RGB formats/coefficients and alpha,
+whole-buffer padding, and inaccessible pages immediately after input/output.
+The normal host sanitizer run exercises the scalar fallback. Emulation proves
+neither Switch execution nor speed. The native build uses softfp with base PCS
+only for this conversion file; Linux cross-test hard-float is its own platform ABI.
+
 The test compiles the production `SceLibKernel.c` module against the pinned
 Vita headers and mlib dictionary implementation. Small libnx/deko3d stubs
 allow it to run without the Nintendo Switch toolchain. It checks unknown,
