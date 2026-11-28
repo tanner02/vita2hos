@@ -35,3 +35,10 @@ Native baseline on runtime `0bec0f1`: both 30-frame replays passed in each forma
 with process0, cleanup0, observed HOME and restored original guest. Planar API time
 was 443868/443403 us (14.796/14.780 ms per frame); RGBA was 970238/970460 us
 (32.341/32.349 ms per frame). These are decoder API times, not gameplay FPS.
+
+With shared RGB chroma-product reuse in `9eccf9b`, the identical guest/fixture
+passed again: planar 444685/444165 us; RGBA 900885/901087 us. Mean RGBA API
+time fell 7.15%, from 32.345 to 30.033 ms/frame. Planar time changed +0.18%.
+Both runs had fresh reports, matching runtime identities, process0, cleanup0,
+observed HOME and original-guest readback restoration. Clocks were not sampled;
+this paired short-workload result is not a sustained-performance guarantee.
