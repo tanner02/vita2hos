@@ -117,3 +117,13 @@ their copied allocator state survive slot retirement while packet allocations
 remain. The host teardown guard refuses live owners/reservations/leases. After
 guest threads stop, main exits the native process on that failure rather than
 calling guest close/free callbacks from a host thread without guest TLS.
+
+
+The owned Switch Open/Close batch on runtime 50b37bb passed all 23 checks,
+including default I/O, callback reentry, uint64 size/read offsets above 4 GiB,
+allocator guards and rollback, failed close and the 16-owner limit. The separate
+retained-handle case reached the native guard without guest callbacks, but its
+raw ExitProcess SVC caused a software-error dialog. Guarded native exits now
+use libnx's applet exit continuation before the fallback SVC; this skips guest
+teardown and libc destructors while allowing AM to close the title. The owned
+probe must verify both the marker and an error-free return to HOME.

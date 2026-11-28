@@ -74,6 +74,30 @@ static int guest_process_entry(SceSize args, void *argp)
     return result;
 }
 
+/* Stop the native title without guest callbacks or partial module teardown.
+ * libnx appletExit first installs its process-exit continuation; invoke that
+ * continuation directly, without running libc destructors or returning to an
+ * NRO loader while guest/native workers and mappings are still retained. A raw
+ * ExitProcess SVC skips AM's self-exit handshake and causes an error dialog. */
+static void NORETURN exit_retained_process(void)
+{
+    extern u32 __nx_applet_exit_mode;
+    AppletType type = appletGetAppletType();
+    if (type == AppletType_Application || type == AppletType_SystemApplication ||
+        type == AppletType_LibraryApplet) {
+        LoaderReturnFn previous = envGetExitFuncPtr();
+        __nx_applet_exit_mode = 1;
+        LOG("RETAINED_PROCESS_APPLET_EXIT type=%u guest_teardown_skipped=1", (unsigned)type);
+        appletExit();
+        LoaderReturnFn continuation = envGetExitFuncPtr();
+        if (continuation && continuation != previous) continuation(0);
+    }
+    /* Unsupported applet context or failed setup: retain the fail-closed SVC.
+     * Never return to launch(), its cleanup, or the homebrew loader. */
+    svcExitProcess();
+    __builtin_unreachable();
+}
+
 static int launch(LoadProcess *process)
 {
     DkDeviceMaker device_maker;
@@ -132,16 +156,16 @@ static int launch(LoadProcess *process)
         LOG("PROCESS_EXIT_WITH_LIVE_GUEST_THREADS status=0x%x native_process_exit=1 teardown_skipped=1",ret);
         /* Horizon reclaims the complete address space and all threads together.
          * Do not tear down GPU/TLS/images while guest workers can still use them. */
-        svcExitProcess();
+        exit_retained_process();
     }
 
     if(SceMp4_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_LIVE_MP4_HANDLES native_process_exit=1 guest_callbacks_skipped=1");
-        svcExitProcess();
+        exit_retained_process();
     }
     if(SceCtrl_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_CTRL_SAMPLER status=0x%x native_process_exit=1 teardown_skipped=1",ret);
-        svcExitProcess();
+        exit_retained_process();
     }
     int gxm_cleanup_result = SceGxm_finish();
     if (gxm_cleanup_result != 0) {
@@ -162,7 +186,7 @@ static int launch(LoadProcess *process)
 done:
     if(SceCtrl_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_CTRL_SAMPLER status=0x%x launch_rollback=1 native_process_exit=1 teardown_skipped=1",ret);
-        svcExitProcess();
+        exit_retained_process();
     }
     SceNgs_finish();
     SceVideodec_finish();

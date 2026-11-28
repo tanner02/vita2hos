@@ -1,0 +1,12 @@
+version: 2
+firmware: 3.60
+modules:
+  mp4_owned:
+    nid: 0x6F776D70
+    libraries:
+      SceMp4:
+        kernel: false
+        nid: 0x8FEACABD
+        functions:
+          sceMp4OpenFile: 0x05474AF0
+          sceMp4CloseFile: 0x920623C8
