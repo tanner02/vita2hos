@@ -8,6 +8,9 @@ uint32_t sceMp4OpenFile(const char *path,const SceAvPlayerFileReplacement *file,
     const Mp4Allocator *allocator,uint32_t configuration3,uint32_t configuration4,
     uint32_t configuration5,uint32_t configuration6);
 int sceMp4CloseFile(uint32_t handle);
+/* Parses metadata/sample tables after Open; duration uses 1/10000-second ticks.
+ * This is container preparation, not codec playback or module availability. */
+int sceMp4StartFileStreaming(uint32_t handle,uint32_t *stream_count,uint64_t *duration);
 /* Observed provider operation: clear the first 12 record bytes. The handle
  * is ignored, including after CloseFile; no allocation is freed here. */
 void sceMp4ReleaseBuffer(uint32_t handle,void *unit);

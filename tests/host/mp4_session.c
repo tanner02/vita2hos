@@ -17,7 +17,7 @@
 typedef struct {atomic_uint attempts,allocated,freed;unsigned fail;bool misalign;} Memory;
 typedef struct {
     unsigned char data[2048];uint64_t size,payload_start,fail_offset;
-    unsigned opens,closes,payload_reads;int open_error,close_error;
+    unsigned opens,closes,reads,payload_reads;int open_error,close_error;
     bool fail_all,fail_payload,fail_config,recursive,fast;Mp4Session **owner;
 } File;
 static void *memory_allocate(void *object,uint32_t alignment,uint32_t size)
@@ -38,6 +38,7 @@ static void recurse(File *f)
     if(!f->recursive)return;
     assert(f->owner && *f->owner);
     assert(mp4_session_close(f->owner)==MP4_SESSION_BUSY);
+    assert(mp4_session_prepare(*f->owner)==MP4_SESSION_BUSY);
     assert(mp4_session_reset(*f->owner,0)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
     assert(!mp4_session_movie(*f->owner));
@@ -56,7 +57,7 @@ static int file_close(void *object)
 static uint64_t file_size(void *object) {return ((File *)object)->size;}
 static int file_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
-    File *f=object;recurse(f);
+    File *f=object;recurse(f);++f->reads;
     assert(offset<=f->size && size<=f->size-offset);
     if(f->fail_all || (f->fail_config && offset==f->fail_offset))return -1;
     if(offset>=f->payload_start) {++f->payload_reads;if(f->fail_payload)return 0;}
@@ -81,6 +82,32 @@ static Mp4PacketView view(Mp4Packet *p,unsigned index)
     Mp4PacketView v;assert(mp4_packet_view(p,&v));
     assert(v.track==0 && v.sample.size==(index?5u:3u) && v.sample.dts==index*10u && v.sample.pts==(int)index*10-2);
     assert(!memcmp(v.data,index?"BYTES":"ONE",v.sample.size));return v;
+}
+static void deferred_tests(void)
+{
+    File f;init(&f);Memory m={0};Mp4Session *s=NULL;
+    SceAvPlayerFileReplacement io={&f,file_open,file_close,file_read,file_size};
+    Mp4Allocator a={&m,memory_allocate,memory_free};
+    assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
+    assert(s && f.opens==1 && !f.reads && !f.closes && !mp4_session_movie(s));
+    Mp4Packet *p=NULL;Mp4Sample sample;Mp4Timeline timeline;Mp4CodecConfig *config=NULL;
+    assert(mp4_session_read(s,0,&p)==MP4_SESSION_INVALID && !p);
+    assert(mp4_session_reset(s,0)==MP4_SESSION_INVALID);
+    assert(mp4_session_seek_dts(s,0,0,false,&sample)==MP4_SESSION_INVALID);
+    assert(mp4_session_timeline(s,0,&timeline)==MP4_SESSION_INVALID);
+    assert(mp4_session_codec_config(s,0,1,&config)==MP4_SESSION_INVALID && !config && !f.reads);
+    f.fail_all=true;
+    assert(mp4_session_prepare(s)==MP4_SESSION_IO_ERROR && !mp4_session_movie(s) && !f.closes);
+    f.fail_all=false;f.recursive=true;f.owner=&s;
+    assert(mp4_session_prepare(s)==MP4_SESSION_OK && mp4_session_movie(s)->track_count==1);
+    f.recursive=false;
+    assert(mp4_session_read(s,0,&p)==MP4_SESSION_OK);view(p,0);mp4_packet_release(&p);
+    unsigned reads=f.reads;
+    assert(mp4_session_prepare(s)==MP4_SESSION_OK && f.reads==reads);
+    assert(mp4_session_read(s,0,&p)==MP4_SESSION_OK);view(p,1);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK && f.closes==1);view(p,1);mp4_packet_release(&p);balance(&m);
+    init(&f);assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK && !s && !f.reads && f.closes==1);balance(&m);
 }
 static void failure_tests(void)
 {
@@ -277,7 +304,7 @@ static int real_configs(const char *path)
 int main(int argc,char **argv)
 {
     if(argc==2)return real_configs(argv[1]);
-    assert(argc==1);failure_tests();lifetime_tests();concurrent_releases();codec_tests();
+    assert(argc==1);deferred_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();
     File f;init(&f);Memory m={0};Mp4Session *s=NULL;
     store32(f.data+FIXTURE_SIZES,(16u<<20)+1);
     f.size=FIXTURE_PAYLOAD+(16u<<20)+1+5;store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));

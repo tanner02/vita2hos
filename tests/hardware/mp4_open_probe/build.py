@@ -30,6 +30,7 @@ def build(sdk, output):
     artifacts = []
     for mode in ['normal', 'leak']:
         elf, guest = output/(mode+'.elf'), output/(mode+'.suprx')
+        expected_mode = expected | ({'sceMp4StartFileStreaming'} if mode == 'normal' else set())
         flags = ['-Os', '-Wall', '-Wextra', '-Werror', '-std=gnu11', '-ffreestanding', '-fno-builtin',
                  '-fno-stack-protector', '-fno-tree-loop-distribute-patterns', '-DENABLE_VITASDK_BUILD_ASSERT',
                  '-march=armv7-a', '-marm', '-mfloat-abi=softfp', '-mfpu=neon', '-nostdlib',
@@ -41,12 +42,12 @@ def build(sdk, output):
                                            str(elf), str(guest)], env=env, stderr=subprocess.STDOUT, text=True)
         (output/(mode+'-creation.txt')).write_text(creation)
         imports = re.findall(r'library_nid=(0x[0-9a-fA-F]+).*?target_nid=(0x[0-9a-fA-F]+) \((\w+)\)', creation)
-        assert {name for _, _, name in imports} == expected
+        assert {name for _, _, name in imports} == expected_mode
         for lib, nid, name in imports:
             assert (int(lib, 16), int(nid, 16)) in exports, name
         assert helper.validate_guest(guest.read_bytes())['function_imports'] == len(imports)
         artifacts.append({'mode': mode, 'file': guest.name, 'sha256': hashlib.sha256(guest.read_bytes()).hexdigest(),
-                          'imports': sorted(expected), 'report': 'mp4-open-'+('probe' if mode=='normal' else 'leak')+'-v1.txt'})
+                          'imports': sorted(expected_mode), 'report': 'mp4-open-'+('probe-v2' if mode=='normal' else 'leak-v1')+'.txt'})
     manifest = {'version': 1, 'fixture': fixture, 'artifacts': artifacts,
                 'source_sha256': hashlib.sha256((here/'main.c').read_bytes()).hexdigest(),
                 'sdk_callback_header_sha256': hashlib.sha256((sdk/'arm-vita-eabi/include/psp2/avplayer.h').read_bytes()).hexdigest(),

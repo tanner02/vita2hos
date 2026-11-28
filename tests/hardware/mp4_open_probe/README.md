@@ -1,4 +1,4 @@
-# Owned native MP4 Open/Close probe
+# Owned native MP4 Open/Start/Close probe
 
 Build under Linux/WSL with VitaSDK:
 
@@ -6,12 +6,12 @@ Build under Linux/WSL with VitaSDK:
 
 The builder generates two guests and original structural MP4 data. It creates
 local import stubs for library `8feacabd`, OpenFile `05474af0` and CloseFile
-`920623c8`; these are absent from the public SDK stubs. It validates both ELFs,
-audits all six imports against runtime exports, and records source/header and
+`920623c8`, plus StartFileStreaming `30e49e4d`; these are absent from the public SDK stubs. It validates both ELFs,
+audits the six leak / seven normal imports against runtime exports, and records source/header and
 artifact hashes. No game data or playable codec frames are included.
 
-`normal.suprx` writes 23 PASS records to `app0:/mp4-open-probe-v1.txt`. It
-checks invalid inputs; default guest file I/O; stale handles; guest file and
+`normal.suprx` writes 28 PASS records to `app0:/mp4-open-probe-v2.txt`. It
+checks deferred parsing, stream count and 1/10000-second duration at Start; invalid inputs; default guest file I/O; stale handles; guest file and
 three-field allocator callbacks; partial reads; callback reentry; a sparse
 source above 4 GiB with co64 offsets; fragment/open/close failure cleanup;
 16-file capacity; and allocator pool guards. The sparse source is generated
@@ -41,7 +41,7 @@ Normal MP4 module availability is not enabled by this probe.
 `verify.py REPORT [--leak]` checks report contents only. Native success also
 requires matching runtime/guest identities, fresh report creation, the correct
 exit/guard log, observed title closure and restoration evidence. These cases do
-not prove playback, streaming APIs, private option effects or Sony equivalence.
+not prove playback, packet/stream-info APIs, private option effects or Sony equivalence.
 
 `tests/host/mp4_open_probe.c` runs the same source with the real provider and
 Linux I/O/mapping substitutes. Generate the fixture header with `fixture.generate`

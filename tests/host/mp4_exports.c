@@ -46,9 +46,10 @@ int sceIoGetstatByFd(SceUID fd,SceIoStat *info)
     assert(fd>=100 && fd<1024 && descriptors[fd]);memset(info,0,sizeof(*info));info->st_size=sizeof(fixture);return 0;
 }
 typedef struct {
-    atomic_uint opens,closes,allocations,frees;
+    atomic_uint opens,closes,reads,allocations,frees;
     bool bad_allocation,readonly_allocation,failed_open,failed_close,reenter,mutate,close_on_read,close_on_allocate;
     unsigned busy_closes;
+    const unsigned char *data;pthread_barrier_t *gate;atomic_bool blocked;
     uint32_t handle;SceAvPlayerFileReplacement *original;
 } Source;
 static int source_open(void *object,const char *path)
@@ -69,10 +70,13 @@ static int source_close(void *object)
 }
 static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
-    Source *s=object;
+    Source *s=object;atomic_fetch_add(&s->reads,1);
+    if(s->gate && !atomic_exchange(&s->blocked,true)) {
+        (void)pthread_barrier_wait(s->gate);(void)pthread_barrier_wait(s->gate);
+    }
     if(s->close_on_read){assert(sceMp4CloseFile(s->handle)<0 && SceMp4_finish()<0);++s->busy_closes;}
     assert(offset<=sizeof(fixture) && size<=sizeof(fixture)-offset);
-    unsigned n=size>5?5:size;memcpy(data,fixture+(size_t)offset,n);return (int)n;
+    unsigned n=size>5?5:size;memcpy(data,(s->data?s->data:fixture)+(size_t)offset,n);return (int)n;
 }
 static uint64_t source_size(void *object){(void)object;return sizeof(fixture);}
 static void *source_allocate(void *object,uint32_t alignment,uint32_t size)
@@ -102,6 +106,43 @@ static void *parallel(void *object)
         assert(h && !sceMp4CloseFile(h));
     }
     return NULL;
+}
+static void *start_parallel(void *object)
+{
+    Source *s=object;uint32_t count=0;uint64_t duration=0;
+    assert(!sceMp4StartFileStreaming(s->handle,&count,&duration) && count==1 && duration==200);return NULL;
+}
+static void start_race_test(void)
+{
+    Source s={0};SceAvPlayerFileReplacement io=io_for(&s);Mp4Allocator a=allocator_for(&s);
+    s.handle=sceMp4OpenFile("owned",&io,&a,0,0,0,0);assert(s.handle);
+    pthread_barrier_t gate;assert(!pthread_barrier_init(&gate,NULL,2));s.gate=&gate;
+    pthread_t thread;assert(!pthread_create(&thread,NULL,start_parallel,&s));
+    (void)pthread_barrier_wait(&gate);
+    uint32_t count=0xabcdef12;uint64_t duration=0xabcdef1234567890;
+    assert(sceMp4CloseFile(s.handle)<0 && !s.closes && !s.frees && SceMp4_finish()<0);
+    assert(sceMp4StartFileStreaming(s.handle,&count,&duration)<0 && count==0xabcdef12 && duration==UINT64_C(0xabcdef1234567890));
+    (void)pthread_barrier_wait(&gate);assert(!pthread_join(thread,NULL));
+    assert(!sceMp4CloseFile(s.handle) && s.closes==1 && s.allocations==s.frees && !SceMp4_finish());
+    assert(!pthread_barrier_destroy(&gate));
+}
+static void start_duration_tests(void)
+{
+    /* Numerical observations from bounded provider-constructor execution;
+     * no provider instructions or data are embedded in this test. */
+    const uint32_t vectors[][3]={{1000,20,200},{1000,1000,10000},{30000,3003,1001},{44100,1024,232}};
+    unsigned char copy[sizeof(fixture)];size_t mvhd=0;
+    for(size_t i=4;i+20<sizeof(fixture);++i)if(!memcmp(fixture+i,"mvhd",4)) {mvhd=i+4;break;}
+    assert(mvhd);
+    for(unsigned i=0;i<sizeof(vectors)/sizeof(*vectors);++i) {
+        memcpy(copy,fixture,sizeof(copy));
+        for(unsigned j=0;j<2;++j)for(unsigned byte=0;byte<4;++byte)
+            copy[mvhd+12+j*4+byte]=(unsigned char)(vectors[i][j]>>(24-byte*8));
+        Source s={.data=copy};SceAvPlayerFileReplacement io=io_for(&s);
+        uint32_t h=sceMp4OpenFile("owned",&io,NULL,0,0,0,0),count=0;uint64_t duration=0;assert(h);
+        assert(!sceMp4StartFileStreaming(h,&count,&duration) && count==1 && duration==vectors[i][2]);
+        assert(!sceMp4CloseFile(h) && s.closes==1);
+    }
 }
 static void release_record_tests(uint32_t stale)
 {
@@ -163,7 +204,17 @@ int main(void)
     assert(file_for(source.handle)->configuration[0]==0x11111111);
     source.close_on_read=source.close_on_allocate=true;
     Mp4File *owner=file_for(source.handle);
+    assert(!source.reads && !mp4_session_movie(owner->session));
+    uint32_t count=0xa5a5a5a5;uint64_t duration=0xa5a5a5a5a5a5a5a5;
+    __typeof__(&sceMp4StartFileStreaming) start=module_get_func_export(0x8feacabd,0x30e49e4d);
+    assert(start==sceMp4StartFileStreaming);
+    assert(start(source.handle,(void *)1,&duration)<0 && duration==UINT64_C(0xa5a5a5a5a5a5a5a5) && !source.reads);
+    assert(start(source.handle,&count,(void *)fixture)<0 && count==0xa5a5a5a5 && !source.reads);
+    assert(!start(source.handle,&count,&duration) && count==1 && duration==200 && source.reads && source.busy_closes);
+    unsigned reads=source.reads;
+    assert(!start(source.handle,&count,&duration) && source.reads==reads);
     Mp4Packet *packet=NULL;assert(mp4_session_read(owner->session,0,&packet)==MP4_SESSION_OK);
+    assert(!start(source.handle,&count,&duration) && count==1 && duration==200);
     assert(file_for(source.handle)==owner && source.busy_closes>=2 && !source.closes);
     source.close_on_read=source.close_on_allocate=false;
     source.failed_close=true;assert(closed(source.handle)<0 && SceMp4_finish()<0);
@@ -174,13 +225,18 @@ int main(void)
     assert(!SceMp4_finish());
     default_failed=true;assert(!opened("owned",NULL,NULL,0,0,0,0));default_failed=false;
     unsigned before=default_closes;default_bad=true;
-    assert(!opened("owned",NULL,NULL,0,0,0,0) && default_closes==before+1);default_bad=false;
+    uint32_t bad_movie=opened("owned",NULL,NULL,0,0,0,0);assert(bad_movie);
+    count=0xa5a5a5a5;duration=0;
+    assert(start(bad_movie,&count,&duration)<0 && count==0xa5a5a5a5 && duration==UINT64_MAX && default_closes==before);
+    assert(!closed(bad_movie) && default_closes==before+1);default_bad=false;
+    assert(start(bad_movie,&count,&duration)<0 && count==0xa5a5a5a5);
     uint32_t first=opened("owned",NULL,NULL,0,0,0,0);assert(first && !closed(first));
     uint32_t next=opened("owned",NULL,NULL,0,0,0,0);assert(next && next!=first && closed(first)<0 && !closed(next));
     uint32_t held[MP4_FILES];
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
+    start_race_test();start_duration_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));

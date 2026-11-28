@@ -25,7 +25,7 @@ typedef struct {
     bool custom_allocator;
     char path[MP4_PATH];
 } Mp4File;
-typedef struct {enum {FREE,OPENING,LIVE,CLOSING} state;uint32_t handle;Mp4File *file;} Mp4Slot;
+typedef struct {enum {FREE,OPENING,LIVE,OPERATING,CLOSING} state;uint32_t handle;Mp4File *file;} Mp4Slot;
 static Mutex files_guard;
 static Mp4Slot files[MP4_FILES];
 static atomic_uint active_files;
@@ -108,7 +108,7 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
     f->custom_allocator=allocator!=NULL;f->fd=-1;
     if(!file)io=(SceAvPlayerFileReplacement){f,default_open,default_close,default_read,default_size};
     Mp4Allocator proxy={f,guest_allocate,guest_deallocate};
-    Mp4SessionResult result=mp4_session_open(f->path,&io,&proxy,&f->session);
+    Mp4SessionResult result=mp4_session_connect(f->path,&io,&proxy,&f->session);
     mutexLock(&files_guard);
     uint32_t handle=0;
     if(result==MP4_SESSION_OK) {slot->state=LIVE;handle=slot->handle;}
@@ -149,6 +149,32 @@ EXPORT(SceMp4,0x920623C8,int,sceMp4CloseFile,uint32_t handle)
      * consumed, so keep the handle available for a later real close. */
     if(result!=MP4_SESSION_BUSY)drop_file(f);
     return result==MP4_SESSION_OK?0:-1;
+}
+EXPORT(SceMp4,0x30E49E4D,int,sceMp4StartFileStreaming,uint32_t handle,uint32_t *stream_count,uint64_t *duration)
+{
+    if(!guest_memory_range(stream_count,sizeof(*stream_count),GUEST_MEMORY_WRITE) ||
+       !guest_memory_range(duration,sizeof(*duration),GUEST_MEMORY_WRITE))return -1;
+    mutexLock(&files_guard);
+    Mp4Slot *slot=NULL;
+    for(unsigned i=0;i<MP4_FILES;++i)if(files[i].state==LIVE && files[i].handle==handle) {slot=&files[i];break;}
+    Mp4File *f=slot?slot->file:NULL;
+    if(slot)slot->state=OPERATING;
+    mutexUnlock(&files_guard);
+    if(!f)return -1;
+    /* OPERATING pins the owner without holding a registry lock across read
+     * callbacks. Reentrant/concurrent Start or Close cannot consume it. */
+    Mp4SessionResult result=mp4_session_prepare(f->session);
+    const Mp4Movie *movie=result==MP4_SESSION_OK?mp4_session_movie(f->session):NULL;
+    uint64_t ticks=UINT64_MAX;
+    bool valid=movie && movie->track_count && !movie->duration_unknown &&
+        mp4_time_rescale_u64(movie->duration,movie->timescale,10000,MP4_TIME_FLOOR,&ticks) && ticks<=INT64_MAX;
+    if(valid) {uint32_t count=movie->track_count;memcpy(stream_count,&count,sizeof(count));}
+    else ticks=UINT64_MAX;
+    /* The provider always publishes the duration, including its -1 failure
+     * sentinel; failed preparation must not publish partial stream counts. */
+    memcpy(duration,&ticks,sizeof(ticks));
+    mutexLock(&files_guard);slot->state=LIVE;mutexUnlock(&files_guard);
+    return valid?0:-1;
 }
 int SceMp4_finish(void)
 {

@@ -10,3 +10,4 @@ modules:
         functions:
           sceMp4OpenFile: 0x05474AF0
           sceMp4CloseFile: 0x920623C8
+          sceMp4StartFileStreaming: 0x30E49E4D

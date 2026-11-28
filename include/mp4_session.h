@@ -34,6 +34,15 @@ typedef struct {
  * owner thread reads/resets/closes; packet/config release may run on other threads.
  * Custom allocators must permit those frees. NULL allocator uses malloc/free.
  * All sources must stay stable. On failure, output pointers remain unchanged. */
+/* Connect opens and sizes the source without reading container bytes. Prepare
+ * validates metadata/sample tables later. Before preparation, movie returns
+ * NULL and track operations fail. Failed prepare keeps I/O open for close or
+ * an explicit retry; success is cached, including after samples are consumed.
+ * Both calls obey the same owner-thread/reentrant BUSY rule as read/close. */
+Mp4SessionResult mp4_session_connect(const char *path,const SceAvPlayerFileReplacement *file,
+                                    const Mp4Allocator *allocator,Mp4Session **out);
+Mp4SessionResult mp4_session_prepare(Mp4Session *session);
+/* Convenience transaction: connect+prepare, closing on preparation failure. */
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out);
 const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until close */

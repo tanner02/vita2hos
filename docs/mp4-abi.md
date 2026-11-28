@@ -84,9 +84,11 @@ callback, prevents recursive operations, and closes once even when close fails.
 It reads metadata/payload ranges on demand, without loading the whole movie.
 The owner is thread-confined and immovable; its reader expires on close.
 
-OpenFile and CloseFile now use the input/session implementation through their
-library-scoped imports. OpenFile returns a nonzero monotonic handle only after
-container/sample-table validation, and zero on failure. File callback tables
+OpenFile, StartFileStreaming and CloseFile use the input/session implementation
+through their library-scoped imports. OpenFile returns a nonzero monotonic
+handle after opening/sizing the source, and zero on failure. Container and
+sample-table parsing occurs at Start, rather than incorrectly rejecting an
+opened source before the caller requests metadata preparation. File callback tables
 and their executable entry points are checked before use; NULL file callbacks
 use the existing guest file-I/O implementation. The allocator table is copied,
 and returned blocks require readable/writable mapped storage before initialization.
@@ -274,9 +276,69 @@ API remains separate from these raw compatibility exports. Likewise, internal
 owned packet/config leases are not evidence that Sony ReleaseBuffer frees or
 extends guest unit-data lifetime.
 
-Start, stream-info, read/ref variants, Reset and other helper dossiers are now
-available privately for the remaining lifecycle/structure work. Their state
+Stream-info, read/ref variants, Reset and other helper dossiers are available
+privately for the remaining lifecycle/structure work. Their state
 transitions and ownership need integration with the shared core; the existing
 Open/Close tests establish current HLE behavior, not complete Sony conformance.
 Normal MP4 availability and playback remain gated. This batch has no new
 Switch execution or gameplay/performance claim.
+
+
+## Deferred parsing and StartFileStreaming
+
+Provider Open initialization calls the file-open callback and starts its reader
+worker; parser/state construction occurs in the separate Start path. Evidence:
+`ev_6ff75455317a367cb0927b36da8255dbf3e2e4eb1f6205191d348cf1ae336366`
+and `ev_7fafdf8cb01ddf9bcea691079b803bde5ca13931c7138f902ecde1e70b1e39c8`.
+This establishes deferred metadata preparation, not an absence of asynchronous
+provider reads. The HLE uses positional reads on demand and creates no reader
+worker. It now has an explicit connect/prepare split: track operations cannot
+observe partial metadata, preparation errors leave the owned input closable,
+and the existing eager internal open API retains transactional cleanup.
+
+`StartFileStreaming` (`30e49e4d`) now prepares the shared container/sample tables,
+returns the indexed track count and publishes movie duration in 1/10000-second
+ticks. Failed preparation leaves count untouched and writes the uint64 `-1`
+duration sentinel. Invalid handles or unmapped/unwritable outputs fail before
+any output write. An OPERATING registry state pins the owner during callbacks;
+concurrent/reentrant Start and Close reject that in-progress operation without
+retiring the file. No registry mutex is held across file callbacks.
+
+The constructor duration calculation is evidenced by
+`ev_e7a713fc087431a3ee182f758d73c8b792e32821d831cf503736d4ba8c94b967`.
+A separate bounded Unicorn run executed the actual constructor/division code
+with seven owned v0/v1 mvhd payloads, including fractional durations and a high
+word. Object methods, allocator and single-thread mutex services were modeled;
+no filesystem, devices, kernel services or reader worker ran. This verifies the
+constructor's duration arithmetic for those cases, not a complete Open/Start
+execution. Four v0 numerical observations are independently exercised through
+the HLE dispatcher with original container fixtures: 20/1000 -> 200,
+1000/1000 -> 10000, 3003/30000 -> 1001 and 1024/44100 -> 232 ticks.
+
+The HLE caches successful preparation. Repeated Start neither rereads the file
+nor rewinds consumed samples; failed preparation can be retried before Close.
+These retry/repeat policies are deliberate HLE behavior, not established Sony
+conformance. Duration uses checked rescaling and rejects unknown/overflowing
+values; malformed zero time scales are rejected by the container parser. The
+provider's signed/wrapped arithmetic on extreme or malformed headers is not
+reproduced by this checked path. Track counts currently reflect indexed tracks;
+codec-specific provider filtering still needs validation with stream-info/unit
+integration. Private pool/priority options and asynchronous read scheduling also
+remain unimplemented. Normal MP4 loading stays gated.
+
+Provider Reset evidence
+`ev_dbe6fcb4ff1f7940e21cdff271660e7dda4738d77728a7ec7e87ded2aca741fa`
+clears per-enabled-stream bookkeeping, without a parser seek or cursor reset.
+Enable consumes the low byte of its boolean argument and performs additional
+stream state work on a disabled-to-enabled transition. Neither export is
+implemented by mapping it to the internal cursor-reset API or by returning an
+unconditional success.
+
+Focused tests cover unprepared operations, failed preparation/retry, callback
+reentry, close before preparation, retained packets after close, repeated
+preparation without cursor loss, and a barrier-controlled Start/Close race.
+The owned normal guest now writes a distinct 28-record v2 report and validates
+Start count/duration for ordinary and sparse sources, plus deferred fragmented
+rejection and cleanup. The unchanged three-record leak probe still validates
+an unprepared live owner. Host source-model and ARM/Linux checks are separate
+from Switch execution. No new native gameplay or performance result is implied.

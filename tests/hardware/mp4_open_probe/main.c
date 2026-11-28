@@ -11,8 +11,8 @@
 #define REPORT "app0:/mp4-open-leak-v1.txt"
 #define HEADER "mp4-open-leak-v1\n"
 #else
-#define REPORT "app0:/mp4-open-probe-v1.txt"
-#define HEADER "mp4-open-probe-v1\n"
+#define REPORT "app0:/mp4-open-probe-v2.txt"
+#define HEADER "mp4-open-probe-v2\n"
 #endif
 #define CANARY UINT32_C(0x5d9c271a)
 static struct {uint32_t before[64];unsigned char data[262144];uint32_t after[64];} pool __attribute__((aligned(256)));
@@ -123,6 +123,7 @@ int module_start(unsigned argc,const void *argv)
      * callback after this exit request. Horizon closes it with the process. */
     sceKernelExitProcess(failed?1:0);return failed?1:0;
 #else
+    uint32_t count=0;uint64_t duration=0;
     REQUIRE("null_path",!sceMp4OpenFile(NULL,NULL,NULL,0,0,0,0),0);
     SceAvPlayerFileReplacement bad=io;bad.readOffset=(SceAvPlayerReadOffsetFile)(uintptr_t)1;
     REQUIRE("invalid_callback",!sceMp4OpenFile("owned-memory",&bad,&allocator,0,0,0,0),0);
@@ -130,22 +131,29 @@ int module_start(unsigned argc,const void *argv)
     REQUIRE("invalid_allocator",!sceMp4OpenFile("owned-memory",&io,&bad_allocator,0,0,0,0),0);
     REQUIRE("fixture_write",!write_fixture(),sizeof(owned_fixture));
     h=sceMp4OpenFile(ASSET,NULL,NULL,0,0,0,0);first=h;REQUIRE("default_open",h && (int32_t)h>0,h);
+    REQUIRE("default_start",!sceMp4StartFileStreaming(h,&count,&duration) && count==1 && duration==200,count);
     rc=sceMp4CloseFile(h);REQUIRE("default_close",rc==0,rc);h=0;
     REQUIRE("stale_handle",sceMp4CloseFile(first)<0,first);
     setup(owned_fixture,sizeof(owned_fixture),0);source.reenter=true;
     h=sceMp4OpenFile("owned-memory",&io,&allocator,0x11111111,0x22222222,0x33333333,0x44444444);
     REQUIRE("callback_open",h && (int32_t)h>0 && h!=first,h);
-    REQUIRE("callback_abi",source.opens==1 && source.reads && source.nested==1 && !source.bad && pool_live && last_size && last_alignment,source.reads);
+    REQUIRE("callback_abi",source.opens==1 && !source.reads && source.nested==1 && !source.bad && pool_live && last_size && last_alignment,source.opens);
+    REQUIRE("callback_start",!sceMp4StartFileStreaming(h,&count,&duration) && count==1 && duration==200 && source.reads && !source.bad,source.reads);
     rc=sceMp4CloseFile(h);REQUIRE("callback_close",rc==0,rc);h=0;
     REQUIRE("callback_cleanup",source.closes==1 && !pool_live && allocations==frees && guards(),frees);
     setup(sparse_fixture,sizeof(sparse_fixture),UINT64_C(0x100000000));
     h=sceMp4OpenFile("owned-sparse",&io,&allocator,0,0,0,0);REQUIRE("wide_open",h && (int32_t)h>0,h);
+    REQUIRE("wide_start",!sceMp4StartFileStreaming(h,&count,&duration) && count==1 && duration==200,count);
     REQUIRE("wide_callbacks",source.high_reads && !source.bad,source.high_reads);
     rc=sceMp4CloseFile(h);REQUIRE("wide_close",rc==0,rc);h=0;
     REQUIRE("wide_cleanup",source.closes==1 && !pool_live && allocations==frees && guards(),frees);
     setup(fragment_fixture,sizeof(fragment_fixture),0);
     h=sceMp4OpenFile("owned-fragment",&io,&allocator,0,0,0,0);
-    REQUIRE("reject_fragmented",!h && source.opens==1 && source.closes==1 && !pool_live && allocations==frees,source.closes);
+    REQUIRE("fragment_open",h && source.opens==1 && !source.reads && !source.closes,h);
+    count=0x12345678;duration=0;
+    REQUIRE("reject_fragmented",sceMp4StartFileStreaming(h,&count,&duration)<0 && count==0x12345678 && duration==UINT64_MAX,duration);
+    rc=sceMp4CloseFile(h);h=0;
+    REQUIRE("fragment_cleanup",rc==0 && source.closes==1 && !pool_live && allocations==frees,source.closes);
     setup(owned_fixture,sizeof(owned_fixture),0);source.open_error=-1;
     h=sceMp4OpenFile("owned-error",&io,&allocator,0,0,0,0);
     REQUIRE("reject_open_rollback",!h && source.opens==1 && !source.closes && !pool_live && allocations==frees,source.closes);
