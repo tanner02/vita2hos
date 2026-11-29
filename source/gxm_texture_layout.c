@@ -6,6 +6,25 @@
 #include "log.h"
 #include "media_probe.h"
 static atomic_uint yuv_descriptor_records;
+static atomic_uint rejected_descriptor_records;
+static void trace_rejected_descriptor(const SceGxmTextureInner *texture, unsigned level, int error)
+{
+    if (!media_probe_active()) return;
+    unsigned count=atomic_load_explicit(&rejected_descriptor_records,memory_order_relaxed);
+    if (count>=16) return;
+    count=atomic_fetch_add_explicit(&rejected_descriptor_records,1,memory_order_relaxed);
+    if (count>=16) return;
+    uint32_t words[4];memcpy(words,texture,sizeof(words));
+    LOG("GXM_TEXTURE_REJECT level=%u error=0x%08x type=0x%08x base=0x%08x swizzle=%u width_field=%u height_field=%u width_base2=%u height_base2=%u mips=%u mip_filter=%u min=%u mag=%u gamma=%u uaddr=%u vaddr=%u words=%08x,%08x,%08x,%08x",
+        level,(unsigned)error,(unsigned)texture->type<<29,
+        ((unsigned)texture->base_format<<24)|((unsigned)texture->format0<<31),
+        (unsigned)texture->swizzle_format,(unsigned)texture->width,(unsigned)texture->height,
+        (unsigned)texture->width_base2,(unsigned)texture->height_base2,
+        (unsigned)texture->mip_count,(unsigned)texture->mip_filter,
+        (unsigned)texture->min_filter,(unsigned)texture->mag_filter,(unsigned)texture->gamma_mode,
+        (unsigned)texture->uaddr_mode,(unsigned)texture->vaddr_mode,
+        words[0],words[1],words[2],words[3]);
+}
 static void trace_yuv_descriptor(const SceGxmTextureInner *texture,uint32_t format,uint32_t type)
 {
     unsigned count=atomic_load_explicit(&yuv_descriptor_records,memory_order_relaxed);
@@ -236,7 +255,12 @@ int gxm_texture_get_mip_chain(const SceGxmTextureInner *texture, GxmTextureMipCh
     if (type != SCE_GXM_TEXTURE_LINEAR_STRIDED) level.mip_filter = 0;
     GxmTextureMipChain result = {0};
     int ret = gxm_texture_get_linear_layout(&level, &result.levels[0]);
-    if (ret) return ret;
+    if (ret) {
+#ifdef __SWITCH__
+        trace_rejected_descriptor(texture,0,ret);
+#endif
+        return ret;
+    }
     if(result.levels[0].yuv_format) {
         result.count=1;result.source_size=result.levels[0].source_size;*chain=result;return 0;
     }
@@ -262,7 +286,12 @@ int gxm_texture_get_mip_chain(const SceGxmTextureInner *texture, GxmTextureMipCh
                 level.height = (height >> i) - 1;
             }
             ret = gxm_texture_get_linear_layout(&level, &result.levels[i]);
-            if (ret) return ret;
+            if (ret) {
+#ifdef __SWITCH__
+                trace_rejected_descriptor(texture,i,ret);
+#endif
+                return ret;
+            }
         }
         uint64_t end = offset + result.levels[i].source_size;
         if (end > UINT32_MAX) return SCE_GXM_ERROR_INVALID_VALUE;
