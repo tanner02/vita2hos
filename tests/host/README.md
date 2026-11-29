@@ -781,3 +781,14 @@ reset side effect from rollback on an added on-demand I/O failure. Timing-only
 queries and cursor walks are checked against full sequential sample metadata
 across size formats and signed composition offsets; reader instrumentation
 rejects all chunk/size/payload reads, and every failing read preserves outputs.
+
+
+mp4_input_control.c tests the optional 64-KiB owner-thread read cache, including
+small-read callback reduction, cross-window and >4-GiB offsets, final windows,
+65535/65536 thresholds, HTTP(S) bypass, pause/drain, resume, stop retaining ready
+bytes and no restart. Short reads, failed fills/retry, callback-triggered pause
+and stop, and concurrent stop with a blocked callback run under sanitizers.
+mp4_exports.c checks all three raw-NID reader controls, prepared guards, stale
+handles, unit/cursor preservation, callback reentrancy, and lifetime protection
+while I/O is operating. Fault injection uses public bypass to reach every read.
+Neither these tests nor complete export registration establish Switch playback.

@@ -41,6 +41,10 @@ typedef struct {
  * Both calls obey the same owner-thread/reentrant BUSY rule as read/close. */
 Mp4SessionResult mp4_session_connect(const char *path,const SceAvPlayerFileReplacement *file,
                                     const Mp4Allocator *allocator,Mp4Session **out);
+/* Optional owner-thread byte cache and externally owned reader controls.
+ * Control lifetime must cover the connected session and concurrent controls. */
+Mp4SessionResult mp4_session_connect_controlled(const char *path,const SceAvPlayerFileReplacement *file,
+    const Mp4Allocator *allocator,Mp4ReadControl *control,Mp4Session **out);
 Mp4SessionResult mp4_session_prepare(Mp4Session *session);
 /* Convenience transaction: connect+prepare, closing on preparation failure. */
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,

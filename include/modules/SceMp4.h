@@ -28,6 +28,11 @@ int sceMp4GetNextUnit3Ref(uint32_t handle,void *unit);
 /* Private unsigned timestamp occupies R2/R3 after the handle on ARM32.
  * Success repositions streams and refreshes the selected converter prefix. */
 int sceMp4JumpPTS(uint32_t handle,uint64_t pts);
+/* Observed reader controls, not playback/cursor controls. The first two are
+ * void and require prepared streams; stop also works before Start. */
+void sceMp4_CB91CEBC(uint32_t handle); /* allow read-ahead; does not restart stop */
+void sceMp4_D2871F1C(uint32_t handle); /* drain/bypass read-ahead */
+int sceMp4_C05DFF01(uint32_t handle);  /* stop new read-ahead fills */
 int sceMp4GetNextUnitData(uint32_t handle,void *destination);
 /* Observed provider operation: clear the first 12 record bytes. The handle
  * is ignored, including after CloseFile; no allocation is freed here. */

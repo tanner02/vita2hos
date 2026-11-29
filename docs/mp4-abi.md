@@ -504,8 +504,8 @@ Relevant REA evidence includes
 `ev_23cdf8d15a0e919b4b4948e9e22cde9e538188cef7ef6231356185fcafd72301`,
 `ev_41d1b52c7e434081cb0c0c3c1a953e3d1c578e820b496975301937f2887e3a41`
 and `ev_aea09c8c97ef477c569b0fcb61ff47d19137d4adeb7c0f7d03786cdc57783ba0`.
-Eighteen of 21 exports have implementations, including three verified constant
-failures. Three reader controls remain absent.
+All 21 observed exports have implementations, including three verified constant
+failures. Export coverage does not establish full provider conformance.
 Stream filtering, multiple descriptions, malformed/extreme metadata, real
 worker scheduling and playback need further validation. The normal gate stays
 closed. These checks establish neither Switch playback nor frame rate.
@@ -581,7 +581,7 @@ can instead produce an index beyond sample count after EOF through cached
 timing state. The HLE deliberately retains valid cursors and recomputes table
 indices. Variable timing/composition-run behavior and real reader-worker
 scheduling require further validation; these calls do not enable normal MP4
-availability or establish playback. JumpPTS is described below; three controls remain.
+availability or establish playback. JumpPTS and reader controls are described below.
 
 Relevant provider REA evidence:
 `ev_2ef8339cba905610dc4b10cbdeaf7bc9f5ddd901b8f25890dee39220a1ea1991`,
@@ -663,3 +663,48 @@ Those diagnostics match on host and ARM. Independent expanded ISO tables,
 ffprobe extents, source payload bytes and private float32 rules validate all
 1440 checked HLE steps. Raw differences remain recorded as partial provider
 conformance; they do not establish real-worker or Switch equivalence.
+
+
+## Reader controls and bounded read-ahead
+
+The remaining control exports operate on file input, not playback position:
+`CB91CEBC` is void and enables read-ahead, `D2871F1C` is void and drains/bypasses
+read-ahead, and `C05DFF01` returns zero after requesting reader stop. The first
+two require prepared streams; stop also applies before Start. Resuming clears
+bypass without restarting a stopped reader. Stop retains already-ready bytes;
+large reads (at least 65536 bytes) and HTTP(S) callback paths bypass the reader.
+The original wrapper returns zero for a null handle. HLE stale handles are
+rejected without dereferencing guest memory; void stale-handle calls do nothing.
+
+REA evidence: `ev_e233cba1b09871fffee841f9dbfc1de69af9486123b1f7bde84ff3f4665ccce1`,
+`ev_1053ebdc102d2f7a14df1482f3a1700a0eb714e24da2c67348b102d848553172`, and
+`ev_9144b0af5153da43558325a2c43b421aa82f6bf6916ca282369705239c4dc85c`.
+Bounded execution checks actual wrappers/helpers using owned empty-queue reader
+state and a mutex model. It checks prepared guards, repeated pause, resume,
+stop, no restart and missing worker/demux paths. It does not run the original
+worker or prove queued-block disposal or kernel scheduling equivalence.
+
+The shared HLE input supplies a lazy, per-file 64-KiB cache for smaller reads.
+Existing uncontrolled internal inputs retain direct I/O. Guest MP4 inputs use
+this controlled adapter; all callbacks remain on their calling owner thread.
+Controls use an opaque atomic object and pin file lifetime across active I/O,
+without retaining the registry mutex across callbacks. Pause invalidates the
+logical cache and reads directly; stop prevents future fills, including when
+requested reentrantly or from another thread during a callback. Stop is
+cooperative: a blocked callback must return before its active fill can abort.
+No media cursor, pending packet, codec state or unit buffer is cleared by a
+control alone. Allocation/read failures do not publish a partial cache window.
+The cache costs at most 64 KiB per open guest file (16-file limit).
+
+Host ASan/UBSan and ARM32 QEMU UBSan tests cover window crossings above 4 GiB,
+partial final windows, short and invalid reads, retry, pause/bypass/resume,
+stop retaining ready bytes, direct-read exemptions, callback reentrancy and
+cross-thread stop while I/O is blocked. A synthetic workload of 1000 eight-byte
+reads in one window uses one source callback. This measures callback reduction,
+not elapsed performance or Switch FPS. Read-failure transaction tests explicitly
+use the public bypass control so the injected failures remain reachable.
+
+All 21 export entries still leave general compatibility work: Open workspace
+allocation/flags, stream filtering, timing-history discrepancies, scheduling and
+decoder/playback integration remain incomplete. The normal media gate stays
+closed. No Switch install, playback or performance result is implied here.

@@ -66,13 +66,18 @@ static Mp4SessionResult sample_result(Mp4SampleResult result)
 Mp4SessionResult mp4_session_connect(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out)
 {
+    return mp4_session_connect_controlled(path,file,allocator,NULL,out);
+}
+Mp4SessionResult mp4_session_connect_controlled(const char *path,const SceAvPlayerFileReplacement *file,
+                                 const Mp4Allocator *allocator,Mp4ReadControl *control,Mp4Session **out)
+{
     if(!path || !file || !out || (allocator && (!allocator->allocate || !allocator->deallocate)))return MP4_SESSION_INVALID;
     Mp4Allocator a=allocator?*allocator:(Mp4Allocator){NULL,default_allocate,default_free};
     Mp4Session *s=allocate(&a,_Alignof(Mp4Session),sizeof(*s));
     if(!s)return MP4_SESSION_MEMORY;
     memset(s,0,sizeof(*s));s->allocator=a;s->busy=true;
     atomic_init(&s->references,1);atomic_init(&s->packets,0);atomic_init(&s->bytes,0);
-    Mp4InputResult input=mp4_input_open(&s->input,path,file);
+    Mp4InputResult input=mp4_input_open_controlled(&s->input,path,file,control);
     Mp4SessionResult result=MP4_SESSION_IO_ERROR;
     if(input!=MP4_INPUT_OK) {
         if(input==MP4_INPUT_INVALID)result=MP4_SESSION_INVALID;

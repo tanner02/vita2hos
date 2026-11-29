@@ -21,6 +21,8 @@ typedef struct Mp4UnitBuffer {struct Mp4UnitBuffer *next;void *data;} Mp4UnitBuf
 typedef struct {
     uint32_t configuration[4];
     Mp4Session *session;
+    Mp4ReadControl *read_control;
+    atomic_bool streaming_prepared;
     SceAvPlayerFileReplacement file;
     Mp4Allocator allocator;
     SceUID fd;
@@ -43,7 +45,7 @@ _Static_assert(ATOMIC_INT_LOCK_FREE==2,"MP4 file references need lock-free count
 static void drop_file(Mp4File *f)
 {
     if(atomic_fetch_sub_explicit(&f->references,1,memory_order_acq_rel)==1) {
-        free(f);atomic_fetch_sub(&active_files,1);
+        mp4_read_control_destroy(f->read_control);free(f);atomic_fetch_sub(&active_files,1);
     }
 }
 static void *native_allocate(void *object,uint32_t alignment,uint32_t size)
@@ -100,6 +102,32 @@ static void end_operation(Mp4Slot *slot)
 {
     mutexLock(&files_guard);slot->state=LIVE;mutexUnlock(&files_guard);
 }
+static Mp4File *pin_reader_control(uint32_t handle)
+{
+    mutexLock(&files_guard);Mp4File *f=NULL;
+    for(unsigned i=0;i<MP4_FILES;++i)if(files[i].handle==handle && (files[i].state==LIVE || files[i].state==OPERATING)) {
+        f=files[i].file;atomic_fetch_add_explicit(&f->references,1,memory_order_relaxed);break;
+    }
+    mutexUnlock(&files_guard);return f;
+}
+EXPORT(SceMp4,0xCB91CEBC,void,sceMp4_CB91CEBC,uint32_t handle)
+{
+    Mp4File *f=pin_reader_control(handle);if(!f)return;
+    if(atomic_load_explicit(&f->streaming_prepared,memory_order_acquire))mp4_read_control_resume(f->read_control);
+    drop_file(f);
+}
+EXPORT(SceMp4,0xD2871F1C,void,sceMp4_D2871F1C,uint32_t handle)
+{
+    Mp4File *f=pin_reader_control(handle);if(!f)return;
+    if(atomic_load_explicit(&f->streaming_prepared,memory_order_acquire))mp4_read_control_pause(f->read_control);
+    drop_file(f);
+}
+EXPORT(SceMp4,0xC05DFF01,int,sceMp4_C05DFF01,uint32_t handle)
+{
+    if(!handle)return 0;
+    Mp4File *f=pin_reader_control(handle);if(!f)return -1;
+    mp4_read_control_stop(f->read_control);drop_file(f);return 0;
+}
 static void release_stream_storage(Mp4File *f)
 {
     for(unsigned i=0;i<MP4_MAX_TRACKS;++i) {
@@ -128,14 +156,16 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
         if(!guest_memory_function((uintptr_t)a.allocate) || !guest_memory_function((uintptr_t)a.deallocate))return 0;
     }
     Mp4File *f=calloc(1,sizeof(*f));if(!f)return 0;
+    f->read_control=mp4_read_control_create();if(!f->read_control) {free(f);return 0;}
     atomic_init(&f->references,1);
+    atomic_init(&f->streaming_prepared,false);
     mutexLock(&files_guard);
     Mp4Slot *slot=NULL;
     if(next_handle<INT32_MAX && atomic_load(&active_files)<MP4_FILES)
         for(unsigned i=0;i<MP4_FILES;++i)if(files[i].state==FREE) {slot=&files[i];break;}
     if(slot) {atomic_fetch_add(&active_files,1);slot->state=OPENING;slot->file=f;slot->handle=next_handle++;}
     mutexUnlock(&files_guard);
-    if(!slot){free(f);return 0;}
+    if(!slot){mp4_read_control_destroy(f->read_control);free(f);return 0;}
     /* OPENING is invisible to CloseFile. No registry lock is held across
      * file or allocation callbacks, including reentrant guest calls. */
     memcpy(f->path,copy,strlen(copy)+1);memcpy(f->configuration,configuration,sizeof(f->configuration));
@@ -143,7 +173,7 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
     f->custom_allocator=allocator!=NULL;f->fd=-1;
     if(!file)io=(SceAvPlayerFileReplacement){f,default_open,default_close,default_read,default_size};
     Mp4Allocator proxy={f,guest_allocate,guest_deallocate};
-    Mp4SessionResult result=mp4_session_connect(f->path,&io,&proxy,&f->session);
+    Mp4SessionResult result=mp4_session_connect_controlled(f->path,&io,&proxy,f->read_control,&f->session);
     mutexLock(&files_guard);
     uint32_t handle=0;
     if(result==MP4_SESSION_OK) {slot->state=LIVE;handle=slot->handle;}
@@ -199,7 +229,7 @@ EXPORT(SceMp4,0x30E49E4D,int,sceMp4StartFileStreaming,uint32_t handle,uint32_t *
     uint64_t ticks=UINT64_MAX;
     bool valid=movie && movie->track_count && !movie->duration_unknown &&
         mp4_time_rescale_u64(movie->duration,movie->timescale,10000,MP4_TIME_FLOOR,&ticks) && ticks<=INT64_MAX;
-    if(valid) {uint32_t count=movie->track_count;memcpy(stream_count,&count,sizeof(count));}
+    if(valid) {uint32_t count=movie->track_count;memcpy(stream_count,&count,sizeof(count));atomic_store_explicit(&f->streaming_prepared,true,memory_order_release);}
     else ticks=UINT64_MAX;
     /* The provider always publishes the duration, including its -1 failure
      * sentinel; failed preparation must not publish partial stream counts. */
