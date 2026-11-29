@@ -26,15 +26,35 @@ Epoll snapshots retain the full 64-bit user data, clear reserved/system output,
 and discard registrations changed or removed while polling. Relative readiness
 timeouts use microseconds in this private interface.
 
-Still required: Vita P2P transport and virtual-port routing, socket timeouts,
-remaining options, callback descriptors and callback-aware waits. P2P types,
-crypto/signature flags and unsupported options currently return explicit errors.
+Still required: socket timeouts, remaining options, callback descriptors and
+callback-aware waits. Stream-P2P, crypto/signature flags and unsupported options
+return explicit errors.
 Abort flags and timeout edge cases need comparison with the Vita providers.
 `net_p2p.c` implements the plain datagram wire headers established by static
 provider inspection: compact/wide source and destination virtual ports, with
-implicit or explicit body length. This parser is not yet connected to a shared
-UDP endpoint or guest P2P socket. Crypto/signatures/extensions remain distinct
-unsupported formats.
+implicit or explicit body length. `net_datagram.c` connects this framing to
+datagram-P2P sockets and shared physical UDP endpoints. Each guest socket has
+its own virtual port, peer filter and bounded receive queue. Connected P2P
+matches take precedence, then local virtual-port matches, then ordinary UDP
+receives unclaimed bytes. Compact/wide framing is hidden from P2P callers.
+Crypto/signatures/extensions remain distinct unsupported formats.
+
+Native poll tokens keep endpoints alive across close. Reusing an orphaned
+endpoint drains its old kernel packets before attaching the new guest socket;
+the drain is bounded under continuous input. Virtual readiness comes from
+that socket's queue, while writability comes from native poll. Shared native
+buffer capacity grows to cover larger virtual queues; a smaller queue setting
+does not shrink another socket's backing buffer. Destination/source ancillary
+IP metadata allows wildcard and specific local addresses to share a port.
+When the native metadata option is unavailable, only identical local addresses
+share an endpoint. This fallback does not provide wildcard/specific address
+coexistence. Native capabilities still require an owned Switch P2P test.
+
+The default user-game virtual-port allocation branch uses32768..39999; explicit
+virtual ports at or above32768 require privileged-provider behavior, which is
+not exposed. Multicast/broadcast fan-out, secure/stream-P2P and precise connected
+UDP ICMP error attribution remain unfinished. Shared native queue limits can
+still drop UDP traffic before virtual dispatch under load.
 
 The host tests use real loopback UDP/TCP with deterministic blocking-poll
 interleavings. They check payloads and source addresses, peek/empty datagrams,

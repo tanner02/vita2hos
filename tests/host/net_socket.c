@@ -17,6 +17,7 @@
 static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed=PTHREAD_COND_INITIALIZER;
 static bool gate_armed,gate_entered,gate_released;
+static bool suppress_writable;
 static int test_poll(struct pollfd *fds,nfds_t count,int timeout)
 {
     assert(!pthread_mutex_lock(&gate_lock));
@@ -26,7 +27,11 @@ static int test_poll(struct pollfd *fds,nfds_t count,int timeout)
         while(!gate_released)assert(!pthread_cond_wait(&gate_changed,&gate_lock));
     }
     assert(!pthread_mutex_unlock(&gate_lock));
-    return poll(fds,count,timeout);
+    int result=poll(fds,count,timeout);
+    if(result>=0 && suppress_writable) {
+        result=0;for(nfds_t i=0;i<count;++i){fds[i].revents&=~POLLOUT;if(fds[i].revents)++result;}
+    }
+    return result;
 }
 #define poll test_poll
 #include "../../source/net_socket.c"
@@ -186,11 +191,44 @@ static void descriptor_limit_checks(void)
     assert(v2h_net_epoll_create("restart",0)==0);
     assert(!v2h_net_epoll_close(0));
 }
+static void retained_datagram_checks(void)
+{
+    for(unsigned restart=0;restart<2;++restart) {
+        SceNetSockaddrIn local;int id=udp(&local),error=0;
+        NetObject *object=acquire(id,NET_SOCKET,&error);assert(object && object->datagram);
+        V2hDatagramPoll retained=v2h_datagram_poll_begin(object->datagram);release(object);
+        if(restart){v2h_net_stop();assert(!v2h_net_start());}else assert(!v2h_net_close(id));
+        int host=socket(AF_INET,SOCK_DGRAM,0);assert(host>=0);
+        struct sockaddr_in to={.sin_family=AF_INET,.sin_port=local.sin_port,.sin_addr.s_addr=local.sin_addr.s_addr};
+        assert(sendto(host,"stale",5,0,(struct sockaddr *)&to,sizeof(to))==5);
+        struct pollfd queued={retained.fd,POLLIN,0};assert(poll(&queued,1,1000)==1);
+        int replacement=v2h_net_socket("replacement",2,2,0);assert(replacement>=0);
+        assert(!v2h_net_bind(replacement,&local));
+        char data[8];assert(v2h_net_recv(replacement,data,8,0x80,NULL)==error_code(35));
+        v2h_datagram_poll_end(&retained);
+        assert(sendto(host,"fresh",5,0,(struct sockaddr *)&to,sizeof(to))==5);
+        assert(v2h_net_recv(replacement,data,8,0,NULL)==5 && !memcmp(data,"fresh",5));
+        int ep=v2h_net_epoll_create("native-writable",0);assert(ep>=0);
+        SceNetEpollEvent event={.events=2},output;assert(!v2h_net_epoll_control(ep,1,replacement,&event));
+        suppress_writable=true;assert(v2h_net_epoll_wait(ep,&output,1,0)==0);suppress_writable=false;
+        assert(v2h_net_epoll_wait(ep,&output,1,0)==1 && output.events==2);
+        int sharing=v2h_net_socket("virtual",2,6,0);assert(sharing>=0);
+        local.sin_vport=htons(1234);assert(!v2h_net_bind(sharing,&local));
+        object=acquire(sharing,NET_SOCKET,&error);assert(object);
+        retained=v2h_datagram_poll_begin(object->datagram);release(object);
+        int before=0,after=0;socklen_t size=sizeof(before);
+        assert(!getsockopt(retained.fd,SOL_SOCKET,SO_RCVBUF,&before,&size));
+        int tiny=512;assert(!v2h_net_set_option(sharing,0xffff,0x1002,&tiny,4));size=sizeof(after);
+        assert(!getsockopt(retained.fd,SOL_SOCKET,SO_RCVBUF,&after,&size) && after>=before);
+        v2h_datagram_poll_end(&retained);
+        assert(!v2h_net_close(sharing));assert(!v2h_net_close(replacement));assert(!v2h_net_epoll_close(ep));assert(!close(host));
+    }
+}
 int main(void)
 {
     assert(v2h_net_socket("before",2,2,0)==err(200));
     assert(!v2h_net_start());assert(v2h_net_start()==err(16));
-    udp_checks();epoll_checks();stream_and_lifecycle_checks();descriptor_limit_checks();v2h_net_stop();
+    udp_checks();epoll_checks();stream_and_lifecycle_checks();retained_datagram_checks();descriptor_limit_checks();v2h_net_stop();
     assert(v2h_net_close(0)==err(200));
     puts("Guest socket loopback, epoll, cancellation, restart and host ownership checks passed.");
     return 0;

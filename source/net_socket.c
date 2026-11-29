@@ -13,6 +13,7 @@
 #include <poll.h>
 #include "net_socket.h"
 #include "net_errno.h"
+#include "net_datagram.h"
 
 #define NET_OBJECTS 1024
 #define NET_WAIT_SLICE_MS 25
@@ -25,6 +26,7 @@ typedef struct NetRegistration {
     uint32_t events;
     uint64_t revision;
     SceNetEpollData data;
+    V2hDatagramPoll datagram_poll;
 } NetRegistration;
 struct NetObject {
     unsigned references,kind;
@@ -34,6 +36,7 @@ struct NetObject {
     atomic_bool closed;
     atomic_uint abort_epoch;
     NetRegistration *entries;
+    V2hDatagram *datagram;
 };
 static Mutex objects_lock;
 static NetObject *objects[NET_OBJECTS];
@@ -49,7 +52,8 @@ static void release(NetObject *object)
 {
     mutexLock(&objects_lock);bool destroy=--object->references==0;mutexUnlock(&objects_lock);
     if(!destroy)return;
-    if(object->kind==NET_SOCKET)close(object->fd);
+    if(object->datagram)v2h_datagram_destroy(object->datagram);
+    else if(object->kind==NET_SOCKET)close(object->fd);
     while(object->entries) {
         NetRegistration *entry=object->entries;object->entries=entry->next;
         release(entry->socket);free(entry);
@@ -96,6 +100,7 @@ void v2h_net_stop(void)
     mutexLock(&objects_lock);active=false;
     for(unsigned i=0;i<NET_OBJECTS;++i)if(objects[i]) {
         atomic_store_explicit(&objects[i]->closed,true,memory_order_release);
+        if(objects[i]->datagram)v2h_datagram_close(objects[i]->datagram);
         retired[count++]=objects[i];objects[i]=NULL;
     }
     mutexUnlock(&objects_lock);
@@ -109,6 +114,7 @@ static int remove_object(int id,unsigned kind)
     if(objects[id]!=object)error=error_code(SCE_NET_EBADF);
     else {
         objects[id]=NULL;atomic_store_explicit(&object->closed,true,memory_order_release);
+        if(object->datagram)v2h_datagram_close(object->datagram);
         /* An epoll registration belongs to this object, not a future reuse of
          * its numeric ID. Snapshots retain their own references until polled. */
         if(kind==NET_SOCKET)for(unsigned i=0;i<NET_OBJECTS;++i)if(objects[i] && objects[i]->kind==NET_EPOLL) {
@@ -145,10 +151,12 @@ static int wait_socket(NetObject *object,short events,unsigned epoch)
 {
     for(;;) {
         int result=interrupted(object,epoch);if(result)return result;
-        struct pollfd descriptor={object->fd,events,0};
+        V2hDatagramPoll token={-1,NULL};if(object->datagram)token=v2h_datagram_poll_begin(object->datagram);
+        struct pollfd descriptor={object->datagram?token.fd:object->fd,events,0};
         result=poll(&descriptor,1,NET_WAIT_SLICE_MS);
+        if(token.endpoint)v2h_datagram_poll_end(&token);
         if(result<0)return native_error();
-        if(result)return interrupted(object,epoch);
+        if(result || object->datagram)return interrupted(object,epoch);
     }
 }
 static bool would_block(void) {return errno==EAGAIN || errno==EWOULDBLOCK;}
@@ -174,6 +182,11 @@ static int adopt_socket(int fd,int type,uint64_t owner_generation)
     if(flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) {int error=native_error();close(fd);return error;}
     NetObject *object=make_object(NET_SOCKET,fd,type,owner_generation);
     if(!object){close(fd);return error_code(SCE_NET_ENOMEM);}
+    if(type==SCE_NET_SOCK_DGRAM || type==SCE_NET_SOCK_DGRAM_P2P) {
+        object->datagram=v2h_datagram_create(fd,type,owner_generation);
+        if(!object->datagram){free(object);return error_code(SCE_NET_ENOMEM);}
+        object->fd=-1;
+    }
     return publish(object);
 }
 int v2h_net_socket(const char *name,int domain,int type,int protocol)
@@ -182,7 +195,8 @@ int v2h_net_socket(const char *name,int domain,int type,int protocol)
     mutexLock(&objects_lock);bool ready=active;uint64_t owner_generation=generation;mutexUnlock(&objects_lock);
     if(!ready)return error_code(SCE_NET_ENOTINIT);
     if(domain!=SCE_NET_AF_INET)return error_code(SCE_NET_EAFNOSUPPORT);
-    if(type!=SCE_NET_SOCK_STREAM && type!=SCE_NET_SOCK_DGRAM)return error_code(SCE_NET_EPROTONOSUPPORT);
+    if(type!=SCE_NET_SOCK_STREAM && type!=SCE_NET_SOCK_DGRAM && type!=SCE_NET_SOCK_DGRAM_P2P)return error_code(SCE_NET_EPROTONOSUPPORT);
+    if(type==SCE_NET_SOCK_DGRAM_P2P && protocol)return error_code(SCE_NET_EPROTOTYPE);
     if(protocol && protocol!=(type==SCE_NET_SOCK_STREAM?IPPROTO_TCP:IPPROTO_UDP))return error_code(SCE_NET_EPROTONOSUPPORT);
     int fd=socket(AF_INET,type==SCE_NET_SOCK_STREAM?SOCK_STREAM:SOCK_DGRAM,protocol);
     return fd<0?native_error():adopt_socket(fd,type,owner_generation);
@@ -190,13 +204,17 @@ int v2h_net_socket(const char *name,int domain,int type,int protocol)
 int v2h_net_bind(int id,const SceNetSockaddrIn *address)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
-    struct sockaddr_in native;result=native_address(address,&native);
-    if(!result && bind(object->fd,(struct sockaddr *)&native,sizeof(native))<0)result=native_error();
+    if(object->datagram)result=v2h_datagram_bind(object->datagram,address);
+    else {
+        struct sockaddr_in native;result=native_address(address,&native);
+        if(!result && bind(object->fd,(struct sockaddr *)&native,sizeof(native))<0)result=native_error();
+    }
     release(object);return result;
 }
 int v2h_net_name(int id,SceNetSockaddrIn *address,bool peer)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
+    if(object->datagram){result=v2h_datagram_name(object->datagram,address,peer);release(object);return result;}
     struct sockaddr_in native;socklen_t size=sizeof(native);
     if(!address)result=error_code(SCE_NET_EFAULT);
     else if((peer?getpeername(object->fd,(struct sockaddr *)&native,&size):getsockname(object->fd,(struct sockaddr *)&native,&size))<0)result=native_error();
@@ -206,6 +224,7 @@ int v2h_net_name(int id,SceNetSockaddrIn *address,bool peer)
 int v2h_net_connect(int id,const SceNetSockaddrIn *address)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
+    if(object->datagram){result=v2h_datagram_connect(object->datagram,address);release(object);return result;}
     struct sockaddr_in native;result=native_address(address,&native);
     unsigned epoch=atomic_load_explicit(&object->abort_epoch,memory_order_acquire);
     mutexLock(&objects_lock);bool nonblocking=object->nonblocking;mutexUnlock(&objects_lock);
@@ -225,12 +244,14 @@ int v2h_net_connect(int id,const SceNetSockaddrIn *address)
 int v2h_net_listen(int id,int backlog)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
-    if(listen(object->fd,backlog)<0)result=native_error();
+    if(object->datagram)result=error_code(SCE_NET_EOPNOTSUPP);
+    else if(listen(object->fd,backlog)<0)result=native_error();
     release(object);return result;
 }
 int v2h_net_accept(int id,SceNetSockaddrIn *address)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
+    if(object->datagram){release(object);return error_code(SCE_NET_EOPNOTSUPP);}
     unsigned epoch=atomic_load_explicit(&object->abort_epoch,memory_order_acquire);
     mutexLock(&objects_lock);bool nonblocking=object->nonblocking;mutexUnlock(&objects_lock);
     struct sockaddr_in native;socklen_t size=sizeof(native);
@@ -264,9 +285,11 @@ int v2h_net_send(int id,const void *data,unsigned size,int flags,const SceNetSoc
 #endif
     while(!result) {
         result=interrupted(object,epoch);if(result)break;
-        int sent=to?(int)sendto(object->fd,data,size,native_flags,(struct sockaddr *)&native,sizeof(native)):(int)send(object->fd,data,size,native_flags);
+        int sent=object->datagram?v2h_datagram_send(object->datagram,data,size,to):
+            to?(int)sendto(object->fd,data,size,native_flags,(struct sockaddr *)&native,sizeof(native)):(int)send(object->fd,data,size,native_flags);
         if(sent>=0){result=sent;break;}
-        if(!would_block() || nonblocking){result=native_error();break;}
+        bool again=object->datagram?sent==error_code(SCE_NET_EAGAIN):would_block();
+        if(!again || nonblocking){result=object->datagram?sent:native_error();break;}
         result=wait_socket(object,POLLOUT,epoch);
     }
     release(object);return result;
@@ -286,10 +309,11 @@ int v2h_net_recv(int id,void *data,unsigned size,int flags,SceNetSockaddrIn *fro
     while(!result) {
         result=interrupted(object,epoch);if(result)break;
         memset(&native,0,sizeof(native));socklen_t length=sizeof(native);
-        int received=(int)recvfrom(object->fd,(char *)data+done,size-done,native_flags,(struct sockaddr *)&native,&length);
+        int received=object->datagram?v2h_datagram_recv(object->datagram,data,size,flags&SCE_NET_MSG_PEEK,from):
+            (int)recvfrom(object->fd,(char *)data+done,size-done,native_flags,(struct sockaddr *)&native,&length);
         if(received>=0) {
             done+=(unsigned)received;
-            if(from) {
+            if(from && !object->datagram) {
                 if(object->type==SCE_NET_SOCK_STREAM) {
                     length=sizeof(native);
                     if(getpeername(object->fd,(struct sockaddr *)&native,&length)<0)memset(&native,0,sizeof(native));
@@ -299,7 +323,8 @@ int v2h_net_recv(int id,void *data,unsigned size,int flags,SceNetSockaddrIn *fro
             if(!all || !received || done==size){result=(int)done;break;}
             continue;
         }
-        if(!would_block() || nonblocking){result=done?(int)done:native_error();break;}
+        bool again=object->datagram?received==error_code(SCE_NET_EAGAIN):would_block();
+        if(!again || nonblocking){result=done?(int)done:object->datagram?received:native_error();break;}
         result=wait_socket(object,POLLIN,epoch);
     }
     if(result<0 && done)result=(int)done;
@@ -309,6 +334,7 @@ int v2h_net_shutdown(int id,int how)
 {
     int result=0;NetObject *object=acquire(id,NET_SOCKET,&result);if(!object)return result;
     if(how<0 || how>2)result=error_code(SCE_NET_EINVAL);
+    else if(object->datagram)result=v2h_datagram_shutdown(object->datagram,how);
     else if(shutdown(object->fd,how)<0)result=native_error();
     release(object);return result;
 }
@@ -362,6 +388,7 @@ int v2h_net_set_option(int id,int level,int option,const void *value,unsigned si
         if(level==SCE_NET_SOL_SOCKET && option==SCE_NET_SO_NBIO) {
             mutexLock(&objects_lock);object->nonblocking=setting!=0;mutexUnlock(&objects_lock);
         } else if(level==SCE_NET_SOL_SOCKET && (option==SCE_NET_SO_ERROR || option==SCE_NET_SO_TYPE))result=error_code(SCE_NET_ENOPROTOOPT);
+        else if(object->datagram)result=v2h_datagram_set_option(object->datagram,level,option,setting);
         else {
             int native_level,native_name;result=native_option(level,option,&native_level,&native_name);
             if(!result && setsockopt(object->fd,native_level,native_name,&setting,sizeof(setting))<0)result=native_error();
@@ -378,6 +405,7 @@ int v2h_net_get_option(int id,int level,int option,void *value,unsigned *size)
     else if(level==SCE_NET_SOL_SOCKET && option==SCE_NET_SO_NBIO) {
         mutexLock(&objects_lock);setting=object->nonblocking;mutexUnlock(&objects_lock);
     } else if(level==SCE_NET_SOL_SOCKET && option==SCE_NET_SO_TYPE)setting=object->type;
+    else if(object->datagram)result=v2h_datagram_get_option(object->datagram,level,option,&setting);
     else {
         int native_level,native_name;result=native_option(level,option,&native_level,&native_name);
         socklen_t length=sizeof(setting);
@@ -448,6 +476,10 @@ int v2h_net_epoll_wait(int id,SceNetEpollEvent *events,int capacity,int timeout_
         for(NetRegistration *p=epoll->entries;p;p=p->next) {
             snapshot[count]=*p;++p->socket->references;
             polls[count]=(struct pollfd){p->socket->fd,0,0};
+            if(p->socket->datagram) {
+                snapshot[count].datagram_poll=v2h_datagram_poll_begin(p->socket->datagram);
+                polls[count].fd=snapshot[count].datagram_poll.fd;
+            }
             if(p->events&SCE_NET_EPOLLIN)polls[count].events|=POLLIN;
             if(p->events&SCE_NET_EPOLLOUT)polls[count].events|=POLLOUT;
             ++count;
@@ -456,11 +488,15 @@ int v2h_net_epoll_wait(int id,SceNetEpollEvent *events,int capacity,int timeout_
         uint64_t now=now_us();
         int delay=deadline==UINT64_MAX?NET_WAIT_SLICE_MS:now>=deadline?0:(int)((deadline-now+999)/1000);
         if(delay>NET_WAIT_SLICE_MS)delay=NET_WAIT_SLICE_MS;
+        for(unsigned i=0;i<count;++i)if(snapshot[i].socket->datagram &&
+            (v2h_datagram_ready(snapshot[i].socket->datagram)&(snapshot[i].events|SCE_NET_EPOLLERR|SCE_NET_EPOLLHUP)))delay=0;
         int ready=poll(polls,count,delay),poll_error=ready<0?native_error():0;
         result=interrupted(epoll,epoch);
+        for(unsigned i=0;i<count;++i)if(snapshot[i].socket->datagram)
+            snapshot[i].events=v2h_datagram_ready(snapshot[i].socket->datagram);
         mutexLock(&objects_lock);
-        if(!result && ready>0)for(unsigned i=0;i<count && result<capacity;++i) {
-            if(!polls[i].revents || atomic_load(&snapshot[i].socket->closed))continue;
+        if(!result)for(unsigned i=0;i<count && result<capacity;++i) {
+            if((!polls[i].revents && !snapshot[i].socket->datagram) || atomic_load(&snapshot[i].socket->closed))continue;
             NetRegistration *current=epoll->entries;
             while(current && current->revision!=snapshot[i].revision)current=current->next;
             if(!current)continue;
@@ -469,12 +505,16 @@ int v2h_net_epoll_wait(int id,SceNetEpollEvent *events,int capacity,int timeout_
             if(polls[i].revents&POLLOUT)bits|=SCE_NET_EPOLLOUT;
             if(polls[i].revents&(POLLERR|POLLNVAL))bits|=SCE_NET_EPOLLERR;
             if(polls[i].revents&POLLHUP)bits|=SCE_NET_EPOLLHUP;
+            if(snapshot[i].socket->datagram)bits=(bits&~SCE_NET_EPOLLIN)|snapshot[i].events;
             bits&=current->events|SCE_NET_EPOLLERR|SCE_NET_EPOLLHUP;
             if(!bits)continue;
             memset(&events[result],0,sizeof(*events));events[result].events=bits;events[result].data=current->data;++result;
         }
         mutexUnlock(&objects_lock);
-        for(unsigned i=0;i<count;++i)release(snapshot[i].socket);
+        for(unsigned i=0;i<count;++i) {
+            if(snapshot[i].datagram_poll.endpoint)v2h_datagram_poll_end(&snapshot[i].datagram_poll);
+            release(snapshot[i].socket);
+        }
         if(result)break;
         if(poll_error){result=poll_error;break;}
         if(deadline!=UINT64_MAX && now_us()>=deadline)break;
