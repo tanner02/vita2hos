@@ -29,7 +29,16 @@
 #include "mp4_provider_time_vectors.h"
 static unsigned default_opens,default_closes;static bool default_bad,default_failed;
 static bool descriptors[1024];
-void media_probe_record(const char *format,...){(void)format;}
+static bool host_media_probe;
+static unsigned trace_records;
+static char trace_lines[128][512];
+bool media_probe_active(void){return host_media_probe;}
+void media_probe_record(const char *format,...)
+{
+    if(!host_media_probe)return;
+    assert(trace_records<128);va_list args;va_start(args,format);
+    int n=vsnprintf(trace_lines[trace_records++],512,format,args);va_end(args);assert(n>0 && n<512);
+}
 SceUID sceIoOpen(const char *path,int flags,SceMode mode)
 {
     (void)mode;assert(!strcmp(path,"owned") && flags==SCE_O_RDONLY);
@@ -547,6 +556,31 @@ static void enabled_stream_tests(void)
     assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==1 && mp4_session_movie(file_for(h)->session)->tracks[0].id==2);
     assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
 }
+static void trace_budget_tests(void)
+{
+    host_media_probe=true;trace_records=0;
+    Source source={.data=codec_audio,.data_size=sizeof(codec_audio),.low_allocations=true};
+    SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+    uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0;uint64_t duration=0;
+    assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && !sceMp4EnableStream(h,0,1));
+    unsigned char unit[52]={0},copied[8];
+    for(unsigned i=0;i<20;++i) {
+        assert(!sceMp4Reset(h) && !sceMp4GetNextUnit(h,unit) && !sceMp4GetNextUnit(h,unit));
+        assert(!sceMp4GetNextUnitData(h,copied) && !memcmp(copied,"BYTES",5));
+        for(unsigned n=0;n<20;++n)assert(sceMp4GetNextUnit(h,unit)==1);
+    }
+    assert(!sceMp4Reset(h));source.fail_allocation=true;
+    unsigned char before[52];memcpy(before,unit,52);
+    for(unsigned n=0;n<20;++n)assert(sceMp4GetNextUnit(h,unit)<0 && !memcmp(unit,before,52));
+    source.fail_allocation=false;assert(!sceMp4GetNextUnit(h,unit) && !sceMp4CloseFile(h));
+    unsigned units=0,errors=0,ends=0;
+    for(unsigned i=0;i<trace_records;++i)if(strstr(trace_lines[i],"MP4_UNIT_RESULT")) {
+        ++units;errors+=strstr(trace_lines[i],"result=-1")!=NULL;ends+=strstr(trace_lines[i],"result=1")!=NULL;
+    }
+    printf("MP4 bounded trace: %u total, %u unit records, %u errors, %u EOF records\n",trace_records,units,errors,ends);
+    assert(units<=6 && errors==1 && ends>=1 && ends<=4 && trace_records<32 && source.allocations==source.frees && !SceMp4_finish());
+    host_media_probe=false;
+}
 static void reader_control_tests(void)
 {
     __typeof__(&sceMp4_CB91CEBC) resume=module_get_func_export(0x8feacabd,0xcb91cebc);
@@ -656,7 +690,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();trace_budget_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));

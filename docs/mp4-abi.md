@@ -782,3 +782,33 @@ This validates the owned headless parser/unit/decoder path on hardware. It does
 not establish displayed video, audio, game playback, worker scheduling, Open
 workspace conformance or gameplay FPS. The normal MP4 module gate remains
 closed pending remaining compatibility/integration work.
+
+
+## Bounded preparation/unit/decoder diagnostics
+
+The existing opt-in media probe now records MP4 source connection, Start results
+and internal preparation status, metadata/enable results, initial unit sizes,
+stream indices and timestamps, seek/reset/data-copy/close results. Each file
+records at most four initial calls per operation plus its first error and EOF.
+The flag is captured when the file opens; controls do not touch trace counters.
+Unit op numbers are 5 ordinary, 6 forward reference, 7 backward reference.
+Records occur while the owner operation still pins the file.
+
+AVC diagnostics cover validation exits as well as backend results. Operation
+numbers are 0 init, 1 term, 2 query memory, 3 create, 4 delete, 5 decode, 6 flush,
+7 drain. Each operation records four initial calls and its first failure using
+atomic counters. The first four emitted frames also report dimensions, format
+and PTS. The existing media recorder still requires its opt-in flag and enforces
+the global 256-record bound. Diagnostic tracing does not change API returns,
+output mutation, ownership or normal module availability.
+
+A fresh original-game run on 30ead67 completed all 45 startup callbacks and
+opened two MP4 handles, then displayed black while submitting one-draw scenes.
+The earlier 21-draw autosave scene had visibly corrupted textures/text. Its
+median measured scene CPU time was about 14.27 ms, with 13.50 ms in texture
+handling; black one-draw scenes took about 1.10 ms. The longer observation
+window submitted about 29.92 buffers/sec. These are scene/submission metrics
+from best-effort UDP, not displayed or gameplay FPS. The old records prove
+Open success only, so preparation and decode need the added trace before
+attributing the black screen to a particular stage. Shader binary cache hits
+were observed without misses, while GLSL translation still ran during startup.

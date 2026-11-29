@@ -825,3 +825,13 @@ python3 tests/host/verify-mp4-decode-probe.py --ffmpeg-source SOURCE --ffmpeg-bu
 The native guest builder is tests/hardware/mp4_decode_probe/build.py with
 --sdk and --output. It validates the guest format and every library/NID import;
 it never installs or launches. Verify a retrieved report with its verify.py.
+
+
+Bounded media diagnostics have additional stress coverage: hundreds of MP4
+success/EOF/failure calls retain identical payload/output semantics while
+producing 18 trace records (five unit records, including first failure).
+Two EOF records are permitted inside the initial four-call sample. Two hundred
+successful video memory queries followed by two hundred failures produce only
+five API records and preserve failed-call outputs. Host/ARM32 checks cover
+these bounds; the independent pixel/PTS pipeline and four-fixture decoder
+checks also run with the instrumented providers.

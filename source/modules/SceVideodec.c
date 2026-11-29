@@ -1,9 +1,12 @@
 #include <switch.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
+#include <inttypes.h>
 #include "module.h"
 #include "modules/SceVideodec.h"
 #include "video_frame.h"
+#include "media_probe.h"
 
 _Static_assert(sizeof(SceAvcdecQueryDecoderInfo)==12,"decoder query ABI");
 _Static_assert(sizeof(SceAvcdecInfo)==32,"picture info ABI");
@@ -26,6 +29,18 @@ static struct {
     uint32_t scratch_size;
     bool stopped;
 } decoder;
+
+static atomic_uint video_trace_count[9],video_trace_errors;
+/* Counters are independent of decoder ownership and include validation exits.
+ * The existing opt-in media recorder supplies the process-wide record bound. */
+static int video_trace_result(unsigned op,int result,uintptr_t caller)
+{
+    unsigned count=atomic_fetch_add_explicit(&video_trace_count[op],1,memory_order_relaxed);
+    bool first_error=result && !(atomic_fetch_or_explicit(&video_trace_errors,1u<<op,memory_order_relaxed)&(1u<<op));
+    if(count<4 || first_error)media_probe_record("AVC_API_RESULT op=%u result=0x%08x caller=0x%08" PRIxPTR,op,(unsigned)result,caller);
+    return result;
+}
+#define VIDEO_RETURN(op,value) return video_trace_result(op,(value),(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)))
 
 static bool range(const void *p,uint64_t size)
 {
@@ -123,6 +138,8 @@ static int emit(SceAvcdecArrayPicture *array)
         metadata.matrixCoefficients=(uint8_t)info.matrix; metadata.videoFullRangeFlag=(uint8_t)info.full_range;
         picture->info=metadata; picture->frame.horizontalSize=info.width; picture->frame.verticalSize=info.height;
         picture->frame.frameCropLeftOffset=picture->frame.frameCropRightOffset=picture->frame.frameCropTopOffset=picture->frame.frameCropBottomOffset=0;
+        if(atomic_fetch_add_explicit(&video_trace_count[8],1,memory_order_relaxed)<4)
+            media_probe_record("AVC_FRAME width=%u height=%u format=0x%x pts=%" PRIu64,info.width,info.height,picture->frame.pixelType,pts);
         ++count;
         array->numOfOutput=count;
     }
@@ -138,12 +155,12 @@ static int64_t timestamp(SceVideodecTimeStamp t)
 #endif
 EXPORT(SceVideodecUser,0xF1AF65A3,int,sceVideodecInitLibrary,SceVideodecType codec,const SceVideodecQueryInitInfoHwAvcdec *config)
 {
-    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)return VERR(INVALID_TYPE);
-    if(!config)return VERR(INVALID_POINTER);
-    if(config->size!=sizeof(*config))return VERR(INVALID_ARGUMENT_SIZE);
+    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)VIDEO_RETURN(0,VERR(INVALID_TYPE));
+    if(!config)VIDEO_RETURN(0,VERR(INVALID_POINTER));
+    if(config->size!=sizeof(*config))VIDEO_RETURN(0,VERR(INVALID_ARGUMENT_SIZE));
     SceAvcdecQueryDecoderInfo query={config->horizontal,config->vertical,config->numOfRefFrames}; uint32_t bytes;
-    int result=memory_size(&query,&bytes); if(result)return result+0x800; /* video-library error family */
-    if(config->numOfStreams!=1)return VERR(INVALID_PARAM);
+    int result=memory_size(&query,&bytes); if(result)VIDEO_RETURN(0,result+0x800); /* video-library error family */
+    if(config->numOfStreams!=1)VIDEO_RETURN(0,VERR(INVALID_PARAM));
     mutexLock(&video_guard);
     if(initialized)result=VERR(ALREADY_USED);
 #ifdef VITA2HOS_HAS_AVC_DECODER
@@ -151,34 +168,34 @@ EXPORT(SceVideodecUser,0xF1AF65A3,int,sceVideodecInitLibrary,SceVideodecType cod
 #else
     else result=VERR(NOT_INITIALIZE);
 #endif
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(0,result);
 }
 EXPORT(SceVideodecUser,0x3A5F4924,int,sceVideodecTermLibrary,SceVideodecType codec)
 {
-    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)return VERR(INVALID_TYPE);
+    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)VIDEO_RETURN(1,VERR(INVALID_TYPE));
     mutexLock(&video_guard); int result=0;
     if(!initialized)result=VERR(NOT_INITIALIZE);
     else if(decoder.handle)result=VERR(INVALID_STATE);
     else { initialized=false; memset(&library_config,0,sizeof(library_config)); }
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(1,result);
 }
 EXPORT(SceVideodecUser,0x97E95EDB,int,sceAvcdecQueryDecoderMemSize,SceVideodecType codec,const SceAvcdecQueryDecoderInfo *query,SceAvcdecDecoderInfo *out)
 {
-    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)return AERR(INVALID_TYPE);
-    if(!out)return AERR(INVALID_POINTER);
+    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)VIDEO_RETURN(2,AERR(INVALID_TYPE));
+    if(!out)VIDEO_RETURN(2,AERR(INVALID_POINTER));
     uint32_t bytes; int result=memory_size(query,&bytes);
     if(!result)out->frameMemSize=bytes;
-    return result;
+    VIDEO_RETURN(2,result);
 }
 EXPORT(SceVideodecUser,0xE82BB69B,int,sceAvcdecCreateDecoder,SceVideodecType codec,SceAvcdecCtrl *control,const SceAvcdecQueryDecoderInfo *query)
 {
-    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)return AERR(INVALID_TYPE);
-    if(!control)return AERR(INVALID_POINTER);
-    uint32_t size; int result=memory_size(query,&size); if(result)return result;
-    if(!range(control->frameBuf.pBuf,control->frameBuf.size))return AERR(INVALID_POINTER);
-    if(control->frameBuf.size<size)return AERR(OUT_OF_MEMORY);
+    if(codec!=SCE_VIDEODEC_TYPE_HW_AVCDEC)VIDEO_RETURN(3,AERR(INVALID_TYPE));
+    if(!control)VIDEO_RETURN(3,AERR(INVALID_POINTER));
+    uint32_t size; int result=memory_size(query,&size); if(result)VIDEO_RETURN(3,result);
+    if(!range(control->frameBuf.pBuf,control->frameBuf.size))VIDEO_RETURN(3,AERR(INVALID_POINTER));
+    if(control->frameBuf.size<size)VIDEO_RETURN(3,AERR(OUT_OF_MEMORY));
     if(overlaps(control,sizeof(*control),control->frameBuf.pBuf,control->frameBuf.size) ||
-        overlaps(query,sizeof(*query),control->frameBuf.pBuf,control->frameBuf.size))return AERR(INVALID_PARAM);
+        overlaps(query,sizeof(*query),control->frameBuf.pBuf,control->frameBuf.size))VIDEO_RETURN(3,AERR(INVALID_PARAM));
     mutexLock(&video_guard);
     if(!initialized)result=AERR(NOT_INITIALIZE);
     else if(decoder.handle)result=AERR(ALREADY_USED);
@@ -191,7 +208,7 @@ EXPORT(SceVideodecUser,0xE82BB69B,int,sceAvcdecCreateDecoder,SceVideodecType cod
         if(!result) { decoder.handle=next_handle++; decoder.backend=backend; decoder.storage=control->frameBuf; decoder.scratch_size=size/query->numOfRefFrames; decoder.stopped=false; control->handle=decoder.handle; }
     }
 #endif
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(3,result);
 }
 EXPORT(SceVideodecUser,0x8A0E359E,int,sceAvcdecDeleteDecoder,SceAvcdecCtrl *control)
 {
@@ -202,12 +219,12 @@ EXPORT(SceVideodecUser,0x8A0E359E,int,sceAvcdecDeleteDecoder,SceAvcdecCtrl *cont
 #endif
         memset(&decoder,0,sizeof(decoder)); control->handle=0;
     }
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(4,result);
 }
 EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *control,const SceAvcdecAu *au,SceAvcdecArrayPicture *array)
 {
-    if(!au || !range(au->es.pBuf,au->es.size) || !au->es.size)return AERR(INVALID_POINTER);
-    if(au->es.size>(16u<<20))return AERR(ES_BUFFER_FULL);
+    if(!au || !range(au->es.pBuf,au->es.size) || !au->es.size)VIDEO_RETURN(5,AERR(INVALID_POINTER));
+    if(au->es.size>(16u<<20))VIDEO_RETURN(5,AERR(ES_BUFFER_FULL));
     mutexLock(&video_guard); int result=lookup(control);
     if(!result && overlaps(au,sizeof(*au),decoder.storage.pBuf,decoder.storage.size))result=AERR(INVALID_PARAM);
     if(!result)result=validate_pictures(array);
@@ -217,7 +234,7 @@ EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *contr
         else { result=backend_error(v2h_avc_send(decoder.backend,au->es.pBuf,au->es.size,timestamp(au->pts),timestamp(au->dts))); if(!result)result=emit(array); }
     }
 #endif
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(5,result);
 }
 EXPORT(SceVideodecUser,0x25F31020,int,sceAvcdecDecodeFlush,SceAvcdecCtrl *control)
 {
@@ -225,7 +242,7 @@ EXPORT(SceVideodecUser,0x25F31020,int,sceAvcdecDecodeFlush,SceAvcdecCtrl *contro
 #ifdef VITA2HOS_HAS_AVC_DECODER
     if(!result) { result=backend_error(v2h_avc_reset(decoder.backend)); if(!result)decoder.stopped=false; }
 #endif
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(6,result);
 }
 EXPORT(SceVideodecUser,0x9648D853,int,sceAvcdecDecodeStop,const SceAvcdecCtrl *control,SceAvcdecArrayPicture *array)
 {
@@ -239,7 +256,7 @@ EXPORT(SceVideodecUser,0x9648D853,int,sceAvcdecDecodeStop,const SceAvcdecCtrl *c
         else result=backend_error(status);
     }
 #endif
-    mutexUnlock(&video_guard); return result;
+    mutexUnlock(&video_guard); VIDEO_RETURN(7,result);
 }
 EXPORT(SceVideodecUser,0x441673E3,int,sceAvcdecDecodeAvailableSize,SceAvcdecCtrl *control)
 {

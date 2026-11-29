@@ -17,12 +17,16 @@
 #define MP4_FILES 16
 #define MP4_PATH 1024
 #define MP4_UNIT_BYTES (16u<<20)
+enum {TRACE_START,TRACE_INFO,TRACE_ENABLE,TRACE_RESET,TRACE_JUMP,TRACE_UNIT,TRACE_REF2,TRACE_REF3,TRACE_DATA,TRACE_CLOSE,TRACE_OPS};
 typedef struct Mp4UnitBuffer {struct Mp4UnitBuffer *next;void *data;} Mp4UnitBuffer;
 typedef struct {
     uint32_t configuration[4];
     Mp4Session *session;
     Mp4ReadControl *read_control;
     atomic_bool streaming_prepared;
+    bool trace_enabled;
+    uint8_t trace_count[TRACE_OPS];
+    uint32_t trace_errors,trace_ends;
     SceAvPlayerFileReplacement file;
     Mp4Allocator allocator;
     SceUID fd;
@@ -36,6 +40,19 @@ typedef struct {
     Mp4UnitBuffer *buffers;
     void *last_unit;
 } Mp4File;
+
+/* Called only by the serialized owner operation; controls never touch it.
+ * Bound each operation to four initial records plus its first error/EOF. */
+static bool trace_file(Mp4File *f,unsigned op,int result)
+{
+    if(!f->trace_enabled)return false;
+    uint32_t bit=UINT32_C(1)<<op;
+    bool changed=(result<0 && !(f->trace_errors&bit)) || (result>0 && !(f->trace_ends&bit));
+    if(result<0)f->trace_errors|=bit;
+    if(result>0)f->trace_ends|=bit;
+    if(f->trace_count[op]<4) {++f->trace_count[op];return true;}
+    return changed;
+}
 typedef struct {enum {FREE,OPENING,LIVE,OPERATING,CLOSING} state;uint32_t handle;Mp4File *file;} Mp4Slot;
 static Mutex files_guard;
 static Mp4Slot files[MP4_FILES];
@@ -159,6 +176,7 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
     f->read_control=mp4_read_control_create();if(!f->read_control) {free(f);return 0;}
     atomic_init(&f->references,1);
     atomic_init(&f->streaming_prepared,false);
+    f->trace_enabled=media_probe_active();
     mutexLock(&files_guard);
     Mp4Slot *slot=NULL;
     if(next_handle<INT32_MAX && atomic_load(&active_files)<MP4_FILES)
@@ -174,6 +192,8 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
     if(!file)io=(SceAvPlayerFileReplacement){f,default_open,default_close,default_read,default_size};
     Mp4Allocator proxy={f,guest_allocate,guest_deallocate};
     Mp4SessionResult result=mp4_session_connect_controlled(f->path,&io,&proxy,f->read_control,&f->session);
+    media_probe_record("MP4_CONNECT_RESULT handle=0x%08" PRIx32 " path=%.192s session_result=%u custom_io=%u custom_allocator=%u",
+        slot->handle,f->path,(unsigned)result,(unsigned)(file!=NULL),(unsigned)f->custom_allocator);
     mutexLock(&files_guard);
     uint32_t handle=0;
     if(result==MP4_SESSION_OK) {slot->state=LIVE;handle=slot->handle;}
@@ -206,6 +226,8 @@ EXPORT(SceMp4,0x920623C8,int,sceMp4CloseFile,uint32_t handle)
      * error family. Do not invent MP4 error constants. */
     if(!f)return -1;
     Mp4SessionResult result=mp4_session_close(&f->session);
+    if(trace_file(f,TRACE_CLOSE,result==MP4_SESSION_OK?0:-1))
+        media_probe_record("MP4_CLOSE_RESULT handle=0x%08" PRIx32 " session_result=%u",handle,(unsigned)result);
     mutexLock(&files_guard);
     if(result==MP4_SESSION_BUSY)slot->state=LIVE;
     else memset(slot,0,sizeof(*slot));
@@ -234,6 +256,9 @@ EXPORT(SceMp4,0x30E49E4D,int,sceMp4StartFileStreaming,uint32_t handle,uint32_t *
     /* The provider always publishes the duration, including its -1 failure
      * sentinel; failed preparation must not publish partial stream counts. */
     memcpy(duration,&ticks,sizeof(ticks));
+    if(trace_file(f,TRACE_START,valid?0:-1))
+        media_probe_record("MP4_START_RESULT handle=0x%08" PRIx32 " result=%d prepare=%u tracks=%u duration=%" PRIu64,
+            handle,valid?0:-1,(unsigned)result,movie?movie->track_count:0,ticks);
     end_operation(slot);return valid?0:-1;
 }
 static bool codec_for(Mp4File *f,uint32_t track,uint32_t description,Mp4CodecView *view)
@@ -422,6 +447,8 @@ static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named)
     unsigned char record[344];memcpy(record,info,size);
     int result=stream_info(slot->file,(uint32_t)index,record,named);
     if(!result)memcpy(info,record,size);
+    if(trace_file(slot->file,TRACE_INFO,result))
+        media_probe_record("MP4_INFO_RESULT handle=0x%08" PRIx32 " index=%d named=%u result=%d",handle,(int)index,(unsigned)named,result);
     end_operation(slot);return result;
 }
 EXPORT(SceMp4,0xD5B26179,int,sceMp4_D5B26179,uint32_t handle,int32_t index,void *info)
@@ -450,6 +477,9 @@ EXPORT(SceMp4,0x609E57AD,int,sceMp4EnableStream,uint32_t handle,int32_t index,ui
         result=0;
     }
 done:
+    if(trace_file(f,TRACE_ENABLE,result))
+        media_probe_record("MP4_ENABLE_RESULT handle=0x%08" PRIx32 " index=%d enable=%u result=%d mask=0x%08" PRIx32,
+            handle,(int)index,(unsigned)(uint8_t)enable,result,f->enabled);
     end_operation(slot);return result;
 }
 EXPORT(SceMp4,0x40351E1A,int,sceMp4Reset,uint32_t handle)
@@ -465,11 +495,20 @@ EXPORT(SceMp4,0x40351E1A,int,sceMp4Reset,uint32_t handle)
         result=0;
     }
 done:
+    if(trace_file(f,TRACE_RESET,result))media_probe_record("MP4_RESET_RESULT handle=0x%08" PRIx32 " result=%d",handle,result);
     end_operation(slot);return result;
 }
 static uint32_t unit_word(const unsigned char *p,unsigned offset)
 {
     uint32_t value;memcpy(&value,p+offset,4);return value;
+}
+static void trace_unit(Mp4File *f,uint32_t handle,unsigned op,int result,const unsigned char record[52])
+{
+    if(!trace_file(f,op,result))return;
+    int64_t pts=0,dts=0;
+    if(!result) {memcpy(&pts,record+0x10,8);memcpy(&dts,record+0x18,8);}
+    media_probe_record("MP4_UNIT_RESULT handle=0x%08" PRIx32 " op=%u result=%d stream=%" PRIu32 " bytes=%" PRIu32 " pts=%" PRId64 " dts=%" PRId64,
+        handle,op,result,result?UINT32_MAX:unit_word(record,44),result?0:unit_word(record,8),pts,dts);
 }
 static void unit_store(unsigned char *p,unsigned offset,uint32_t value) {memcpy(p+offset,&value,4);}
 static bool ranges_overlap(const void *a,size_t size_a,const void *b,size_t size_b)
@@ -658,6 +697,7 @@ static int get_reference(uint32_t handle,void *unit,bool forward)
     unsigned char record[52];memcpy(record,unit,sizeof(record));
     int result=reference_unit(slot->file,record,unit,forward);
     if(!result) {memcpy(unit,record,sizeof(record));slot->file->last_unit=unit;}
+    trace_unit(slot->file,handle,forward?TRACE_REF2:TRACE_REF3,result,record);
     end_operation(slot);return result;
 }
 static bool private_time(Mp4SampleTime time,uint32_t scale,uint64_t *pts,uint64_t *dts)
@@ -792,7 +832,9 @@ static int jump_pts(Mp4File *f,uint64_t requested)
 EXPORT(SceMp4,0x96676BA0,int,sceMp4JumpPTS,uint32_t handle,uint64_t pts)
 {
     Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
-    int result=jump_pts(slot->file,pts);end_operation(slot);return result;
+    int result=jump_pts(slot->file,pts);
+    if(trace_file(slot->file,TRACE_JUMP,result))media_probe_record("MP4_JUMP_RESULT handle=0x%08" PRIx32 " pts=%" PRIu64 " result=%d",handle,pts,result);
+    end_operation(slot);return result;
 }
 EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,true);}
 EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,false);}
@@ -803,18 +845,20 @@ EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
     unsigned char record[52];memcpy(record,unit,sizeof(record));
     int result=next_unit(slot->file,record,unit);
     if(!result) {memcpy(unit,record,sizeof(record));slot->file->last_unit=unit;}
+    trace_unit(slot->file,handle,TRACE_UNIT,result,record);
     end_operation(slot);return result;
 }
 EXPORT(SceMp4,0xD092A066,int,sceMp4GetNextUnitData,uint32_t handle,void *destination)
 {
     Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
-    unsigned char record[12];int result=-1;
+    unsigned char record[12];int result=-1;uint32_t copied=0;
     if(guest_memory_range(slot->file->last_unit,sizeof(record),GUEST_MEMORY_READ)) {
         memcpy(record,slot->file->last_unit,sizeof(record));
         void *data=(void *)(uintptr_t)unit_word(record,0);uint32_t size=unit_word(record,8);
         if(data && size && guest_memory_range(data,size,GUEST_MEMORY_READ) &&
-           guest_memory_range(destination,size,GUEST_MEMORY_WRITE)) {memmove(destination,data,size);result=0;}
+           guest_memory_range(destination,size,GUEST_MEMORY_WRITE)) {memmove(destination,data,size);copied=size;result=0;}
     }
+    if(trace_file(slot->file,TRACE_DATA,result))media_probe_record("MP4_DATA_RESULT handle=0x%08" PRIx32 " result=%d bytes=%" PRIu32,handle,result,copied);
     end_operation(slot);return result;
 }
 int SceMp4_finish(void)

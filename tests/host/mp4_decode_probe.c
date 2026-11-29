@@ -22,6 +22,7 @@
 #undef next_handle
 #include "../../source/module.c"
 static char report_bytes[32768];static unsigned report_length;static int exit_status=-999;
+bool media_probe_active(void){return false;}
 void media_probe_record(const char *format,...){(void)format;}
 void log_printf(const char *format,...){(void)format;}
 SceUID sceIoOpen(const char *path,int flags,SceMode mode)

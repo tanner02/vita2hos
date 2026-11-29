@@ -1,14 +1,25 @@
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include "../../source/modules/SceVideodec.c"
 #include "../../source/module.c"
 #include "../../source/video_frame.c"
+static unsigned trace_records;
+void media_probe_record(const char *format,...)
+{
+    char line[256];va_list args;va_start(args,format);assert(vsnprintf(line,sizeof(line),format,args)>0);va_end(args);
+    if(strstr(line,"AVC_API_RESULT op=2 "))++trace_records;
+}
 void log_printf(const char *format,...) { (void)format; }
 int main(void)
 {
     SceAvcdecQueryDecoderInfo query={960,544,4};
     struct { uint32_t a; SceAvcdecDecoderInfo info; uint32_t b; } output={0x12345678,{0},0x87654321};
+    for(unsigned i=0;i<200;++i)assert(!sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC,&query,&output.info));
+    assert(trace_records==4);query.horizontal=0;uint32_t saved=output.info.frameMemSize;
+    for(unsigned i=0;i<200;++i)assert(sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC,&query,&output.info)==AERR(UNSUPPORT_IMAGE_SIZE) && output.info.frameMemSize==saved);
+    assert(trace_records==5);query.horizontal=960;
     assert(!sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC,&query,&output.info));
     assert(output.a==0x12345678 && output.b==0x87654321 && output.info.frameMemSize==960*544*6);
     SceVideodecQueryInitInfoHwAvcdec init={sizeof(init),960,544,4,1};

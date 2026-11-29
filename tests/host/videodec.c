@@ -13,6 +13,7 @@
 #include "../../source/mp4_movie.c"
 #include "../../source/mp4_samples.c"
 #include "../../source/mp4_avc.c"
+void media_probe_record(const char *format,...){(void)format;}
 void log_printf(const char *format,...) { (void)format; }
 typedef int (*QueryAbi)(SceVideodecType,const SceAvcdecQueryDecoderInfo *,SceAvcdecDecoderInfo *);
 typedef int (*CreateAbi)(SceVideodecType,SceAvcdecCtrl *,const SceAvcdecQueryDecoderInfo *);
