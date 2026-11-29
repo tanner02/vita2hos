@@ -7,6 +7,12 @@ typedef struct {
     void (*record)(const char *text);
     void (*result)(const char *name, int code);
 } ProbeHooks;
+#ifdef VITA2HOS_PACKED_FETCH_PROBE
+int probe_packed_fetch(SceGxmContext *context,SceGxmRenderTarget *target,
+    SceGxmColorSurface *surface,uint32_t *pixels,SceGxmShaderPatcher *patcher,
+    const SceGxmProgram *source,SceGxmFragmentProgram *fragment,
+    const SceGxmProgramParameter *sampler,const ProbeHooks *hooks);
+#endif
 #ifdef VITA2HOS_TEXTURE_GAMMA_PROBE
 int probe_texture_gamma(SceGxmContext *context,SceGxmRenderTarget *target,
     SceGxmColorSurface *surface,uint32_t *pixels,SceGxmVertexProgram *vertex,

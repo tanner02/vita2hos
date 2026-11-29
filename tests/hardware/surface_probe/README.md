@@ -48,6 +48,21 @@ The initial v18 report failed because its expected RG8 `00GR` alpha was one;
 v19 corrects that expectation to zero and separately verifies the opaque `GR`
 variant. Both reports are retained in local hardware evidence.
 
+`-DVITA2HOS_PACKED_FETCH_PROBE=ON` selects draw v20 (cube v17), using the base
+suite without other optional variants. Six draws compare ordinary F32 inputs
+with F32/F16/U16/U8/S8 register inputs. Owned copies of the pinned texture
+vertex program change only the position declaration's type/array size and
+untyped-PA flag. Two 16-bit array elements or four 8-bit array elements retain
+the original F32 declaration's exact byte/register footprint; the unchanged
+USSE instructions read the same float register bits after input reassembly.
+Separate position/UV streams have different strides, nonzero attribute offsets
+and poisoned padding. Multi-location packed inputs also move the following UV
+input's native location. Four palette samples per draw verify the result.
+This tests bit preservation and register packing, not F16/U8 arithmetic or a
+Vita compiler's production of these declarations. Require all six
+`PASS packed_fetch_*` tags and the final suite pass; `verify-packed-fetch.py`
+checks report contents. A successful build does not establish a hardware pass.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not

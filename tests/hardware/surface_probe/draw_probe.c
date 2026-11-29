@@ -530,6 +530,10 @@ int probe_draw(SceGxmContext *context, SceGxmRenderTarget *target,
     CHECK(probe_index_fetch(context,target,surface,pixels,patcher,vertex_id,fragment,
         position,uv,matrix,sampler,hooks));
 #endif
+#ifdef VITA2HOS_PACKED_FETCH_PROBE
+    CHECK(probe_packed_fetch(context,target,surface,pixels,patcher,vertex_source,
+        fragment,sampler,hooks));
+#endif
     sceGxmSetVertexProgram(context,vertex);
 #ifdef VITA2HOS_VISIBLE_CUBE
     if (!texture_failures) ret = probe_cube(context, vertex, fragment, matrix, sampler, hooks);
