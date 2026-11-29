@@ -115,12 +115,14 @@ int main(void)
     put32(memory+0x14,0x1080);put32(memory+0x18,0x1084);put32(memory+0x24,0x1088);
     put32(memory+128,0x10000103);put32(memory+132,0x40000);put32(memory+136,0x210000);
     LoadProcessParameters settings;
+    put32(memory+12,0x030fffff);
     assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)==0);
     assert(settings.has_main_priority && settings.main_priority==0x10000103);
     assert(settings.has_main_stack_size && settings.main_stack_size==0x40000);
     assert(settings.has_preload_disabled && settings.preload_disabled==0x210000);
     assert(settings.libc_address==0x10c0);
     assert(settings.version==6);
+    assert(settings.sdk_version==0x030fffff);
     assert(settings.guest_address==0x1000 && settings.structure_size==0x30);
     put32(memory+0x18,0x10fe);
     assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)<0);
@@ -141,6 +143,11 @@ int main(void)
     assert(load_process_parameters_register(&parameters, &owner, 0x1000, read_memory, memory) < 0);
     put32(memory+8, 0);
     assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)==0 && !settings.version);
+    assert(settings.sdk_version==0x030fffff);
+    put32(memory,12);
+    assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)==0 && !settings.sdk_version);
+    put32(memory,0x30);
+    assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)==0);
     assert(settings.guest_address==0x1000 && settings.structure_size==0x30);
     put32(memory,512);
     assert(load_process_parameters_read(&settings,0x1000,read_memory,memory)<0);

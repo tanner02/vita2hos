@@ -15,6 +15,7 @@
 #include "modules/SceKernelThreadMgr.h"
 #include "modules/SceSysmem.h"
 #include "media_probe.h"
+#include "process_sdk.h"
 #ifndef LW_TRACE_CLAIM
 #define LW_TRACE_CLAIM media_probe_claim_kernel_event
 #define LW_TRACE_RECORD media_probe_record
@@ -43,7 +44,7 @@ typedef struct LwMutex {
     struct LwMutex *next;
     SceKernelLwMutexWork *work;
     SceUID uid, owner;
-    unsigned int attr, references;
+    unsigned int attr, references, handles;
     int count;
     LwWaiter *waiters;
     bool deleted, named;
@@ -53,6 +54,13 @@ typedef struct LwMutex {
 
 static Mutex lw_lock;
 static LwMutex *lw_mutexes;
+typedef struct MutexHandle {
+    struct MutexHandle *next;
+    LwMutex *mutex;
+    SceUID uid;
+    bool opened;
+} MutexHandle;
+static MutexHandle *mutex_handles;
 typedef struct {
     SceUID uid,owner,thread;
     uintptr_t work,caller;
@@ -94,11 +102,17 @@ static int validate_work(SceKernelLwMutexWork *work)
     return 0;
 }
 
-static LwMutex *find_lwmutex(SceKernelLwMutexWork *work)
+static LwMutex *find_mutex_work(SceKernelLwMutexWork *work)
 {
     for (LwMutex *m = lw_mutexes; m; m = m->next)
         if (m->work == work) return m;
     return NULL;
+}
+
+static LwMutex *find_lwmutex(SceKernelLwMutexWork *work)
+{
+    LwMutex *m=find_mutex_work(work);
+    return m && !m->named ? m : NULL;
 }
 
 static void publish_lwmutex(LwMutex *m, bool deleted)
@@ -150,7 +164,7 @@ EXPORT(SceLibKernel, 0xDA6EC8EF, int, sceKernelCreateLwMutex, SceKernelLwMutexWo
     m->count = count;
     m->references = 1;
     mutexLock(&lw_lock);
-    if (find_lwmutex(work)) {
+    if (find_mutex_work(work)) {
         mutexUnlock(&lw_lock);
         free(m);
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
@@ -309,7 +323,7 @@ EXPORT(SceLibKernel, 0x244E76D2, int, sceKernelDeleteLwMutex, SceKernelLwMutexWo
     if (result) return result;
     mutexLock(&lw_lock);
     LwMutex **link = &lw_mutexes;
-    while (*link && (*link)->work != work) link = &(*link)->next;
+    while (*link && ((*link)->named || (*link)->work != work)) link = &(*link)->next;
     LwMutex *m = *link;
     const bool found = m != NULL;
     if (m) delete_mutex_record_locked(link);
@@ -319,7 +333,7 @@ EXPORT(SceLibKernel, 0x244E76D2, int, sceKernelDeleteLwMutex, SceKernelLwMutexWo
 
 static LwMutex *find_named_mutex(SceUID uid)
 {
-    for (LwMutex *m=lw_mutexes;m;m=m->next) if (m->named && m->uid==uid) return m;
+    for (MutexHandle *h=mutex_handles;h;h=h->next) if (h->uid==uid) return h->mutex;
     return NULL;
 }
 static int named_mutex_result(int result)
@@ -334,8 +348,10 @@ EXPORT(SceLibKernel,0xED53334A,SceUID,sceKernelCreateMutex,const char *name,SceU
        int count,SceKernelMutexOptParam *option)
 {
     if (!name) return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
-    if (attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE|SCE_KERNEL_ATTR_THREAD_PRIO))
+    if (attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE|SCE_KERNEL_ATTR_THREAD_PRIO|SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    if ((attr&SCE_KERNEL_ATTR_OPENABLE) && strnlen(name,32)==32)
+        return SCE_KERNEL_ERROR_UID_NAME_TOO_LONG;
     if (count<0 || (!(attr&SCE_KERNEL_MUTEX_ATTR_RECURSIVE) && count>1))
         return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
     if (option && option->size!=sizeof(*option)) return SCE_KERNEL_ERROR_INVALID_ARGUMENT_SIZE;
@@ -344,14 +360,18 @@ EXPORT(SceLibKernel,0xED53334A,SceUID,sceKernelCreateMutex,const char *name,SceU
     if (count && (!thread || thread->uid<=0)) return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     LwMutex *m=calloc(1,sizeof(*m));
     if (!m) return SCE_KERNEL_ERROR_NO_MEMORY;
+    MutexHandle *handle=calloc(1,sizeof(*handle));
+    if (!handle) { free(m);return SCE_KERNEL_ERROR_NO_MEMORY; }
     m->uid=SceSysmem_get_next_uid();
-    if (m->uid<=0) { free(m);return SCE_KERNEL_ERROR_NO_MEMORY; }
+    if (m->uid<=0) { free(handle);free(m);return SCE_KERNEL_ERROR_NO_MEMORY; }
     SceUID uid=m->uid;
-    m->named=true;m->work=&m->named_work;m->references=1;
+    m->named=true;m->work=&m->named_work;m->references=1;m->handles=1;
+    handle->uid=uid;handle->mutex=m;
     m->owner=count ? thread->uid : 0;m->count=count;m->attr=attr;
     strncpy(m->name,name,sizeof(m->name)-1);
     mutexLock(&lw_lock);
     publish_lwmutex(m,false);m->next=lw_mutexes;lw_mutexes=m;
+    handle->next=mutex_handles;mutex_handles=handle;
     mutexUnlock(&lw_lock);
     return uid;
 }
@@ -392,15 +412,57 @@ EXPORT(SceThreadmgr,0x1A372EC8,int,sceKernelUnlockMutex,SceUID uid,int count)
     mutexUnlock(&lw_lock);
     return named_mutex_result(result);
 }
-EXPORT(SceThreadmgr,0xCB78710D,int,sceKernelDeleteMutex,SceUID uid)
+static int close_mutex_handle(SceUID uid,bool opened)
 {
     mutexLock(&lw_lock);
-    LwMutex **link=&lw_mutexes;
-    while (*link && (!(*link)->named || (*link)->uid!=uid)) link=&(*link)->next;
-    bool found=*link!=NULL;
-    if (found) delete_mutex_record_locked(link);
+    MutexHandle **link=&mutex_handles;
+    while (*link && (*link)->uid!=uid) link=&(*link)->next;
+    MutexHandle *h=*link;
+    int result=SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+    if (h && (h->opened==opened || v2h_process_sdk_version()<0x03100000u)) {
+        LwMutex *m=h->mutex;
+        *link=h->next;free(h);result=0;
+        if (!--m->handles) {
+            LwMutex **record=&lw_mutexes;
+            while (*record!=m) record=&(*record)->next;
+            delete_mutex_record_locked(record);
+        }
+    }
     mutexUnlock(&lw_lock);
-    return found ? 0 : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+    return result;
+}
+
+EXPORT(SceThreadmgr,0xCB78710D,int,sceKernelDeleteMutex,SceUID uid)
+{ return close_mutex_handle(uid,false); }
+
+EXPORT(SceThreadmgr,0x03E23AF6,int,sceKernelCloseMutex,SceUID uid)
+{ return close_mutex_handle(uid,true); }
+
+EXPORT(SceThreadmgr,0x52E17182,int,sceKernelOpenMutex,const char *name)
+{
+    if (!name) return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    if (strnlen(name,32)==32) return SCE_KERNEL_ERROR_UID_NAME_TOO_LONG;
+    MutexHandle *h=calloc(1,sizeof(*h));
+    if (!h) return SCE_KERNEL_ERROR_NO_MEMORY;
+    mutexLock(&lw_lock);
+    LwMutex *m=lw_mutexes;
+    while (m && (!m->named || !(m->attr&SCE_KERNEL_ATTR_OPENABLE) || strcmp(m->name,name))) m=m->next;
+    int result=SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME;
+    if (m) {
+        /* The base UID retains one count; the native byte counter caps at240. */
+        if (m->handles>=239) result=SCE_KERNEL_ERROR_UID_MAX_OPEN;
+        else {
+            SceUID uid=SceSysmem_get_next_uid();
+            if (uid<=0) result=SCE_KERNEL_ERROR_NO_MEMORY;
+            else {
+                h->uid=uid;h->mutex=m;h->opened=true;
+                h->next=mutex_handles;mutex_handles=h;++m->handles;
+                result=uid;h=NULL;
+            }
+        }
+    }
+    mutexUnlock(&lw_lock);
+    free(h);return result;
 }
 
 /* Share lw_lock with mutex ownership: publishing the waiter and dropping one

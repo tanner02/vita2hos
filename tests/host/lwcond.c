@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "../../source/modules/SceLwMutex.c"
+uint32_t v2h_process_sdk_version(void) { return 0x03600000u; }
 #include "../../source/module.c"
 DECLARE_LIBRARY(SceLibKernel,0xcae9ace6);
 

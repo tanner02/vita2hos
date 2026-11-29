@@ -4,8 +4,10 @@
 #include "modules/SceSysmem.h"
 #include "module.h"
 #include "log.h"
+#include "process_sdk.h"
 
 static atomic_uint process_parameter_address;
+static atomic_uint process_sdk_version;
 static atomic_int guest_process_uid;
 static bool process_registered; /* Host lifecycle operations are serialized. */
 
@@ -33,6 +35,7 @@ int SceProcessmgr_init(const LoadProcess *process)
     SceUID uid=SceSysmem_get_next_uid();
     if (uid<=0) return SCE_KERNEL_ERROR_NO_MEMORY;
     atomic_store(&process_parameter_address,process->images[0].parameters.guest_address);
+    atomic_store(&process_sdk_version,process->images[0].parameters.sdk_version);
     atomic_store(&guest_process_uid,uid);
     process_registered=true;
     return 0;
@@ -42,8 +45,12 @@ void SceProcessmgr_finish(void)
 {
     atomic_store(&guest_process_uid,0);
     atomic_store(&process_parameter_address,0);
+    atomic_store(&process_sdk_version,0);
     process_registered=false;
 }
+
+uint32_t v2h_process_sdk_version(void)
+{ return atomic_load(&process_sdk_version); }
 
 EXPORT(SceProcessmgr,0x2BE3E066,const void *,sceKernelGetProcessParam,void)
 {

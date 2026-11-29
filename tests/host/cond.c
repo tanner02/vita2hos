@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "../../source/modules/SceLwMutex.c"
+uint32_t v2h_process_sdk_version(void) { return 0x03600000u; }
 #include "../../source/module.c"
 DECLARE_LIBRARY(SceLibKernel,0xcae9ace6);
 DECLARE_LIBRARY(SceThreadmgr,0x859a24b1);
@@ -84,6 +85,23 @@ int main(void)
         if (mode<2) {assert(!a.timeout);if (mode==1) assert(!sceKernelUnlockMutex(m,1));}
         if (mode!=2 && mode<5) assert(!sceKernelDeleteCond(c));
         if (mode<3 || mode==5) assert(!sceKernelDeleteMutex(m));
+    }
+    /* A condition retains the original mutex object across creator-handle
+     * deletion. Only removal of the final handle wakes it as deleted. */
+    for (int last=0;last<2;++last) {
+        m=sceKernelCreateMutex("opened condition mutex",SCE_KERNEL_ATTR_OPENABLE,0,NULL);assert(m>0);
+        SceUID alias=sceKernelOpenMutex("opened condition mutex");assert(alias>0 && alias!=m);
+        c=sceKernelCreateCond("opened condition",0,alias,NULL);assert(c>0);
+        a=(Worker){.mutex=alias,.cond=c,.priority=160};
+        assert(!pthread_create(&ta,NULL,worker,&a));pending(c,true,1);
+        assert(!sceKernelDeleteMutex(m));
+        pending(c,true,1);
+        if (last) assert(!sceKernelCloseMutex(alias));
+        else assert(!sceKernelSignalCond(c));
+        assert(!pthread_join(ta,NULL));
+        assert((uint32_t)a.result==(last ? SCE_KERNEL_ERROR_WAIT_DELETE_MUTEX : 0));
+        assert(!sceKernelDeleteCond(c));
+        if (!last) assert(!sceKernelCloseMutex(alias));
     }
     /* Recursive waits drop exactly one count, as in the pinned reference. */
     m=sceKernelCreateMutex("recursive",SCE_KERNEL_MUTEX_ATTR_RECURSIVE,3,NULL);assert(m>0);

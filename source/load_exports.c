@@ -81,7 +81,9 @@ int load_process_parameters_read(LoadProcessParameters *parameters, uint32_t add
     uint32_t size = read32(header), version = read32(header + 8);
     if (size < 12) return -1;
     if (!version) {
-        if (!read(context,address,size,false)) return -1;
+        const unsigned char *legacy=read(context,address,size,false);
+        if (!legacy) return -1;
+        if (size>=16) decoded.sdk_version=read32(legacy+12);
         decoded.guest_address=address;decoded.structure_size=size;
         *parameters=decoded;return 0;
     }
@@ -112,6 +114,7 @@ int load_process_parameters_read(LoadProcessParameters *parameters, uint32_t add
     }
     decoded.libc_address=libc_address;
     decoded.version=version;
+    decoded.sdk_version=read32(parameter+12);
     decoded.guest_address=address;decoded.structure_size=size;
     *parameters=decoded;
     return 0;
