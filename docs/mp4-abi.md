@@ -504,8 +504,8 @@ Relevant REA evidence includes
 `ev_23cdf8d15a0e919b4b4948e9e22cde9e538188cef7ef6231356185fcafd72301`,
 `ev_41d1b52c7e434081cb0c0c3c1a953e3d1c578e820b496975301937f2887e3a41`
 and `ev_aea09c8c97ef477c569b0fcb61ff47d19137d4adeb7c0f7d03786cdc57783ba0`.
-Seventeen of 21 exports have implementations, including three verified constant
-failures. Global JumpPTS and three controls remain absent.
+Eighteen of 21 exports have implementations, including three verified constant
+failures. Three reader controls remain absent.
 Stream filtering, multiple descriptions, malformed/extreme metadata, real
 worker scheduling and playback need further validation. The normal gate stays
 closed. These checks establish neither Switch playback nor frame rate.
@@ -581,7 +581,7 @@ can instead produce an index beyond sample count after EOF through cached
 timing state. The HLE deliberately retains valid cursors and recomputes table
 indices. Variable timing/composition-run behavior and real reader-worker
 scheduling require further validation; these calls do not enable normal MP4
-availability or establish playback. Global JumpPTS and three controls remain.
+availability or establish playback. JumpPTS is described below; three controls remain.
 
 Relevant provider REA evidence:
 `ev_2ef8339cba905610dc4b10cbdeaf7bc9f5ddd901b8f25890dee39220a1ea1991`,
@@ -600,3 +600,66 @@ ISO timing/sync tables, ffprobe packet extents, source payload bytes and a
 Python float32 projection validate all 1344 HLE steps under the checked
 stateless positioning policy. This separates modeled cache history from source
 data; it does not prove original-worker or hardware equivalence.
+
+
+## Global JumpPTS export
+
+JumpPTS (`96676ba0`) accepts a handle and unsigned 64-bit private timestamp;
+ARM32 places the timestamp in R2/R3 and leaves R1 as the alignment hole. The
+ARM test calls through a four-register trampoline with a nonzero R1 sentinel
+and a separate high-word rejection case. No prepared metadata returns -1;
+no enabled usable stream returns -3; no qualifying position returns -2.
+
+Selection prefers the last enabled video. Without video, it selects the first
+enabled stream whose logical cursor is before EOF; audio-only EOF returns -3.
+For ordinary multi-run timing, requests before the second sample's private DTS
+select sample zero. Otherwise the first adjacent private PTS interval containing
+the request supplies a decode-order index. With multiple listed sync samples,
+that index is mapped to the nearest listed index, ties forward. A single sync
+entry does not impose that mapping. Missing video stss rejects the seek.
+The earlier forward-only observation of a next keyframe was insufficient to
+infer a ceiling rule; adjacent-index and backward probes resolve the selection.
+
+One-run audio has a separate observed rule: it returns the following index,
+including index one at timestamp zero, and excludes the final interval. The
+fallback last-sample bound mixes raw tkhd duration and twice the media scale,
+with signed 32-bit doubling and unsigned two-word wrap. These private conventions
+stay separate from exact ISO DTS seeking and checked time rescaling.
+
+A successful seek to sample zero resets every track, including disabled ones.
+Other successful seeks reposition companion tracks only when their private PTS
+differs from the selected PTS, using the checked alignment policy described for
+references. Selecting a video already at EOF resets enabled stream positions
+even if the requested position is subsequently rejected with -2. That side
+effect is implemented, rather than replaced with a new failure-preservation
+rule. On-demand metadata I/O failures return -1 and preserve the old cursors,
+cached previews, pending packets, last unit and converter state. Position plans
+commit atomically after validation. Successful seeks refresh the selected AVC
+converter prefix; held output buffers and GetNextUnitData remain valid.
+
+Selection walks only timing/composition metadata, without payload, chunk or
+size-table reads per sample. Its local timing cursor reads each run once;
+the 4194304-sample structural host/ARM walk needs four timing-table reads.
+Final selected media extents are checked before commit. This is metadata-work
+evidence, not a Switch FPS measurement. A one-sample video uses bounded first/
+last handling rather than reading a nonexistent second timestamp.
+
+REA evidence includes `ev_8d9bf6c2345949d6fd761669216b207f9e5a56bf47895470d29cfe7896d8ac72`
+and `ev_3e401c9225fcb3979ef82ca04ec5b63fface14f94569457dc9badbb2a618eb87`.
+Owned constructor mutations distinguish tkhd duration from mvhd duration/scale
+and mdhd duration in the private fallback bound. Bounded helper execution
+checks both direction arguments and the one-run audio path. The original
+Open worker, kernel services, reader scheduling and Switch execution remain
+outside that model; normal MP4 availability stays gated.
+
+Jump validation covers 180 sequences / 1440 steps over nine owned fixtures,
+including B-frames, a one-frame file and v1/high-scale timing. All return codes
+and payload hashes match the bounded original-provider model; 170 sequences
+match all checked fields (allocation pointer/capacity excluded). Ten retain
+timing-history differences: 16 timestamp/duration observations and two disabled
+companion-position observations. Fresh original-code states reproduce the HLE
+values at five representative outputs and the divergent companion index.
+Those diagnostics match on host and ARM. Independent expanded ISO tables,
+ffprobe extents, source payload bytes and private float32 rules validate all
+1440 checked HLE steps. Raw differences remain recorded as partial provider
+conformance; they do not establish real-worker or Switch equivalence.

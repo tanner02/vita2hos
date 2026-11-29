@@ -12,6 +12,8 @@ static uint8_t bytes[10000];
 static size_t used,ref_flags,description_ref,stsc_entry,stts_entry,ctts_version,stss_entry,size_header,chunk_entries;
 static uint64_t file_size,payload;
 static unsigned reads,fail_read;
+static bool timing_only;
+static Mp4Table allowed_timing,allowed_composition;
 static Mp4Track fixture_track;
 static void put32(uint32_t v) { assert(used+4<=sizeof(bytes)); bytes[used++]=v>>24; bytes[used++]=v>>16; bytes[used++]=v>>8; bytes[used++]=v; }
 static void put64(uint64_t v) { put32(v>>32); put32(v); }
@@ -21,6 +23,11 @@ static void box_end(size_t p) { patch32(p,used-p); }
 static bool memory_read(void *ctx,uint64_t p,void *data,size_t n)
 {
     (void)ctx; if(++reads==fail_read)return false;
+    if(timing_only) {
+        bool timing=p>=allowed_timing.offset && p+n<=allowed_timing.offset+(uint64_t)allowed_timing.count*allowed_timing.stride;
+        bool composition=p>=allowed_composition.offset && p+n<=allowed_composition.offset+(uint64_t)allowed_composition.count*allowed_composition.stride;
+        assert(timing || composition);
+    }
     assert(p<=used && n<=used-p); memcpy(data,bytes+(size_t)p,n); return true;
 }
 static Mp4Reader fixture_reader(void) { return (Mp4Reader){memory_read,NULL,file_size}; }
@@ -95,6 +102,26 @@ static void seek_tests(const Mp4Samples *s)
 {
     Mp4Sample expected[5];Mp4SampleCursor linear={0};
     for(unsigned i=0;i<5;++i)assert(mp4_sample_next(s,&linear,&expected[i])==MP4_SAMPLE_OK);
+    allowed_timing=s->timing;allowed_composition=s->composition;timing_only=true;
+    Mp4TimeCursor walk={0};
+    for(unsigned i=0;i<5;++i) {
+        Mp4SampleTime time,old;memset(&time,0xa5,sizeof(time));old=time;reads=0;
+        assert(mp4_sample_time(s,i,&time)==MP4_SAMPLE_OK && time.dts==expected[i].dts && time.pts==expected[i].pts && time.duration==expected[i].duration);
+        unsigned calls=reads;
+        for(unsigned n=1;n<=calls;++n) {reads=0;fail_read=n;time=old;assert(mp4_sample_time(s,i,&time)==MP4_SAMPLE_IO_ERROR && !memcmp(&time,&old,sizeof(time)));}
+        fail_read=0;reads=0;Mp4TimeCursor before=walk;
+        assert(mp4_sample_time_next(s,&walk,&time)==MP4_SAMPLE_OK && time.dts==expected[i].dts && time.pts==expected[i].pts && time.duration==expected[i].duration);
+        calls=reads;
+        for(unsigned n=1;n<=calls;++n) {
+            reads=0;fail_read=n;Mp4TimeCursor retry=before;time=old;
+            assert(mp4_sample_time_next(s,&retry,&time)==MP4_SAMPLE_IO_ERROR && !memcmp(&retry,&before,sizeof(retry)) && !memcmp(&time,&old,sizeof(time)));
+        }
+        fail_read=0;
+    }
+    Mp4SampleTime absent,saved;memset(&absent,0xa5,sizeof(absent));saved=absent;Mp4TimeCursor finished=walk;
+    assert(mp4_sample_time(s,5,&absent)==MP4_SAMPLE_END && !memcmp(&absent,&saved,sizeof(saved)));
+    assert(mp4_sample_time_next(s,&walk,&absent)==MP4_SAMPLE_END && !memcmp(&walk,&finished,sizeof(walk)) && !memcmp(&absent,&saved,sizeof(saved)));
+    timing_only=false;
     for(unsigned i=0;i<5;++i) {
         Mp4SampleCursor cursor;Mp4Sample sample;reads=0;
         assert(mp4_sample_seek_index(s,i,&cursor,&sample)==MP4_SAMPLE_OK && cursor.index==i && same_sample(&sample,&expected[i]));
@@ -209,6 +236,12 @@ int main(int argc,char **argv)
     reads=0;
     assert(mp4_sample_seek_index(&zero,ENTRY_LIMIT-1,&jump,&preview)==MP4_SAMPLE_OK && jump.index==ENTRY_LIMIT-1 && preview.dts==last_dts);
     assert(reads<20);printf("Indexed sample lookup over %u samples: %u metadata reads, no payload reads\n",ENTRY_LIMIT,reads);
+    allowed_timing=zero.timing;allowed_composition=zero.composition;timing_only=true;reads=0;
+    Mp4TimeCursor timed={0};Mp4SampleTime stamp;
+    for(unsigned i=0;i<ENTRY_LIMIT;++i)assert(mp4_sample_time_next(&zero,&timed,&stamp)==MP4_SAMPLE_OK);
+    assert(stamp.dts==last_dts && stamp.pts==preview.pts && reads==zero.timing.count+zero.composition.count);
+    printf("Timing walk over %u samples: %u timing-table reads, no payload/chunk/size reads\n",ENTRY_LIMIT,reads);
+    timing_only=false;
     make(32,false,true); Mp4Samples s; assert(fixture_open(&s)==MP4_SAMPLE_OK); unsigned total=reads;
     for(unsigned call=1;call<=total;++call) { reads=0; fail_read=call; open_error(MP4_SAMPLE_IO_ERROR); }
     make(32,false,true); patch32(stsc_entry,2); open_error(MP4_SAMPLE_INVALID);

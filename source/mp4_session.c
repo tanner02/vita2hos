@@ -136,6 +136,11 @@ bool mp4_session_has_sync_table(const Mp4Session *s,uint32_t track,bool *out)
     if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
     *out=s->samples[track].has_sync;return true;
 }
+bool mp4_session_timing_runs(const Mp4Session *s,uint32_t track,uint32_t *out)
+{
+    if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
+    *out=s->samples[track].timing.count;return true;
+}
 Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
@@ -196,6 +201,24 @@ Mp4SessionResult mp4_session_index_dts(Mp4Session *s,uint32_t track,uint64_t tar
     if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
     s->busy=true;
     Mp4SessionResult result=sample_result(mp4_sample_index_dts(&s->samples[track],target,out));
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_sample_time(Mp4Session *s,uint32_t track,uint32_t index,Mp4SampleTime *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SessionResult result=sample_result(mp4_sample_time(&s->samples[track],index,out));
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_time_next(Mp4Session *s,uint32_t track,Mp4TimeCursor *cursor,Mp4SampleTime *out)
+{
+    if(!s || !cursor || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SessionResult result=sample_result(mp4_sample_time_next(&s->samples[track],cursor,out));
     s->busy=false;return result;
 }
 Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)

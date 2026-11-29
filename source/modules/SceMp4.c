@@ -630,6 +630,140 @@ static int get_reference(uint32_t handle,void *unit,bool forward)
     if(!result) {memcpy(unit,record,sizeof(record));slot->file->last_unit=unit;}
     end_operation(slot);return result;
 }
+static bool private_time(Mp4SampleTime time,uint32_t scale,uint64_t *pts,uint64_t *dts)
+{
+    int64_t p,d,duration;
+    Mp4Sample sample={.dts=time.dts,.pts=time.pts,.duration=time.duration};
+    if(!sample_times(sample,scale,&p,&d,&duration))return false;
+    *pts=(uint64_t)p;*dts=(uint64_t)d;return true;
+}
+static int jump_index(Mp4File *f,uint32_t track,bool video,uint64_t requested,uint32_t *out)
+{
+    const Mp4Movie *movie=mp4_session_movie(f->session);uint32_t count,runs;bool explicit_sync;
+    if(!movie || !mp4_session_sample_count(f->session,track,&count) ||
+       !mp4_session_timing_runs(f->session,track,&runs) || !mp4_session_has_sync_table(f->session,track,&explicit_sync))return -1;
+    if(!count || (video && !explicit_sync))return -2;
+    uint32_t scale=movie->tracks[track].timescale,index=0;
+    Mp4TimeCursor cursor={0};Mp4SampleTime time;
+    if(mp4_session_time_next(f->session,track,&cursor,&time)!=MP4_SESSION_OK)return -1;
+    uint64_t previous,first_dts;
+    if(!private_time(time,scale,&previous,&first_dts))return -1;
+    if(!video && runs==1) {
+        /* The provider's one-run audio path returns the following sample,
+         * including index one at timestamp zero. It excludes the last interval. */
+        int64_t delta;if(!packet_ticks(time.duration,scale,&delta))return -1;
+        if(delta<=0 || requested/(uint64_t)delta>=count-1)return -2;
+        *out=(uint32_t)(requested/(uint64_t)delta)+1;return 0;
+    }
+    bool found=false;uint64_t last_dts=first_dts;
+    for(uint32_t i=1;i<count;++i) {
+        if(mp4_session_time_next(f->session,track,&cursor,&time)!=MP4_SESSION_OK)return -1;
+        uint64_t pts,dts;if(!private_time(time,scale,&pts,&dts))return -1;
+        last_dts=dts;
+        if(i==1 && requested<dts) {index=0;found=true;break;}
+        if(previous<=requested && requested<pts) {index=i-1;found=true;break;}
+        previous=pts;
+    }
+    if(!found) {
+        /* Observed private bound mixes raw tkhd duration with twice the media
+         * scale, using a signed 32-bit doubled value and two-word wrap. Keep
+         * this compatibility rule separate from the exact ISO seek API. */
+        uint32_t doubled=scale*UINT32_C(2);
+        int64_t adjustment=doubled>=UINT32_C(0x80000000)?(int64_t)doubled-INT64_C(4294967296):doubled;
+        uint64_t bound=movie->tracks[track].movie_duration+(uint64_t)adjustment;
+        if(requested<last_dts || requested>bound)return -2;
+        index=count-1;
+    }
+    if(explicit_sync) {
+        uint32_t first,last;Mp4SessionResult result=mp4_session_find_sync(f->session,track,0,MP4_SYNC_AT_OR_AFTER,&first);
+        if(result==MP4_SESSION_END) {if(video)return -2;}
+        else {
+            if(result!=MP4_SESSION_OK || mp4_session_find_sync(f->session,track,count,MP4_SYNC_BEFORE,&last)!=MP4_SESSION_OK)return -1;
+            if(index && first!=last) {
+                if(index<first || index>=last)index=last;
+                else {
+                    uint32_t before,after;
+                    if(mp4_session_find_sync(f->session,track,index,MP4_SYNC_AT_OR_BEFORE,&before)!=MP4_SESSION_OK ||
+                       mp4_session_find_sync(f->session,track,index,MP4_SYNC_AFTER,&after)!=MP4_SESSION_OK)return -1;
+                    index=index-before<after-index?before:after;
+                }
+            }
+        }
+    }
+    *out=index;return 0;
+}
+static int jump_pts(Mp4File *f,uint64_t requested)
+{
+    const Mp4Movie *movie=mp4_session_movie(f->session);if(!movie || !movie->track_count)return -1;
+    uint32_t selected=MP4_MAX_TRACKS,indices[MP4_MAX_TRACKS],mask=0;bool video=false;
+    for(uint32_t i=0;i<movie->track_count;++i) {
+        if(!logical_index(f,i,&indices[i]))return -1;
+        if(f->enabled&(UINT32_C(1)<<i)) {
+            Mp4CodecView codec;if(!mp4_codec_config_view(f->codec[i],&codec))return -1;
+            if(codec.kind==MP4_CODEC_AVC) {selected=i;video=true;}
+        }
+    }
+    if(!video) {
+        for(uint32_t i=0;i<movie->track_count;++i)if(f->enabled&(UINT32_C(1)<<i)) {
+            uint32_t count;if(!mp4_session_sample_count(f->session,i,&count))return -1;
+            if(indices[i]<count) {selected=i;break;}
+        }
+        if(selected==MP4_MAX_TRACKS)return -3;
+    } else {
+        uint32_t count;if(!mp4_session_sample_count(f->session,selected,&count))return -1;
+        if(indices[selected]>=count)for(uint32_t i=0;i<movie->track_count;++i)if(f->enabled&(UINT32_C(1)<<i)) {
+            indices[i]=0;mask|=UINT32_C(1)<<i;
+        }
+    }
+    uint32_t target;int result=jump_index(f,selected,video,requested,&target);
+    if(result) {
+        /* The provider resets enabled streams when its selected video is at
+         * EOF, even if selection then rejects the timestamp. Preserve that
+         * observable -2 side effect. An on-demand metadata I/O failure still
+         * leaves all old positions intact. */
+        if(result==-2 && mask) {
+            if(mp4_session_reposition(f->session,mask,indices)!=MP4_SESSION_OK)return -1;
+            for(uint32_t i=0;i<movie->track_count;++i)if(mask&(UINT32_C(1)<<i))mp4_packet_release(&f->pending[i]);
+        }
+        return result;
+    }
+    if(!target) {
+        mask=movie->track_count==32?UINT32_MAX:(UINT32_C(1)<<movie->track_count)-1;
+        for(uint32_t i=0;i<movie->track_count;++i)indices[i]=0;
+    } else {
+        Mp4SampleTime time;uint64_t pts,dts;
+        if(mp4_session_sample_time(f->session,selected,target,&time)!=MP4_SESSION_OK ||
+           !private_time(time,movie->tracks[selected].timescale,&pts,&dts))return -1;
+        for(uint32_t i=0;i<movie->track_count;++i)if(i!=selected) {
+            bool equal=false;
+            uint32_t count;if(!mp4_session_sample_count(f->session,i,&count))return -1;
+            if(indices[i]<count) {
+                uint64_t current_pts,current_dts;
+                if(mp4_session_sample_time(f->session,i,indices[i],&time)!=MP4_SESSION_OK ||
+                   !private_time(time,movie->tracks[i].timescale,&current_pts,&current_dts))return -1;
+                equal=current_pts==pts;
+            }
+            if(equal)continue;
+            int64_t signed_pts,media;memcpy(&signed_pts,&pts,sizeof(signed_pts));
+            if(!source_ticks(signed_pts,movie->tracks[i].timescale,&media))return -1;
+            if(media<0)continue;
+            uint32_t index;Mp4SessionResult aligned=mp4_session_index_dts(f->session,i,(uint64_t)media,&index);
+            if(aligned==MP4_SESSION_END)continue;
+            if(aligned!=MP4_SESSION_OK)return -1;
+            indices[i]=index;mask|=UINT32_C(1)<<i;
+        }
+        indices[selected]=target;mask|=UINT32_C(1)<<selected;
+    }
+    if(mp4_session_reposition(f->session,mask,indices)!=MP4_SESSION_OK)return -1;
+    f->bootstrap[selected]=true;
+    for(uint32_t i=0;i<movie->track_count;++i)if(mask&(UINT32_C(1)<<i))mp4_packet_release(&f->pending[i]);
+    return 0;
+}
+EXPORT(SceMp4,0x96676BA0,int,sceMp4JumpPTS,uint32_t handle,uint64_t pts)
+{
+    Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
+    int result=jump_pts(slot->file,pts);end_operation(slot);return result;
+}
 EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,true);}
 EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,false);}
 EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)

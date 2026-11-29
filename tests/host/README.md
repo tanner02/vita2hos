@@ -771,3 +771,13 @@ cursors, cached previews, last output and buffer budget. Allocation/range
 failures and callback close attempts are also covered. Indexed packet leases
 preserve cursor/cache state through failures and retain data after Close;
 the shared 64-object limit is checked without consuming a sample.
+
+MP4 JumpPTS tests cover its NID and ARM register-word alignment, last-enabled
+video and one-run audio selection, zero-target resets, rejected seeks at EOF,
+and prefix refresh. Each metadata-read failure must preserve both stream
+cursors, cached previews, pending packets, last record and bootstrap flags;
+no payload is read by JumpPTS. Tests also distinguish the provider's -2 EOF
+reset side effect from rollback on an added on-demand I/O failure. Timing-only
+queries and cursor walks are checked against full sequential sample metadata
+across size formats and signed composition offsets; reader instrumentation
+rejects all chunk/size/payload reads, and every failing read preserves outputs.

@@ -49,6 +49,10 @@ static void recurse(File *f)
     assert(mp4_session_find_sync(*f->owner,0,0,MP4_SYNC_AFTER,&count)==MP4_SESSION_BUSY && count==123);
     assert(mp4_session_reposition(*f->owner,0,NULL)==MP4_SESSION_BUSY);
     assert(mp4_session_index_dts(*f->owner,0,0,&count)==MP4_SESSION_BUSY && count==123);
+    assert(!mp4_session_timing_runs(*f->owner,0,&count) && count==123);
+    Mp4SampleTime time;Mp4TimeCursor timed={0};
+    assert(mp4_session_sample_time(*f->owner,0,0,&time)==MP4_SESSION_BUSY);
+    assert(mp4_session_time_next(*f->owner,0,&timed,&time)==MP4_SESSION_BUSY && !timed.index);
     bool sync=true;assert(!mp4_session_has_sync_table(*f->owner,0,&sync) && sync);
     Mp4Packet *indexed=NULL;assert(mp4_session_read_index(*f->owner,0,1,&indexed)==MP4_SESSION_BUSY && !indexed);
     Mp4Timeline timeline;assert(mp4_session_timeline(*f->owner,0,&timeline)==MP4_SESSION_BUSY);
@@ -154,6 +158,16 @@ static void indexed_packet_tests(void)
     assert(mp4_session_index_dts(s,0,10,&index)==MP4_SESSION_OK && index==1);
     assert(mp4_session_index_dts(s,0,20,&index)==MP4_SESSION_OK && index==2);
     assert(mp4_session_index_dts(s,0,21,&index)==MP4_SESSION_END && index==2);
+    assert(mp4_session_timing_runs(s,0,&index) && index==1);
+    Mp4SampleTime time,saved;memset(&time,0xa5,sizeof(time));saved=time;f.reads=0;
+    assert(mp4_session_sample_time(s,0,1,&time)==MP4_SESSION_OK && time.dts==10 && time.pts==8 && time.duration==10 && !f.payload_reads);
+    unsigned time_calls=f.reads;
+    for(unsigned n=1;n<=time_calls;++n) {
+        f.reads=0;f.fail_read=n;time=saved;
+        assert(mp4_session_sample_time(s,0,1,&time)==MP4_SESSION_IO_ERROR && !memcmp(&time,&saved,sizeof(time)));f.fail_read=0;
+    }
+    assert(mp4_session_sample_index(s,0,&index) && !index);
+    Mp4TimeCursor timed={0};assert(mp4_session_time_next(s,0,&timed,&time)==MP4_SESSION_OK && !time.dts && time.pts==-2);
     Mp4Packet *held=NULL;f.reads=0;assert(mp4_session_read_index(s,0,1,&held)==MP4_SESSION_OK);view(held,1);unsigned calls=f.reads;
     assert(mp4_session_sample_index(s,0,&index) && !index);
     unsigned reads=f.reads;assert(mp4_session_peek(s,0,&again)==MP4_SESSION_OK && again.offset==first.offset && f.reads==reads);

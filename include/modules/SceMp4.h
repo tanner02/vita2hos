@@ -25,6 +25,9 @@ int sceMp4GetNextUnit(uint32_t handle,void *unit);
  * tracks and return the listed keyframe without consuming its cursor. */
 int sceMp4GetNextUnit2Ref(uint32_t handle,void *unit);
 int sceMp4GetNextUnit3Ref(uint32_t handle,void *unit);
+/* Private unsigned timestamp occupies R2/R3 after the handle on ARM32.
+ * Success repositions streams and refreshes the selected converter prefix. */
+int sceMp4JumpPTS(uint32_t handle,uint64_t pts);
 int sceMp4GetNextUnitData(uint32_t handle,void *destination);
 /* Observed provider operation: clear the first 12 record bytes. The handle
  * is ignored, including after CloseFile; no allocation is freed here. */

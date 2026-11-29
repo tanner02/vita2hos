@@ -26,6 +26,11 @@ typedef struct {
     uint32_t size,duration,description_index;
     bool sync;
 } Mp4Sample;
+typedef struct {uint64_t dts;int64_t pts;uint32_t duration;} Mp4SampleTime;
+typedef struct {
+    uint32_t index,timing_index,timing_left,delta,composition_index,composition_left;
+    uint64_t dts;int64_t composition_offset;
+} Mp4TimeCursor;
 typedef enum {
     MP4_SAMPLE_OK,MP4_SAMPLE_END,MP4_SAMPLE_INVALID,MP4_SAMPLE_IO_ERROR,
     MP4_SAMPLE_UNSUPPORTED,MP4_SAMPLE_LIMIT
@@ -58,6 +63,13 @@ Mp4SampleResult mp4_sample_seek_index(const Mp4Samples *samples,uint32_t index,
  * end of decode duration returns sample_count; later times return END.
  * This is raw DTS, not PTS, edit-list or private time-conversion policy. */
 Mp4SampleResult mp4_sample_index_dts(const Mp4Samples *samples,uint64_t target,uint32_t *out);
+/* Indexed raw timing only. Does not read size/chunk/sync tables or payload,
+ * validate a media extent, or consume a cursor. Output unchanged on failure. */
+Mp4SampleResult mp4_sample_time(const Mp4Samples *samples,uint32_t index,Mp4SampleTime *out);
+/* All-zero cursor starts a sequential metadata-only timing walk. Read only
+ * timing/composition runs as needed, not one file read per sample. Caller
+ * retains the unmodified cursor. Cursor/output unchanged on END/error. */
+Mp4SampleResult mp4_sample_time_next(const Mp4Samples *samples,Mp4TimeCursor *cursor,Mp4SampleTime *out);
 /* Binary search for a sync sample relative to a zero-based index (the EOF
  * index sample_count is allowed). Absent stss means every sample is sync;
  * an explicitly empty table means none. BEFORE/AFTER are strict; AT_OR modes
