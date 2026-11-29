@@ -68,6 +68,7 @@ int main(void)
     MISS(levels[1].pitch);MISS(levels[1].size);MISS(levels[1].source_type);
     MISS(levels[1].source_width);MISS(levels[1].source_height);MISS(levels[1].source_pitch);
     MISS(levels[1].source_size);MISS(levels[1].bytes_per_pixel);MISS(levels[1].block_bytes);
+    MISS(levels[1].yuv_format);MISS(levels[1].yuv_profile);
 #undef MISS
     changed=chain;changed.count=GXM_TEXTURE_MAX_MIP_LEVELS+1;
     assert(!gxm_texture_cache_find(&cache,&changed,source,64,&result));

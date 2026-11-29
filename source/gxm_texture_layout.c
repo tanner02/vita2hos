@@ -1,6 +1,10 @@
 #include <string.h>
 
 #include "gxm/texture_layout.h"
+#if defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && !defined(VITA2HOS_YUV_SCALAR)
+#include <arm_neon.h>
+#define GXM_YUV_NEON 1
+#endif
 
 #define R DkImageSwizzle_Red
 #define G DkImageSwizzle_Green
@@ -61,6 +65,23 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
     uint32_t bytes, components;
     const uint32_t base = ((uint32_t)texture->base_format << 24) |
                           ((uint32_t)texture->format0 << 31);
+    if(base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 || base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
+        if((type!=SCE_GXM_TEXTURE_LINEAR && type!=SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
+           texture->gamma_mode || (type!=SCE_GXM_TEXTURE_LINEAR_STRIDED && texture->mip_count))
+            return SCE_GXM_ERROR_UNSUPPORTED;
+        if(texture->swizzle_format>3)return SCE_GXM_ERROR_INVALID_VALUE;
+        result.width=texture->width+1;result.height=texture->height+1;
+        result.source_pitch=type==SCE_GXM_TEXTURE_LINEAR_STRIDED?
+            ((texture->mip_filter|(texture->min_filter<<1)|(texture->mip_count<<3)|(texture->lod_bias<<7))+1U)*4U:
+            (result.width+7)&~7U;
+        if(result.source_pitch<result.width)return SCE_GXM_ERROR_INVALID_VALUE;
+        result.source_type=type;result.source_width=result.source_pitch;result.source_height=result.height;
+        result.source_size=result.source_pitch*(result.height+((result.height+1)/2));
+        result.format=DkImageFormat_RGBA8_Unorm;result.bytes_per_pixel=4;
+        result.pitch=(result.width*4+31)&~31U;result.size=result.pitch*result.height;
+        result.yuv_format=base|(texture->swizzle_format<<12);result.yuv_profile=texture->swizzle_format>>1;
+        memcpy(result.swizzle,swizzle4[0],sizeof(result.swizzle));*layout=result;return 0;
+    }
     switch (base) {
 #define FORMAT(gxm, dk, bpp, count) \
     case SCE_GXM_TEXTURE_BASE_FORMAT_##gxm: \
@@ -191,6 +212,9 @@ int gxm_texture_get_mip_chain(const SceGxmTextureInner *texture, GxmTextureMipCh
     GxmTextureMipChain result = {0};
     int ret = gxm_texture_get_linear_layout(&level, &result.levels[0]);
     if (ret) return ret;
+    if(result.levels[0].yuv_format) {
+        result.count=1;result.source_size=result.levels[0].source_size;*chain=result;return 0;
+    }
     uint32_t width = result.levels[0].width, height = result.levels[0].height;
     uint32_t count = type == SCE_GXM_TEXTURE_LINEAR_STRIDED ? 1 : (texture->mip_count + 1) & 15;
     if (!count) count = 1;
@@ -250,6 +274,81 @@ static uint32_t spread_bits(uint32_t value)
     return (value | (value << 1)) & 0x55555555U;
 }
 
+static unsigned char yuv_channel(int value)
+{
+    value+=32768;
+    if(value<=0)return 0;
+    if(value>=255*65536)return 255;
+    return (unsigned char)((unsigned)value>>16);
+}
+
+#ifdef GXM_YUV_NEON
+static uint8x8_t yuv_neon_channel(int32x4_t low,int32x4_t high)
+{return vqmovn_u16(vcombine_u16(vqrshrun_n_s32(low,16),vqrshrun_n_s32(high,16)));}
+static void pack_yuv_neon(const GxmTextureLayout *l,const unsigned char *src,unsigned char *dst,
+    const unsigned char *u,const unsigned char *v,const unsigned char *chroma,bool planar,bool vu,
+    int yy,int rv,int gu,int gv,int bu,int offset)
+{
+    for(uint32_t row=0;row<l->height;row+=2)for(uint32_t col=0;col+8<=l->width;col+=8) {
+        uint8x8_t us,vs;
+        if(planar) {
+            uint32_t uraw,vraw;size_t at=(size_t)(row/2)*(l->source_pitch/2)+col/2;
+            memcpy(&uraw,u+at,4);memcpy(&vraw,v+at,4);us=vcreate_u8(uraw);vs=vcreate_u8(vraw);
+        } else {
+            /* Four complete UV/VU pairs, without touching row padding. */
+            uint8x8_t pairs=vld1_u8(chroma+(size_t)(row/2)*l->source_pitch+col);
+            uint8x8x2_t split=vuzp_u8(pairs,pairs);us=split.val[vu?1:0];vs=split.val[vu?0:1];
+        }
+        int16x8_t d=vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vzip_u8(us,us).val[0])),vdupq_n_s16(128));
+        int16x8_t e=vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vzip_u8(vs,vs).val[0])),vdupq_n_s16(128));
+        int32x4_t dl=vmovl_s16(vget_low_s16(d)),dh=vmovl_s16(vget_high_s16(d));
+        int32x4_t el=vmovl_s16(vget_low_s16(e)),eh=vmovl_s16(vget_high_s16(e));
+        int32x4_t rl=vmulq_n_s32(el,rv),rh=vmulq_n_s32(eh,rv);
+        int32x4_t gl=vaddq_s32(vmulq_n_s32(dl,gu),vmulq_n_s32(el,gv));
+        int32x4_t gh=vaddq_s32(vmulq_n_s32(dh,gu),vmulq_n_s32(eh,gv));
+        int32x4_t bl=vmulq_n_s32(dl,bu),bh=vmulq_n_s32(dh,bu);
+        for(uint32_t dy=0;dy<2 && row+dy<l->height;++dy) {
+            int16x8_t y=vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src+(size_t)(row+dy)*l->source_pitch+col))),vdupq_n_s16(offset));
+            int32x4_t yl=vmulq_n_s32(vmovl_s16(vget_low_s16(y)),yy),yh=vmulq_n_s32(vmovl_s16(vget_high_s16(y)),yy);
+            uint8x8x4_t rgba={{yuv_neon_channel(vaddq_s32(yl,rl),vaddq_s32(yh,rh)),
+                yuv_neon_channel(vsubq_s32(yl,gl),vsubq_s32(yh,gh)),yuv_neon_channel(vaddq_s32(yl,bl),vaddq_s32(yh,bh)),vdup_n_u8(255)}};
+            vst4_u8(dst+(size_t)(row+dy)*l->pitch+col*4,rgba);
+        }
+    }
+}
+#endif
+
+static int pack_yuv(const GxmTextureLayout *layout,const unsigned char *src,unsigned char *dst)
+{
+    if(layout->yuv_profile>3)return SCE_GXM_ERROR_INVALID_VALUE;
+    bool full=layout->yuv_profile>=2,bt709=(layout->yuv_profile&1)!=0;
+    bool planar=(layout->yuv_format&0xff000000)==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3;
+    bool vu=(layout->yuv_format&0x1000)!=0;
+    const uint32_t pitch=layout->source_pitch,ch=(layout->height+1)/2;
+    const unsigned char *chroma=src+(size_t)pitch*layout->height;
+    const unsigned char *u=chroma+(planar?(vu?(size_t)(pitch/2)*ch:0):(unsigned)vu);
+    const unsigned char *v=chroma+(planar?(vu?0:(size_t)(pitch/2)*ch):(unsigned)!vu);
+    int yy=full?65536:76309,rv=full?(bt709?103206:91881):(bt709?117489:104597);
+    int gu=full?(bt709?12276:22554):(bt709?13975:25675),gv=full?(bt709?30679:46802):(bt709?34925:53279);
+    int bu=full?(bt709?121609:116130):(bt709?138438:132201);
+    memset(dst,0,layout->size);
+    uint32_t first_col=0;
+#ifdef GXM_YUV_NEON
+    pack_yuv_neon(layout,src,dst,u,v,chroma,planar,vu,yy,rv,gu,gv,bu,full?0:16);
+    first_col=layout->width&~7U;
+#endif
+    for(uint32_t row=0;row<layout->height;row+=2)for(uint32_t col=first_col;col<layout->width;col+=2) {
+        size_t index=planar?(size_t)(row/2)*(pitch/2)+col/2:(size_t)(row/2)*pitch+col;
+        int d=(int)u[index]-128,e=(int)v[index]-128,red=rv*e,green=gu*d+gv*e,blue=bu*d;
+        for(uint32_t dy=0;dy<2 && row+dy<layout->height;++dy)for(uint32_t dx=0;dx<2 && col+dx<layout->width;++dx) {
+            int l=yy*((int)src[(size_t)(row+dy)*pitch+col+dx]-(full?0:16));
+            unsigned char *pixel=dst+(size_t)(row+dy)*layout->pitch+(col+dx)*4;
+            pixel[0]=yuv_channel(l+red);pixel[1]=yuv_channel(l-green);pixel[2]=yuv_channel(l+blue);pixel[3]=255;
+        }
+    }
+    return 0;
+}
+
 int gxm_texture_pack_linear(const GxmTextureLayout *layout, const void *source, size_t source_size,
                             void *destination, size_t destination_size)
 {
@@ -260,6 +359,7 @@ int gxm_texture_pack_linear(const GxmTextureLayout *layout, const void *source, 
 
     const unsigned char *src = source;
     unsigned char *dst = destination;
+    if(layout->yuv_format)return pack_yuv(layout,src,dst);
     const uint32_t bytes = layout->block_bytes ? layout->block_bytes : layout->bytes_per_pixel;
     const uint32_t width = layout->block_bytes ? (layout->width + 3) / 4 : layout->width;
     const uint32_t height = layout->block_bytes ? (layout->height + 3) / 4 : layout->height;

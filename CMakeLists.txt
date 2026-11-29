@@ -197,6 +197,8 @@ set_source_files_properties(source/gxm_vfp.c PROPERTIES
 # this file's boundary. Other translation units retain their existing options.
 set_source_files_properties(source/video_frame.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
+set_source_files_properties(source/gxm_texture_layout.c PROPERTIES
+    COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
 # Exact texture snapshots are often compared against uncached guest memory.
 # Keep the existing soft-float argument ABI while enabling bounded NEON loads

@@ -100,6 +100,7 @@ typedef struct SceGxmContext {
             uint8_t write_mask;
         } front_stencil, back_stencil;
         SceGxmTextureInner textures[GXM_TEXTURE_BINDING_COUNT];
+        uint32_t yuv_profiles[2];
         dk_surface_t background_ds;
         struct {
             void *cpu_addr;
@@ -392,6 +393,8 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
 
     /* Init default state */
     memset(&ctx->state, 0, sizeof(ctx->state));
+    ctx->state.yuv_profiles[0]=SCE_GXM_YUV_PROFILE_BT601_STANDARD;
+    ctx->state.yuv_profiles[1]=SCE_GXM_YUV_PROFILE_BT709_STANDARD;
 
     dkRasterizerStateDefaults(&ctx->state.rasterizer);
     ctx->state.rasterizer.cullMode = DkFace_None;
@@ -2069,6 +2072,17 @@ static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipC
     return 0;
 }
 
+EXPORT(SceGxm, 0xB32917F0, int, sceGxmSetYuvProfile, SceGxmContext *context,
+       unsigned int index, uint32_t profile)
+{
+    if(!context)return SCE_GXM_ERROR_INVALID_POINTER;
+    if(index>=2 || (unsigned)profile>=4)return SCE_GXM_ERROR_INVALID_VALUE;
+    if(context->state.in_scene)return SCE_GXM_ERROR_WITHIN_SCENE;
+    context->state.yuv_profiles[index]=(uint32_t)profile;
+    context->state.dirty.bit.textures=1;
+    return 0;
+}
+
 static int upload_texture_descriptors(SceGxmContext *context)
 {
     const SceGxmTextureInner *texture;
@@ -2110,6 +2124,10 @@ static int upload_texture_descriptors(SceGxmContext *context)
             return ret;
         }
         texture_layout = mip_chain.levels[0];
+        if(texture_layout.yuv_format) {
+            texture_layout.yuv_profile=context->state.yuv_profiles[(texture_layout.yuv_format>>13)&1];
+            mip_chain.levels[0]=texture_layout;
+        }
         context->timing.texture_lookup+=armGetSystemTick()-phase_start;
         phase_start=armGetSystemTick();
 
@@ -2169,7 +2187,8 @@ static int upload_texture_descriptors(SceGxmContext *context)
             bool uploaded=false;
             const uint32_t source_available=tex_block->size-offset;
             const uint32_t type = gxm_texture_get_type(texture);
-            if ((type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
+            if (texture_layout.yuv_format ||
+                (type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
                 texture_layout.pitch != texture_layout.source_pitch ||
                 offset % dkImageLayoutGetAlignment(&image_layout) != 0) {
                 ret = gxm_texture_stage_pooled(g_dk_device, &context->texture_staging,
