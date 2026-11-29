@@ -127,3 +127,7 @@ python3 tests/host/test_gxp_cache_revision.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude -Iexternal/vita-headers/include tests/host/load_preflight.c -o "$build_dir/load_preflight"
 "$build_dir/load_preflight"
+
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude tests/host/byte_equal.c -o "$build_dir/byte_equal"
+"$build_dir/byte_equal"

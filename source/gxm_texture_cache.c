@@ -1,5 +1,6 @@
 #include <string.h>
 #include "gxm/texture_cache.h"
+#include "byte_equal.h"
 
 /* Inspired by ZCode's texture-upload cache (bc4c041). Keep persistent ownership
  * separate from scene staging and compare owned bytes instead of a checksum. */
@@ -46,7 +47,7 @@ bool gxm_texture_cache_find(GxmTextureCache *cache, const GxmTextureMipChain *ch
     for (GxmTextureCacheEntry **slot=&cache->head;*slot;slot=&(*slot)->next) {
         GxmTextureCacheEntry *entry=*slot;
         if (entry->source!=source || !same_chain(chain,&entry->chain) ||
-            memcmp(entry->snapshot,source,chain->source_size)) continue;
+            !v2h_bytes_equal(entry->snapshot,source,chain->source_size)) continue;
         *slot=entry->next;entry->next=cache->head;cache->head=entry;
         *image=entry->image;
         return true;

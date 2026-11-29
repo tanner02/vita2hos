@@ -194,6 +194,12 @@ set_source_files_properties(source/gxm_vfp.c PROPERTIES
 set_source_files_properties(source/video_frame.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
+# Exact texture snapshots are often compared against uncached guest memory.
+# Keep the existing soft-float argument ABI while enabling bounded NEON loads
+# in this object, as for the conversion helpers above.
+set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
+    COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
+
 target_compile_options(vita2hos PRIVATE
     -Wextra
     -Wno-unused-parameter
