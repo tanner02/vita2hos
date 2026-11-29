@@ -31,7 +31,12 @@ calls are logged with their return codes and callers for bounded diagnosis.
 
 Static firmware inspection establishes the Init parameter sizes and validation
 branches, the compiled-SDK magic rule, GetResult's finished/error/copy paths,
-and Term's finished-state requirement. Evidence is retained privately under
+and Term's finished-state requirement. CommonDialog initialization stores the
+return from LibKernel library `0xcae9ace6`, NID `0x9f793f84`. That export reads
+a snapshot populated from the executable process parameter at offset `0x0c`,
+after checking the PSP2 parameter magic and nonzero structure version. This
+confirms that the magic rule uses the process compiled SDK, independently of
+the dialog parameter's SDK field. Evidence is retained privately under
 `work/netcheck-provider-rea/CommonDialog/{lifecycle-results,validation-results}`.
 The analysis views use the original section addresses and Thumb entry hints;
 no firmware code is distributed here. Ghidra sometimes merges code beyond a
@@ -41,7 +46,12 @@ bounded Thumb disassembly.
 Host ASan/UBSan and ARM UBSan checks cover lifecycle transitions, busy/concurrent
 Init, legacy/modern SDK rules, mode validation, guard pages, read-only input,
 unmapped input after Init, complete guarded output and unchanged error buffers.
-Native hardware validation is pending.
+The owned public-API Switch probe passed all 32 ordered checks on runtime
+`7cc7a55`, including complete guarded abort snapshots and unchanged signed-out
+and unsupported error buffers. Its fresh report SHA256 was
+`c1b09412cbd01fd2d25f38605470b3851386f6a52fbb37e74188e7c39161d4af`.
+The native process returned zero and HOME showed A Start. The fixture uses
+public SDK imports; see `tests/hardware/netcheck_dialog_probe`.
 
 Other common-dialog families still contain bring-up stubs. Rendering,
 configuration validation, Vita caller-thread rules, nested dialog categories,
