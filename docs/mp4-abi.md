@@ -874,3 +874,27 @@ stream enablement and decoder behavior are unchanged.
 An owned 32-track audio fixture checks both APIs through index 31, repeated
 queries, invalid-index output preservation, diagnostics disabled and subsequent
 stream enablement on host and ARM. This does not establish game playback.
+
+
+## Metadata caller stack candidates
+
+Opt-in diagnostics add one MP4_INFO_STACK_CANDIDATES record per file after
+the first successful metadata query. On an uninstrumented ARM32 build it scans
+at most 1024 readable bytes from the current native caller frame and reports
+at most 16 unique words with executable mappings and valid ARM/Thumb alignment.
+It queries candidate mappings without reading their code. A shorter readable
+prefix is used near a stack boundary. Host64 and address-sanitized builds emit
+no native frame candidates; synthetic scanner tests remain available.
+
+This is a bounded heuristic, not a stack unwind: saved function pointers or
+data can resemble return addresses. Candidate offsets and addresses only guide
+subsequent source-bound inspection; they do not establish a complete call chain.
+The current frame must stay mapped during the scan; foreign threads are never
+inspected. Logging is disabled in normal mode and retains the global report
+budget. Guest return values, stream records and lifecycle remain unchanged.
+
+The owned MP4 decode probe builder accepts --stream-info to create a distinct
+version-2 guest and mp4-decode-probe-v2.txt report. It adds compact/named
+metadata geometry and canary checks before the existing decode pipeline: 123
+checks across 18 decoded frames. Pass --metadata to its report verifier.
+The default version-1 guest and 121-check report contract remain unchanged.

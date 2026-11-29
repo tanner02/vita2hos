@@ -10,7 +10,7 @@ import subprocess
 from fixture import generate
 
 
-def build(sdk, output):
+def build(sdk, output, stream_info=False):
     here = Path(__file__).resolve().parent
     repo = here.parents[2]
     output.mkdir(parents=True, exist_ok=True)
@@ -28,13 +28,15 @@ def build(sdk, output):
     spec.loader.exec_module(helper)
     expected = {'sceMp4OpenFile','sceMp4CloseFile','sceMp4StartFileStreaming','sceMp4EnableStream','sceMp4Reset','sceMp4JumpPTS','sceMp4GetNextUnit','sceMp4GetNextUnit2Ref','sceMp4GetNextUnit3Ref','sceMp4GetNextUnitData','sceMp4ReleaseBuffer','sceMp4_CB91CEBC','sceMp4_D2871F1C','sceMp4_C05DFF01','sceIoOpen','sceIoWrite','sceIoClose','sceKernelExitProcess','sceVideodecInitLibrary','sceVideodecTermLibrary','sceAvcdecQueryDecoderMemSize','sceAvcdecCreateDecoder','sceAvcdecDeleteDecoder','sceAvcdecDecode','sceAvcdecDecodeFlush','sceAvcdecDecodeStop'}
     artifacts = []
-    for mode in ['normal']:
+    for mode in ['metadata' if stream_info else 'normal']:
         elf, guest = output/(mode+'.elf'), output/(mode+'.suprx')
-        expected_mode = expected
+        expected_mode = expected | ({'sceMp4_D5B26179','sceMp4GetStreamInfo'} if stream_info else set())
         flags = ['-Os', '-Wall', '-Wextra', '-Werror', '-std=gnu11', '-ffreestanding', '-fno-builtin',
                  '-fno-stack-protector', '-fno-tree-loop-distribute-patterns', '-DENABLE_VITASDK_BUILD_ASSERT',
                  '-march=armv7-a', '-marm', '-mfloat-abi=softfp', '-mfpu=neon', '-nostdlib',
                  '-Wl,-q,-e,module_start,-z,noexecstack']
+        if stream_info:
+            flags += ['-DMP4_TRACE_INFO_PROBE']
         subprocess.run([str(sdk/'bin/arm-vita-eabi-gcc'), *flags,
                         '-I'+str(repo/'include'), '-I'+str(output), str(here/'main.c'), '-L'+str(stubs),
                         '-lmp4_pipeline_stub', '-lSceVideodec_stub', '-lSceIofilemgr_stub', '-lSceLibKernel_stub', '-lgcc', '-o', str(elf)], env=env, check=True)
@@ -47,8 +49,8 @@ def build(sdk, output):
             assert (int(lib, 16), int(nid, 16)) in exports, name
         assert helper.validate_guest(guest.read_bytes())['function_imports'] == len(imports)
         artifacts.append({'mode': mode, 'file': guest.name, 'sha256': hashlib.sha256(guest.read_bytes()).hexdigest(),
-                          'imports': sorted(expected_mode), 'report': 'mp4-decode-probe-v1.txt'})
-    manifest = {'version': 1, 'fixture': fixture, 'artifacts': artifacts,
+                          'imports': sorted(expected_mode), 'report': 'mp4-decode-probe-v2.txt' if stream_info else 'mp4-decode-probe-v1.txt'})
+    manifest = {'version': 2 if stream_info else 1, 'fixture': fixture, 'artifacts': artifacts,
                 'source_sha256': hashlib.sha256((here/'main.c').read_bytes()).hexdigest(),
                 'sdk_callback_header_sha256': hashlib.sha256((sdk/'arm-vita-eabi/include/psp2/avplayer.h').read_bytes()).hexdigest(),
                 'hardware_execution': 'not performed by builder'}
@@ -60,5 +62,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--stream-info', action='store_true')
     args = parser.parse_args()
-    build(args.sdk, args.output)
+    build(args.sdk, args.output, args.stream_info)

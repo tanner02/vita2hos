@@ -1,5 +1,6 @@
 #include <switch.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -11,6 +12,7 @@
 #include "module.h"
 #include "media_probe.h"
 #include "guest_memory.h"
+#include "guest_stack_candidates.h"
 #include "mp4_bits.h"
 #include "modules/SceMp4.h"
 
@@ -29,6 +31,7 @@ typedef struct {
     uint8_t trace_count[TRACE_OPS];
     uint32_t trace_errors,trace_ends;
     uint32_t trace_info_seen[2];
+    bool trace_info_stack;
     SceAvPlayerFileReplacement file;
     Mp4Allocator allocator;
     SceUID fd;
@@ -502,7 +505,7 @@ static void trace_stream_info(Mp4File *f,uint32_t handle,int32_t index,bool name
         handle,(int)index,(unsigned)named,caller,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7],words[8],
         interval,aspect,language,(unsigned)bytes);
 }
-static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named,uintptr_t caller)
+static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named,uintptr_t caller,const void *frame)
 {
     size_t size=named?344:320;
     if(index<0 || !guest_memory_range(info,size,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
@@ -511,15 +514,37 @@ static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named,u
     int result=stream_info(slot->file,(uint32_t)index,record,named);
     if(!result)memcpy(info,record,size);
     trace_stream_info(slot->file,handle,index,named,result,record,caller);
+    if(!result && slot->file->trace_enabled && !slot->file->trace_info_stack) {
+        slot->file->trace_info_stack=true;
+        GuestStackCandidate candidates[16];size_t count=0;
+        /* ARM32 stack words are not native return pointers in host64 tests.
+         * Instrumented builds can also poison inter-frame stack padding. */
+#if defined(__arm__) && !defined(__SANITIZE_ADDRESS__)
+        count=guest_stack_candidates(frame,1024,candidates,16);
+#else
+        (void)frame;
+#endif
+        char line[480];int length=snprintf(line,sizeof(line),"MP4_INFO_STACK_CANDIDATES handle=0x%08" PRIx32 " index=%d count=%u",
+            handle,(int)index,(unsigned)count);
+        if(length>0 && (size_t)length<sizeof(line)) {
+            size_t used=(size_t)length;
+            for(size_t i=0;i<count;++i) {
+                int added=snprintf(line+used,sizeof(line)-used," +%u:0x%08" PRIxPTR,candidates[i].offset,candidates[i].address);
+                if(added<0 || (size_t)added>=sizeof(line)-used)break;
+                used+=(size_t)added;
+            }
+            media_probe_record("%s",line);
+        }
+    }
     end_operation(slot);return result;
 }
 EXPORT(SceMp4,0xD5B26179,int,sceMp4_D5B26179,uint32_t handle,int32_t index,void *info)
 {
-    return get_stream_info(handle,index,info,false,(uintptr_t)__builtin_return_address(0));
+    return get_stream_info(handle,index,info,false,(uintptr_t)__builtin_return_address(0),__builtin_frame_address(0));
 }
 EXPORT(SceMp4,0x8BE0E3D3,int,sceMp4GetStreamInfo,uint32_t handle,int32_t index,void *info)
 {
-    return get_stream_info(handle,index,info,true,(uintptr_t)__builtin_return_address(0));
+    return get_stream_info(handle,index,info,true,(uintptr_t)__builtin_return_address(0),__builtin_frame_address(0));
 }
 EXPORT(SceMp4,0x609E57AD,int,sceMp4EnableStream,uint32_t handle,int32_t index,uint32_t enable)
 {

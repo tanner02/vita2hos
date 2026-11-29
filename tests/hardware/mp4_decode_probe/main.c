@@ -9,7 +9,11 @@
 #include "owned_fixture.h"
 int sceAvcdecDecodeFlush(SceAvcdecCtrl *);
 int sceAvcdecDecodeStop(const SceAvcdecCtrl *,SceAvcdecArrayPicture *);
+#ifdef MP4_TRACE_INFO_PROBE
+#define REPORT "app0:/mp4-decode-probe-v2.txt"
+#else
 #define REPORT "app0:/mp4-decode-probe-v1.txt"
+#endif
 #define CANARY UINT32_C(0x6d219ac7)
 #define CODEC SCE_VIDEODEC_TYPE_HW_AVCDEC
 static struct {uint32_t before[64];unsigned char data[262144];uint32_t after[64];} blocks[8] __attribute__((aligned(256)));
@@ -99,7 +103,12 @@ int module_start(unsigned argc,const void *argv)
 {
     (void)argc;(void)argv;uint32_t handle=0,count=0;uint64_t duration=0;int active=0,live=0,rc;
     int fd=sceIoOpen(REPORT,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);if(fd<0)return -1;
-    const char header[]="mp4-decode-probe-v1\n";int written=sceIoWrite(fd,header,sizeof(header)-1);int closed=sceIoClose(fd);if(written!=(int)(sizeof(header)-1) || closed)return -1;
+#ifdef MP4_TRACE_INFO_PROBE
+    const char header[]="mp4-decode-probe-v2\n";
+#else
+    const char header[]="mp4-decode-probe-v1\n";
+#endif
+    int written=sceIoWrite(fd,header,sizeof(header)-1);int closed=sceIoClose(fd);if(written!=(int)(sizeof(header)-1) || closed)return -1;
     for(unsigned i=0;i<64;++i) {
         decoder_memory.before[i]=decoder_memory.after[i]=pixels.before[i]=pixels.after[i]=CANARY;
         for(unsigned j=0;j<8;++j)blocks[j].before[i]=blocks[j].after[i]=CANARY;
@@ -108,6 +117,18 @@ int module_start(unsigned argc,const void *argv)
     SceAvPlayerFileReplacement file={NULL,open_source,close_source,source_read,source_size};Mp4Allocator allocator={NULL,allocate_block,free_block};
     handle=sceMp4OpenFile("owned.mp4",&file,&allocator,0,0,0,0);REQUIRE("open",handle && opens==1 && !reads,handle);
     rc=sceMp4StartFileStreaming(handle,&count,&duration);REQUIRE("start",!rc && count==1 && duration==20000,count);
+#ifdef MP4_TRACE_INFO_PROBE
+    struct {uint32_t before[2],words[80],after[2];} compact;
+    struct {uint32_t before[2],words[86],after[2];} named;
+    for(unsigned i=0;i<2;++i)compact.before[i]=compact.after[i]=named.before[i]=named.after[i]=CANARY;
+    memset(compact.words,0xa5,sizeof(compact.words));memset(named.words,0xa5,sizeof(named.words));
+    rc=sceMp4_D5B26179(handle,0,compact.words);
+    REQUIRE("metadata_compact",!rc && compact.words[0]==0 && compact.words[1]==1 && compact.words[2]==32 && compact.words[3]==32 &&
+        compact.before[0]==CANARY && compact.before[1]==CANARY && compact.after[0]==CANARY && compact.after[1]==CANARY,0);
+    rc=sceMp4GetStreamInfo(handle,0,named.words);
+    REQUIRE("metadata_named",!rc && named.words[0]==0 && named.words[1]==1 && named.words[2]==32 && named.words[3]==32 &&
+        named.before[0]==CANARY && named.before[1]==CANARY && named.after[0]==CANARY && named.after[1]==CANARY,0);
+#endif
     unsigned warm_reads=reads;REQUIRE("enable",!sceMp4EnableStream(handle,0,1),0);
     SceAvcdecQueryDecoderInfo query={32,32,4};SceAvcdecDecoderInfo memory={0};
     rc=sceAvcdecQueryDecoderMemSize(CODEC,&query,&memory);REQUIRE("query",!rc && memory.frameMemSize<=sizeof(decoder_memory.data),rc);

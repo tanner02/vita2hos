@@ -27,7 +27,14 @@ void media_probe_record(const char *format,...){(void)format;}
 void log_printf(const char *format,...){(void)format;}
 SceUID sceIoOpen(const char *path,int flags,SceMode mode)
 {
-    (void)mode;assert(!strcmp(path,"app0:/mp4-decode-probe-v1.txt"));if(flags&SCE_O_TRUNC)report_length=0;return 3;
+    (void)mode;
+#ifdef MP4_TRACE_INFO_PROBE
+    assert(!strcmp(path,"app0:/mp4-decode-probe-v2.txt"));
+#else
+    assert(!strcmp(path,"app0:/mp4-decode-probe-v1.txt"));
+#endif
+    if(flags&SCE_O_TRUNC)report_length=0;
+    return 3;
 }
 int sceIoClose(SceUID fd){assert(fd==3);return 0;}
 SceSSize sceIoWrite(SceUID fd,const void *data,SceSize size)

@@ -11,6 +11,8 @@ modules:
           sceMp4OpenFile: 0x05474AF0
           sceMp4CloseFile: 0x920623C8
           sceMp4StartFileStreaming: 0x30E49E4D
+          sceMp4_D5B26179: 0xD5B26179
+          sceMp4GetStreamInfo: 0x8BE0E3D3
           sceMp4EnableStream: 0x609E57AD
           sceMp4Reset: 0x40351E1A
           sceMp4JumpPTS: 0x96676BA0

@@ -6,9 +6,9 @@ import re
 import sys
 
 
-def verify(raw):
+def verify(raw, metadata=False):
     lines = raw.splitlines()
-    assert lines and lines[0] == 'mp4-decode-probe-v1'
+    assert lines and lines[0] == ('mp4-decode-probe-v2' if metadata else 'mp4-decode-probe-v1')
     records = []
     for line in lines[1:]:
         match = re.fullmatch(r'(PASS|FAIL) (\w+) 0x([0-9a-f]{8})', line)
@@ -21,8 +21,12 @@ def verify(raw):
     expected.update({name: 3 for name in ['position', 'flush', 'eof', 'frames', 'reader']})
     expected.update({name: 18 for name in ['unit', 'copy', 'decode', 'frame']})
     expected.update(stop=9, drain_bound=9)
-    assert Counter(tag for tag, _ in records) == expected and len(records) == 121
-    assert records[-1] == ('batch_complete', 120)
+    if metadata:
+        expected.update(metadata_compact=1, metadata_named=1)
+        assert [value for tag, value in records if tag.startswith('metadata_')] == [0, 0]
+    total = 123 if metadata else 121
+    assert Counter(tag for tag, _ in records) == expected and len(records) == total
+    assert records[-1] == ('batch_complete', total-1)
     for tag in ['unit', 'copy', 'decode', 'frame']:
         assert [value for name, value in records if name == tag] == [(mode << 16) | i for mode in range(3) for i in range(6)]
     for tag in ['position', 'flush', 'eof', 'frames', 'reader']:
@@ -35,4 +39,4 @@ def verify(raw):
 
 
 if __name__ == '__main__':
-    print(json.dumps(verify(Path(sys.argv[1]).read_text()), indent=2))
+    print(json.dumps(verify(Path(sys.argv[1]).read_text(), '--metadata' in sys.argv[2:]), indent=2))

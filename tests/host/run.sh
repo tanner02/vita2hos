@@ -115,5 +115,8 @@ done
     -Itests/host/stubs -Iinclude tests/host/host_control.c -pthread -o "$build_dir/host_control"
 "$build_dir/host_control"
 python3 tests/host/test_remote_stop.py
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Itests/host/stubs -Iinclude tests/host/guest_stack_candidates.c -o "$build_dir/guest_stack_candidates"
+"$build_dir/guest_stack_candidates"
 
 python3 tests/host/test_gxp_cache_revision.py

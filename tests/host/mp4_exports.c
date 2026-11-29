@@ -605,7 +605,8 @@ static void stream_info_trace_tests(void)
             assert(sceMp4_D5B26179(h,n?INT32_MAX:32,compact)<0);
             assert(!memcmp(saved,compact,sizeof(saved)));
         }
-        unsigned info=0,errors=0;bool highest[2]={false,false};
+        unsigned info=0,errors=0,stacks=0;bool highest[2]={false,false};
+        for(unsigned i=0;i<trace_records;++i)if(strstr(trace_lines[i],"MP4_INFO_STACK_CANDIDATES"))++stacks;
         for(unsigned i=0;i<trace_records;++i)if(strstr(trace_lines[i],"MP4_INFO_RESULT")) {
             ++info;
             if(strstr(trace_lines[i],"result=-1")) {++errors;continue;}
@@ -613,7 +614,7 @@ static void stream_info_trace_tests(void)
             if(strstr(trace_lines[i],"index=31 named=0"))highest[0]=true;
             if(strstr(trace_lines[i],"index=31 named=1"))highest[1]=true;
         }
-        assert(enabled?(info==65 && errors==1 && highest[0] && highest[1]):!trace_records);
+        assert(enabled?(info==65 && errors==1 && stacks==1 && highest[0] && highest[1]):!trace_records);
         assert(!file_for(h)->enabled && !sceMp4EnableStream(h,31,1));
         assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
     }
