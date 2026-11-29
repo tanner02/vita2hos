@@ -3,6 +3,7 @@
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include "modules/SceNet.h"
+#include "net_inet_conv.h"
 #include "module.h"
 #include "log.h"
 #include "net_socket.h"
@@ -160,6 +161,88 @@ EXPORT(SceNetCtl,0x4DDD6149,int,sceNetCtlGetNatInfo,SceNetCtlNatInfo *natinfo)
 EXPORT(SceNetCtl,0xDFFC3ED4,int,sceNetCtlCheckCallback,void)
 {
     return 0;
+}
+
+/* ZCode: resolver surface. Offline there is no reachable DNS server, so
+ * lookups return the ENODNS resolver error and the caller's offline path
+ * executes; handles are tracked so create/destroy/get-error behave. */
+#define RESOLVER_MAX 8
+static Mutex resolver_lock;
+static bool resolver_used[RESOLVER_MAX];
+static int resolver_error[RESOLVER_MAX];
+
+EXPORT(SceNet,0x6DA29319,int,sceNetResolverCreate,const char *name,SceNetResolverParam *param,int flags)
+{
+    (void)name;(void)param;(void)flags;
+    mutexLock(&resolver_lock);
+    for(unsigned i=0;i<RESOLVER_MAX;i++) {
+        if(!resolver_used[i]) {
+            resolver_used[i]=true;
+            resolver_error[i]=(int)SCE_NET_ERROR_RESOLVER_EINTERNAL;
+            mutexUnlock(&resolver_lock);
+            return (int)i+1;
+        }
+    }
+    mutexUnlock(&resolver_lock);
+    return (int)SCE_NET_ERROR_RESOLVER_EBUSY;
+}
+
+EXPORT(SceNet,0x1EB11857,int,sceNetResolverStartNtoa,int rid,const char *hostname,
+       SceNetInAddr *addr,int timeout,int retry,int flags)
+{
+    (void)addr;(void)timeout;(void)retry;(void)flags;
+    mutexLock(&resolver_lock);
+    int index=rid-1;
+    if(index<0||index>=RESOLVER_MAX||!resolver_used[index]) {
+        mutexUnlock(&resolver_lock);
+        return (int)SCE_NET_ERROR_RESOLVER_EINTERNAL;
+    }
+    resolver_error[index]=(int)SCE_NET_ERROR_RESOLVER_ENODNS;
+    mutexUnlock(&resolver_lock);
+    LOG("sceNetResolverStartNtoa rid=%d hostname=%s -> no DNS offline",rid,
+        hostname?hostname:"(null)");
+    return (int)SCE_NET_ERROR_RESOLVER_ENODNS;
+}
+
+EXPORT(SceNet,0x874EF500,int,sceNetResolverGetError,int rid,int *result)
+{
+    mutexLock(&resolver_lock);
+    int index=rid-1;
+    if(index<0||index>=RESOLVER_MAX||!resolver_used[index]) {
+        mutexUnlock(&resolver_lock);
+        if(result)*result=0;
+        return (int)SCE_NET_ERROR_RESOLVER_EINTERNAL;
+    }
+    if(result)*result=resolver_error[index];
+    mutexUnlock(&resolver_lock);
+    return 0;
+}
+
+EXPORT(SceNet,0x3559F098,int,sceNetResolverDestroy,int rid)
+{
+    mutexLock(&resolver_lock);
+    int index=rid-1;
+    if(index<0||index>=RESOLVER_MAX||!resolver_used[index]) {
+        mutexUnlock(&resolver_lock);
+        return (int)SCE_NET_ERROR_RESOLVER_EINTERNAL;
+    }
+    resolver_used[index]=false;
+    resolver_error[index]=(int)SCE_NET_ERROR_RESOLVER_EINTERNAL;
+    mutexUnlock(&resolver_lock);
+    return 0;
+}
+
+/* Pure IPv4 conversions backed by include/net_inet_conv.h. */
+EXPORT(SceNet,0xD5EEB048,int,sceNetInetPton,int af,const char *src,void *dst)
+{
+    if(af!=NET_INET_AF_INET)return (int)0x804101E7; /* ENOSUPPORT family */
+    return net_inet_pton4(src,dst);
+}
+
+EXPORT(SceNet,0x98839B74,const char *,sceNetInetNtop,int af,const void *src,char *dst,unsigned int size)
+{
+    if(af!=NET_INET_AF_INET)return NULL;
+    return net_inet_ntop4(src,dst,size);
 }
 
 DECLARE_LIBRARY(SceNet,0x6BF8B2A2);
