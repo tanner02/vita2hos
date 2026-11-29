@@ -9,7 +9,7 @@ typedef struct { unsigned marker; } Service;
 /* Reproduce the SDK's narrow enum storage, independently of wire IDs. */
 typedef uint8_t HidNpadIdType;
 enum { HidNpadIdType_No1=0,HidNpadIdType_Handheld=32,
-       HidNpadStyleSet_NpadStandard=31,SfBufferAttr_HipcPointer=4,SfBufferAttr_In=1 };
+       HidNpadStyleSet_NpadStandard=31,SfBufferAttr_HipcPointer=8,SfBufferAttr_In=1 };
 typedef struct {
     unsigned buffer_attrs[8];
     struct {const void *ptr;size_t size;} buffers[8];
