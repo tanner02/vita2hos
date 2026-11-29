@@ -27,6 +27,7 @@
 #include "host_control.h"
 #include "cache_stream_probe.h"
 #include "gxm/cache_async.h"
+#include "gxm/cache_async_probe.h"
 #include "netcheck_dialog.h"
 #include "thread_probe.h"
 #include "media_probe.h"
@@ -324,6 +325,12 @@ int main(int argc, char *argv[])
     LOG("Starting at %s", timestr);
     LOG("HOST_CONTROL status=%d",SceNet_host_ready()?host_control_start(remote_stop_process):-1);
 
+    int async_probe=gxp_cache_async_probe();
+    if(async_probe) {
+        LOG("GXP_ASYNC_PROBE result=%d",async_probe);
+        if(async_probe==-2 || host_control_finish()<0)remote_stop_process();
+        return async_probe<0?1:0;
+    }
     int cache_probe=cache_stream_probe();
     if(cache_probe) {
         LOG("CACHE_STREAM_PROBE result=%d",cache_probe);

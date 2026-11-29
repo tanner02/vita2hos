@@ -103,6 +103,7 @@ add_executable(vita2hos
     source/gxm_shader_identity.c
     source/gxm_compiled_cache.c
     source/gxm_cache_async.c
+    source/gxm_cache_async_probe.c
     source/deko_utils.c
     source/load.c
     source/load_bind.c

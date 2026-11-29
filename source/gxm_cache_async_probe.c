@@ -1,0 +1,135 @@
+#include <switch.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "config.h"
+#include "gxm/cache_async.h"
+#include "gxm/cache_async_probe.h"
+#include "gxm/compiled_cache.h"
+#include "gxm/shader_identity.h"
+#include "uam_dksh.h"
+#include "vita_sha1.h"
+#define FLAG VITA2HOS_ROOT_PATH "/gxp-async-probe.enabled"
+#define REPORT VITA2HOS_ROOT_PATH "/gxp-async-probe-v1.txt"
+#define DIRECTORY VITA2HOS_ROOT_PATH "/gxp-cache"
+enum {PAIRS=6,BATCH=4,SOURCE=16716,BINARY=5888,FILES=1+PAIRS*BATCH*2};
+static char identities[BATCH][SOURCE+1],caller[SOURCE+1];
+static unsigned char payload[BINARY],expected[BINARY];
+static char paths[FILES][256];
+static unsigned owned,readbacks;
+
+static bool report(bool fresh,const char *format,...)
+{
+    FILE *file=fopen(REPORT,fresh?"wb":"ab");if(!file)return false;
+    va_list args;va_start(args,format);int n=vfprintf(file,format,args);va_end(args);
+    return fclose(file)==0 && n>0;
+}
+static uint64_t elapsed(uint64_t start)
+{return armTicksToNs(armGetSystemTick()-start)/1000;}
+/* Structurally valid cache payload only. Never used as GPU executable code. */
+static void binary(unsigned char *p,unsigned seed)
+{
+    memset(p,0,BINARY);memcpy(p,"DKSH",4);p[4]=24;p[8]=32;
+    for(unsigned i=0;i<4;++i)p[12+i]=(unsigned char)((BINARY-32)>>(8*i));
+    for(unsigned i=16;i<BINARY;++i)p[i]=(unsigned char)(i*131U+seed);
+}
+static bool prepare(uint64_t epoch,unsigned pair,unsigned mode,unsigned item)
+{
+    if(owned>=FILES)return false;
+    char *key=identities[item];
+    int n=snprintf(key,SOURCE+1,"v2h-gxp-async-probe-v1:%016" PRIx64 ":%u:%u:%u:",epoch,pair,mode,item);
+    if(n<0 || n>=SOURCE)return false;
+    for(unsigned i=(unsigned)n;i<SOURCE;++i)key[i]=(char)('a'+(i*13U+item)%26);
+    key[SOURCE]=0;
+    unsigned char hash[20];VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,key,SOURCE);vita_sha1_finish(&sha,hash);
+    char hex[41];for(unsigned i=0;i<20;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
+    n=snprintf(paths[owned],sizeof(paths[owned]),DIRECTORY "/00000000-%s.vsc",hex);
+    if(n<0 || (unsigned)n>=sizeof(paths[owned]))return false;
+    errno=0;if(access(paths[owned],F_OK)==0 || errno!=ENOENT){paths[owned][0]=0;return false;}
+    if(!report(false,"KEY %u %s\n",owned,paths[owned])){paths[owned][0]=0;return false;}
+    ++owned;return true;
+}
+static bool check(unsigned item,unsigned seed,bool pending)
+{
+    void *data=NULL;uint32_t size=0;binary(expected,seed);
+    bool okay=pending?v2h_gxp_cache_load(gxm_translation_cache_revision,0,identities[item],&data,&size):
+        gxm_compiled_cache_load(gxm_translation_cache_revision,0,identities[item],&data,&size);
+    okay=okay && size==BINARY && !memcmp(data,expected,BINARY);free(data);return okay;
+}
+static bool batch(uint64_t epoch,unsigned pair,unsigned mode,uint64_t *producer_us,
+                  uint64_t *complete_us,uint64_t *pending_hits)
+{
+    unsigned first=owned;
+    for(unsigned i=0;i<BATCH;++i)if(!prepare(epoch,pair,mode,i))return false;
+    V2hGxpCacheStats before,after;v2h_gxp_cache_stats(&before);
+    uint64_t start=armGetSystemTick();
+    for(unsigned i=0;i<BATCH;++i) {
+        unsigned seed=pair*32+mode*8+i+17;binary(payload,seed);memcpy(caller,identities[i],SOURCE+1);
+        if(mode)v2h_gxp_cache_store(gxm_translation_cache_revision,0,caller,payload,BINARY);
+        else gxm_compiled_cache_store(gxm_translation_cache_revision,0,caller,payload,BINARY);
+        memset(caller,0xcc,SOURCE);memset(payload,0xcc,BINARY);
+    }
+    *producer_us=elapsed(start);
+    if(mode) {
+        v2h_gxp_cache_stats(&after);
+        if(!report(false,"ACTIVE pair=%u jobs=%" PRIu64 " active=%u tick=%016" PRIx64 "\n",
+                   pair,after.jobs,(unsigned)after.active,armGetSystemTick()))return false;
+        /* A real renderer can consume a pending entry while persistence is
+         * active. This check and the status report are included in async
+         * completion wall time, after producer timing has ended. */
+        if(!check(BATCH-1,pair*32+mode*8+BATCH-1+17,true))return false;
+        uint64_t deadline=armGetSystemTick();
+        for(;;) {
+            v2h_gxp_cache_stats(&after);if(!after.jobs)break;
+            if(elapsed(deadline)>60000000)return false;
+            svcSleepThread(1000000);
+        }
+        if(after.enqueued-before.enqueued!=BATCH || after.completed-before.completed!=BATCH ||
+           after.discarded!=before.discarded || after.bytes || after.active)return false;
+    } else v2h_gxp_cache_stats(&after);
+    *complete_us=elapsed(start);*pending_hits=after.pending_hits-before.pending_hits;
+    for(unsigned i=0;i<BATCH;++i) {
+        if(!check(i,pair*32+mode*8+i+17,false))return false;
+        ++readbacks;
+        if(unlink(paths[first+i]))return false;
+        paths[first+i][0]=0;
+    }
+    return true;
+}
+int gxp_cache_async_probe(void)
+{
+    FILE *flag=fopen(FLAG,"rb");if(!flag)return 0;
+    if(fclose(flag))return -1;
+    if(!report(true,"gxp-async-probe-v1 pairs=%u batch=%u source=%u binary=%u\n",PAIRS,BATCH,SOURCE,BINARY))return -1;
+    owned=0;readbacks=0;memset(paths,0,sizeof(paths));
+    bool okay=false,worker=false;
+    if(access(VITA2HOS_ROOT_PATH "/uam-pending.enabled",F_OK)==0)goto done;
+    if(v2h_gxp_cache_start()!=0)goto done;
+    worker=true;uint64_t epoch=armGetSystemTick();
+    if(!report(false,"EPOCH %016" PRIx64 "\n",epoch) || !prepare(epoch,99,0,0))goto done;
+    /* Warm the original writer's directory budget outside the timed pairs. */
+    binary(payload,7);gxm_compiled_cache_store(gxm_translation_cache_revision,0,identities[0],payload,BINARY);
+    if(!check(0,7,false) || unlink(paths[0]))goto done;
+    paths[0][0]=0;++readbacks;
+    if(!report(false,"WARM readbacks=1\n"))goto done;
+    for(unsigned pair=0;pair<PAIRS;++pair) {
+        uint64_t producer[2]={0},complete[2]={0},hits[2]={0};
+        for(unsigned turn=0;turn<2;++turn) {
+            unsigned mode=(pair+turn)&1;
+            if(!batch(epoch,pair,mode,&producer[mode],&complete[mode],&hits[mode]))goto done;
+        }
+        if(!report(false,"PAIR %u sync_us=%" PRIu64 " enqueue_us=%" PRIu64 " async_complete_us=%" PRIu64 " pending_hits=%" PRIu64 " disk_readbacks=%u\n",
+                   pair,producer[0],producer[1],complete[1],hits[1],BATCH*2))goto done;
+    }
+    okay=readbacks==FILES;
+done:
+    if(worker && v2h_gxp_cache_finish()!=0)return -2;
+    /* Never delete an unvalidated file, including on failure. All successful
+     * pair files were checked and removed before the next pair began. */
+    if(!okay){(void)report(false,"FAIL readbacks=%u owned=%u\n",readbacks,owned);return -1;}
+    return report(false,"PASS complete pairs=%u disk_readbacks=%u pending_checks=%u cleanup=1\n",PAIRS,readbacks,PAIRS)?1:-1;
+}
