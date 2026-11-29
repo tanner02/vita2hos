@@ -1,11 +1,17 @@
 # YUV420 texture sampling
 
+With `media-probe.enabled`, the first four native YUV chain requests record
+`GXM_YUV_DESCRIPTOR`, including original descriptor words and sampler fields.
+These bounded records precede layout rejection and mip-filter normalization.
+
 Linear and linear-strided YUV420P2/P3 textures convert into owned RGBA8 staging
 storage before GPU sampling. P2 uses interleaved chroma; P3 uses separate planes.
 The UV/VU format bit selects their order. Luma rows use the declared stride
 (eight-pixel alignment for ordinary linear textures); chroma height rounds up
 for odd heights. P3 chroma rows use half the luma stride. Plane padding is part
 of the checked source allocation, and output row padding is zeroed.
+Both public base-only mip-count values, zero and one, are admitted. Zero encodes
+the descriptor count field as 15; it does not request a YUV mip chain.
 
 Each context has two color conversion slots. Slot 0 defaults to BT.601 limited
 range, slot 1 to BT.709 limited range. The typed `sceGxmSetYuvProfile` export

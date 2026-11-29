@@ -1,6 +1,26 @@
 #include <string.h>
 
 #include "gxm/texture_layout.h"
+#ifdef __SWITCH__
+#include <stdatomic.h>
+#include "log.h"
+#include "media_probe.h"
+static atomic_uint yuv_descriptor_records;
+static void trace_yuv_descriptor(const SceGxmTextureInner *texture,uint32_t format,uint32_t type)
+{
+    unsigned count=atomic_load_explicit(&yuv_descriptor_records,memory_order_relaxed);
+    if(count>=4 || !media_probe_active())return;
+    count=atomic_fetch_add_explicit(&yuv_descriptor_records,1,memory_order_relaxed);
+    if(count>=4)return;
+    uint32_t words[4];memcpy(words,texture,sizeof(words));char line[320];
+    int n=snprintf(line,sizeof(line),"GXM_YUV_DESCRIPTOR format=0x%08x type=0x%08x width=%u height=%u mips=%u mip_filter=%u min=%u mag=%u gamma=%u uaddr=%u vaddr=%u words=%08x,%08x,%08x,%08x",
+        (unsigned)format,(unsigned)type,(unsigned)texture->width+1,(unsigned)texture->height+1,
+        (unsigned)texture->mip_count,(unsigned)texture->mip_filter,(unsigned)texture->min_filter,(unsigned)texture->mag_filter,
+        (unsigned)texture->gamma_mode,(unsigned)texture->uaddr_mode,(unsigned)texture->vaddr_mode,
+        (unsigned)words[0],(unsigned)words[1],(unsigned)words[2],(unsigned)words[3]);
+    if(n>0 && (unsigned)n<sizeof(line)){media_probe_record("%s",line);LOG("%s",line);}
+}
+#endif
 #if defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && !defined(VITA2HOS_YUV_SCALAR)
 #include <arm_neon.h>
 #define GXM_YUV_NEON 1
@@ -45,6 +65,8 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
     if (!texture || !layout)
         return SCE_GXM_ERROR_INVALID_POINTER;
     const uint32_t type = (uint32_t)texture->type << 29;
+    const uint32_t base = ((uint32_t)texture->base_format << 24) |
+                          ((uint32_t)texture->format0 << 31);
     if (type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED &&
         type != SCE_GXM_TEXTURE_SWIZZLED && type != SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY &&
         type != SCE_GXM_TEXTURE_TILED)
@@ -63,11 +85,9 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
 
     GxmTextureLayout result = {0};
     uint32_t bytes, components;
-    const uint32_t base = ((uint32_t)texture->base_format << 24) |
-                          ((uint32_t)texture->format0 << 31);
     if(base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 || base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
         if((type!=SCE_GXM_TEXTURE_LINEAR && type!=SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
-           texture->gamma_mode || (type!=SCE_GXM_TEXTURE_LINEAR_STRIDED && texture->mip_count))
+           texture->gamma_mode || (type!=SCE_GXM_TEXTURE_LINEAR_STRIDED && texture->mip_count && texture->mip_count!=15))
             return SCE_GXM_ERROR_UNSUPPORTED;
         if(texture->swizzle_format>3)return SCE_GXM_ERROR_INVALID_VALUE;
         result.width=texture->width+1;result.height=texture->height+1;
@@ -207,6 +227,11 @@ int gxm_texture_get_mip_chain(const SceGxmTextureInner *texture, GxmTextureMipCh
     if (!texture) return SCE_GXM_ERROR_INVALID_POINTER;
     SceGxmTextureInner level = *texture;
     uint32_t type = (uint32_t)texture->type << 29;
+#ifdef __SWITCH__
+    uint32_t base=((uint32_t)texture->base_format<<24)|((uint32_t)texture->format0<<31);
+    if(base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 || base==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3)
+        trace_yuv_descriptor(texture,base|(texture->swizzle_format<<12),type);
+#endif
     /* Strided textures reuse the sampler fields to encode row stride. */
     if (type != SCE_GXM_TEXTURE_LINEAR_STRIDED) level.mip_filter = 0;
     GxmTextureMipChain result = {0};

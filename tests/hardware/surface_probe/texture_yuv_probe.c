@@ -61,7 +61,7 @@ int probe_texture_yuv(SceGxmContext *context,SceGxmRenderTarget *target,
         if(test>=2)CHECK(sceGxmSetYuvProfile(context,mode>>1,(SceGxmYuvProfile)profile));
         SceGxmTexture texture;SceGxmTextureFormat format=(planar?SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2)|(mode<<12);
         if(strided)CHECK(sceGxmTextureInitLinearStrided(&texture,data,format,9,7,pitch));
-        else CHECK(sceGxmTextureInitLinear(&texture,data,format,9,7,1));
+        else CHECK(sceGxmTextureInitLinear(&texture,data,format,9,7,color?0:1));
         if(strided)REQUIRE((uint32_t)sceGxmTextureSetMinFilter(&texture,SCE_GXM_TEXTURE_FILTER_POINT)==SCE_GXM_ERROR_UNSUPPORTED);
         else CHECK(sceGxmTextureSetMinFilter(&texture,SCE_GXM_TEXTURE_FILTER_POINT));
         CHECK(sceGxmTextureSetMagFilter(&texture,SCE_GXM_TEXTURE_FILTER_POINT));

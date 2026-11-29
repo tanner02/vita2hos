@@ -31,6 +31,11 @@ static void check(unsigned w,unsigned h,unsigned pitch,bool planar,unsigned mode
     if(strided)assert(!sceGxmTextureInitLinearStrided(&texture,NULL,format,w,h,pitch));
     else assert(!sceGxmTextureInitLinear(&texture,NULL,format,w,h,1));
     assert(!gxm_texture_get_mip_chain((void *)&texture,&chain));
+    if(!strided)for(unsigned count=0;count<=1;++count) {
+        GxmTextureMipChain alias;
+        assert(!sceGxmTextureSetMipmapCount(&texture,count));
+        assert(!gxm_texture_get_mip_chain((void *)&texture,&alias) && !memcmp(&alias,&chain,sizeof(chain)));
+    }
     GxmTextureLayout *l=&chain.levels[0];
     assert(chain.count==1 && !chain.offsets[0] && chain.source_size==size && l->source_size==size);
     assert(l->source_pitch==pitch && l->yuv_format==format && l->yuv_profile==(mode>>1));
