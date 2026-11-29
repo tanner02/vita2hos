@@ -108,7 +108,7 @@ esac
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
 if [ "$test" = gxm_cache_async ]; then
-    for mode in create-fail start-fail close-fail wait-fail cold-finish; do
+    for mode in create-fail start-fail close-fail wait-fail cold-finish quiet; do
         "$build_dir/$test" "$mode"
     done
 fi

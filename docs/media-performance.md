@@ -53,6 +53,11 @@ reads return independent copies of the newest matching entry; identical latest
 entries are deduplicated. Disk reads retain the existing complete validation
 and can proceed independently of the writer lock. An empty pending queue uses
 the existing reader directly, avoiding an extra identity hash on warm launches.
+New background writes wait for 250 milliseconds without foreground cache API
+activity and for all foreground calls to finish, including disk checks/reads.
+This lets bursts of shader creation finish before optional persistence starts.
+An active atomic write cannot be preempted. Continuous foreground activity can
+defer persistence until the queue limits cause optional writes to be discarded.
 
 This changes optional persistence scheduling, not shader generation or cache
 serialization. Allocation/startup failure and queue pressure discard optional
@@ -87,3 +92,14 @@ The same runtime also passed the owned packed-input GPU regression: six input
 representations, 24 expected pixel samples and the base draw checks, followed
 by native exit zero and observed HOME. This exercises renderer integration;
 the original game's rendering and gameplay still require separate validation.
+
+An original-game run with runtime `61b4c09`, before the quiet scheduling change,
+recorded 154 cold GXP shaders and 154 UAM cache hits after 42 address-layout
+retries. Median GLSL, UAM and GXP cache-call times were 39,411, 292,354.5 and
+218,082.5 microseconds respectively. These are diagnostic records, not an FPS
+measurement or a controlled scene comparison. Foreground SD operations still
+stalled while background writes ran; the logger also opens/closes its SD file
+for every message. This motivated deferring persistence during shader bursts.
+The run was stopped through privately cached native UDP control metadata;
+fresh HOME confirmed closure even though SD HTTP reads were unreliable under
+load. No full-game performance or rendering success is established by that run.

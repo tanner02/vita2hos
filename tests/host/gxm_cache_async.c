@@ -54,8 +54,31 @@ Result waitSingle(Waiter waiter,uint64_t ns)
     while(!done && !result)result=pthread_cond_timedwait(&done_changed,&done_lock,&until);
     assert(!pthread_mutex_unlock(&done_lock));return result?1:0;
 }
+static unsigned wait_serial;
+static uint64_t observed_wait_ns,fake_tick;
+static bool fake_time;
+static uint64_t cache_tick(void)
+{return fake_time?__atomic_load_n(&fake_tick,__ATOMIC_SEQ_CST):armGetSystemTick();}
 static Result queue_wait(CondVar *c,Mutex *m,uint64_t ns)
-{return fail_wait?1:condvarWaitTimeout(c,m,ns);}
+{
+    __atomic_store_n(&observed_wait_ns,ns,__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&wait_serial,1,__ATOMIC_SEQ_CST);
+    return fail_wait?1:condvarWaitTimeout(c,m,ns);
+}
+static pthread_mutex_t read_gate=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t read_changed=PTHREAD_COND_INITIALIZER;
+static bool block_read,read_entered;
+static bool controlled_load(const char *dir,const char *revision,uint32_t stage,
+                            const char *source,uint32_t capacity,void **data,uint32_t *size)
+{
+    assert(!pthread_mutex_lock(&read_gate));
+    if(block_read) {
+        read_entered=true;assert(!pthread_cond_broadcast(&read_changed));
+        while(block_read)assert(!pthread_cond_wait(&read_changed,&read_gate));
+    }
+    assert(!pthread_mutex_unlock(&read_gate));
+    return gxm_cache_load_owned(dir,revision,stage,source,capacity,data,size);
+}
 
 static pthread_mutex_t backend_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t backend_changed=PTHREAD_COND_INITIALIZER;
@@ -78,7 +101,13 @@ static void *queue_alloc(size_t n){return fail_alloc?NULL:malloc(n);}
 #define malloc queue_alloc
 #define gxm_compiled_cache_store controlled_store
 #define condvarWaitTimeout queue_wait
+#define KERNELRESULT(description) 0xEA01U
+#define armGetSystemTick cache_tick
+#define gxm_cache_load_owned controlled_load
 #include "../../source/gxm_cache_async.c"
+#undef gxm_cache_load_owned
+#undef armGetSystemTick
+#undef KERNELRESULT
 #undef condvarWaitTimeout
 #undef gxm_compiled_cache_store
 #undef malloc
@@ -165,6 +194,52 @@ static void cleanup(void)
     }
     assert(!closedir(dir) && !rmdir(directory));
 }
+static void wait_again(unsigned previous,uint64_t expected)
+{
+    for(unsigned i=0;i<2000;++i) {
+        if(__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST)>previous &&
+           __atomic_load_n(&observed_wait_ns,__ATOMIC_SEQ_CST)==expected) {
+            /* Taking this lock also proves the worker released it into wait. */
+            assert(!snapshot().active);return;
+        }
+        pause_tick();
+    }
+    assert(!"worker did not enter the expected quiet/foreground wait");
+}
+static unsigned advance(uint64_t ns)
+{
+    mutexLock(&queue_lock);unsigned serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&fake_tick,ns,__ATOMIC_SEQ_CST);condvarWakeAll(&changed);
+    mutexUnlock(&queue_lock);return serial;
+}
+static void *blocked_reader(void *data)
+{expect("r",0,"disk-seed",data,64);return NULL;}
+static void quiet_test(const unsigned char *data)
+{
+    fake_time=true;assert(!v2h_gxp_cache_start());
+    v2h_gxp_cache_store("r",0,"quiet",data,64);
+    wait_again(0,250000000);
+    unsigned serial=advance(100000000);wait_again(serial,150000000);
+    expect("r",0,"quiet",data,64); /* A foreground hit restarts the quiet period. */
+    serial=advance(200000000);wait_again(serial,150000000);
+    assert(snapshot().jobs==1 && snapshot().completed==0);
+    assert(!pthread_mutex_lock(&read_gate));block_read=true;
+    assert(!pthread_mutex_unlock(&read_gate));pthread_t reader_thread;
+    assert(!pthread_create(&reader_thread,NULL,blocked_reader,(void *)data));
+    assert(!pthread_mutex_lock(&read_gate));
+    while(!read_entered)assert(!pthread_cond_wait(&read_changed,&read_gate));
+    assert(!pthread_mutex_unlock(&read_gate));
+    /* Even after quiet expires, an actual disk API call prevents new writes. */
+    serial=advance(1000000000);wait_again(serial,UINT64_MAX);
+    assert(snapshot().jobs==1 && snapshot().completed==0);
+    assert(!pthread_mutex_lock(&read_gate));block_read=false;
+    assert(!pthread_cond_broadcast(&read_changed));assert(!pthread_mutex_unlock(&read_gate));
+    assert(!pthread_join(reader_thread,NULL));
+    serial=advance(1100000000);wait_again(serial,150000000);
+    advance(1300000000);idle();assert(snapshot().completed==1);
+    assert(!v2h_gxp_cache_finish());cleanup();
+    puts("Async cache: quiet reset, in-progress foreground read and timed drain PASS");
+}
 int main(int argc,char **argv)
 {
     alarm(20);
@@ -173,6 +248,7 @@ int main(int argc,char **argv)
     unsigned char a[64],b[64];binary(a,64,17);binary(b,64,29);
     gxm_compiled_cache_store("r",0,"disk-seed",a,64);
     gxm_compiled_cache_store("r",0,"race",a,64);
+    if(argc>1 && !strcmp(argv[1],"quiet")){quiet_test(a);return 0;}
     if(argc>1) {
         fail_create=!strcmp(argv[1],"create-fail");fail_start=!strcmp(argv[1],"start-fail");
         fail_close=!strcmp(argv[1],"close-fail");fail_wait=!strcmp(argv[1],"wait-fail");

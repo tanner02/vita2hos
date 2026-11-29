@@ -3,7 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Start before guest callers; finish after they quiesce. Optional writes may
+/* Start before guest callers; finish after they quiesce. New writes wait for
+ * 250 ms without foreground cache API activity and no calls still in progress.
+ * An already active write is not preempted. Optional writes may
  * be dropped on allocation/startup failure, capacity pressure or shutdown.
  * Finish waits at most one second for an active writer; -1 requires native
  * process exit without tearing down filesystem or worker-owned resources. */

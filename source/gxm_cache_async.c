@@ -23,6 +23,7 @@
 #endif
 #define ASYNC_SOURCE_LIMIT (2U*1024U*1024U)
 #define ASYNC_BINARY_LIMIT (8U*1024U*1024U)
+#define ASYNC_QUIET_NS UINT64_C(250000000)
 
 /* This existing reader has no shared mutable budget/state. Atomic replacement
  * permits concurrent reads; a replacement/unlink race is a validated miss. */
@@ -43,6 +44,22 @@ static Thread writer;
 static bool attempted,created,started,stopping,accepting;
 static CacheJob *head,*tail,*active;
 static V2hGxpCacheStats stats;
+/* Cache API activity brackets all caller-side file checks/reads, not only the
+ * copy into the queue. Avoid starting another SD write during a shader burst;
+ * an already active atomic write still runs to completion. */
+static unsigned foreground_calls;
+static uint64_t last_foreground_tick;
+
+static void foreground_begin(void)
+{
+    mutexLock(&queue_lock);++foreground_calls;mutexUnlock(&queue_lock);
+}
+static void foreground_end(void)
+{
+    mutexLock(&queue_lock);--foreground_calls;
+    last_foreground_tick=armGetSystemTick();
+    condvarWakeAll(&changed);mutexUnlock(&queue_lock);
+}
 
 static bool async_key(const char *revision,const char *identity,size_t *rlen,size_t *ilen,
                       unsigned char hash[20])
@@ -81,8 +98,16 @@ static void write_main(void *unused)
 {
     (void)unused;mutexLock(&queue_lock);
     for(;;) {
-        while(!stopping && !head) {
-            if(R_FAILED(condvarWaitTimeout(&changed,&queue_lock,UINT64_MAX))) {
+        while(!stopping) {
+            uint64_t wait=UINT64_MAX;
+            if(head && !foreground_calls) {
+                uint64_t quiet=armTicksToNs(armGetSystemTick()-last_foreground_tick);
+                if(quiet>=ASYNC_QUIET_NS)break;
+                wait=ASYNC_QUIET_NS-quiet;
+            }
+            Result result=condvarWaitTimeout(&changed,&queue_lock,wait);
+            bool timeout=wait!=UINT64_MAX && result==KERNELRESULT(TimedOut);
+            if(R_FAILED(result) && !timeout) {
                 accepting=false;stopping=true;discard_queued();break;
             }
         }
@@ -124,7 +149,7 @@ int v2h_gxp_cache_finish(void)
     if(R_FAILED(result))return -1;
     mutexLock(&queue_lock);created=false;started=false;mutexUnlock(&queue_lock);return 0;
 }
-void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identity,
+static void store_foreground(const char *revision,uint32_t stage,const char *identity,
                         const void *data,uint32_t size)
 {
     size_t rlen,ilen;unsigned char hash[20];
@@ -153,7 +178,7 @@ void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identit
     if(stats.bytes>stats.peak_bytes)stats.peak_bytes=stats.bytes;
     condvarWakeAll(&changed);mutexUnlock(&queue_lock);
 }
-bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity,
+static bool load_foreground(const char *revision,uint32_t stage,const char *identity,
                        void **output,uint32_t *size)
 {
     if(output)*output=NULL;
@@ -181,6 +206,18 @@ bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity
     ++stats.disk_reads;mutexUnlock(&queue_lock);
     return gxm_cache_load_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,
                                UINT32_MAX,output,size);
+}
+void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identity,
+                        const void *data,uint32_t size)
+{
+    foreground_begin();store_foreground(revision,stage,identity,data,size);
+    foreground_end();
+}
+bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity,
+                       void **output,uint32_t *size)
+{
+    foreground_begin();bool result=load_foreground(revision,stage,identity,output,size);
+    foreground_end();return result;
 }
 void v2h_gxp_cache_stats(V2hGxpCacheStats *output)
 {
