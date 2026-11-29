@@ -4,6 +4,20 @@ vertex-uniform and fragment-uniform rings now share one allocation at distinct
 page-aligned interior addresses. Four 4096-byte regions filled with 0xa5 surround
 the rings. After rendering and cleanup, every guard byte must remain unchanged.
 
+The optional `-DVITA2HOS_INDEX_FETCH_PROBE=ON` variant identifies itself as
+draw probe v17 (cube v14). It uses the base suite and cannot be combined with
+the optional texture suites. Three additional draws use U16 indices, U32 low
+indices and U32 indices above 65535. Both vertex streams and the index array
+start at interior allocation addresses with poisoned prefixes. Attribute
+offsets are nonzero, position/UV strides differ, and only four nonzero-numbered
+vertices contain the expected fullscreen quad. Low vertices remain offscreen
+in the high-index case, so truncating to U16 cannot pass. Each draw rotates its
+texture palette and checks four framebuffer pixels after `sceGxmFinish`.
+Require all three `PASS index_fetch_*` tags and the complete base suite;
+`verify-index-fetch.py` checks draw v17 report contents. Compilation alone is
+not a hardware pass. These cases do not establish mixed index-source wrapping,
+packed shader inputs, instancing or guest buffer lifetime behavior.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not

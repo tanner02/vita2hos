@@ -10,7 +10,9 @@
 #include "draw_probe.h"
 #ifdef VITA2HOS_VISIBLE_CUBE
 #define PROBE_NAME "visible_cube"
-#ifdef VITA2HOS_TEXTURE_YUV_PROBE
+#ifdef VITA2HOS_INDEX_FETCH_PROBE
+#define PROBE_VERSION "14"
+#elif defined(VITA2HOS_TEXTURE_YUV_PROBE)
 #define PROBE_VERSION "13"
 #elif defined(VITA2HOS_TEXTURE_ALPHA_PROBE)
 #define PROBE_VERSION "12"
@@ -24,7 +26,9 @@
 #define PROBE_REPORT "app0:/visible-cube.txt"
 #else
 #define PROBE_NAME "draw_probe"
-#ifdef VITA2HOS_TEXTURE_YUV_PROBE
+#ifdef VITA2HOS_INDEX_FETCH_PROBE
+#define PROBE_VERSION "17"
+#elif defined(VITA2HOS_TEXTURE_YUV_PROBE)
 #define PROBE_VERSION "16"
 #elif defined(VITA2HOS_TEXTURE_ALPHA_PROBE)
 #define PROBE_VERSION "15"
