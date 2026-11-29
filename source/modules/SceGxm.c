@@ -2072,8 +2072,9 @@ static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipC
     return 0;
 }
 
-EXPORT(SceGxm, 0xB32917F0, int, sceGxmSetYuvProfile, SceGxmContext *context,
-       unsigned int index, uint32_t profile)
+/* Keep the guest's full register value for validation even when the native
+ * compiler represents the public four-value enum using fewer than 32 bits. */
+static int vita_gxm_set_yuv_profile(SceGxmContext *context,unsigned int index,uint32_t profile)
 {
     if(!context)return SCE_GXM_ERROR_INVALID_POINTER;
     if(index>=2 || (unsigned)profile>=4)return SCE_GXM_ERROR_INVALID_VALUE;
@@ -2082,6 +2083,7 @@ EXPORT(SceGxm, 0xB32917F0, int, sceGxmSetYuvProfile, SceGxmContext *context,
     context->state.dirty.bit.textures=1;
     return 0;
 }
+EXPORT_FUNC(SceGxm, 0xB32917F0, vita_gxm_set_yuv_profile)
 
 static int upload_texture_descriptors(SceGxmContext *context)
 {
