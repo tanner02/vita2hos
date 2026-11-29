@@ -2189,7 +2189,7 @@ static int upload_texture_descriptors(SceGxmContext *context)
             bool uploaded=false;
             const uint32_t source_available=tex_block->size-offset;
             const uint32_t type = gxm_texture_get_type(texture);
-            if (texture_layout.yuv_format ||
+            if (texture_layout.yuv_format || texture_layout.gamma_expand ||
                 (type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
                 texture_layout.pitch != texture_layout.source_pitch ||
                 offset % dkImageLayoutGetAlignment(&image_layout) != 0) {

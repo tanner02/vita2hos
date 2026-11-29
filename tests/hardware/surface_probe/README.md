@@ -26,6 +26,18 @@ SHA256: `a927c15c5af2949053bf31430fc49f673bc4d123a93898af910831a2bf06fdcf`.
 These simple draws passed; the commercial-game rendering corruption remains
 unresolved and needs additional packed-input, shader and draw-state evidence.
 
+`-DVITA2HOS_TEXTURE_GAMMA_PROBE=ON` selects draw v18 (cube v15), using the
+base suite without other optional variants. Its 22 additional draws sample
+R8/RG8 textures with gamma on red or red/green across linear, strided, swizzled,
+arbitrary swizzled and tiled layouts. Strided input rows deliberately equal
+the native RGBA row pitch, requiring conversion even when pitches match.
+Two additional R8 swizzles check gamma-decoded red routed into output alpha.
+Nine framebuffer pixels per draw are checked against sRGB-decoded byte values
+(128 becomes 55, 64 becomes 13), with one UNORM rounding step allowed. For
+RG8 red-only gamma, green must remain 64. `verify-gamma.py` checks the report;
+native exit and fresh report provenance must be verified separately. This
+does not prove exact Vita gamma transfer curves, mip selection or gameplay.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not

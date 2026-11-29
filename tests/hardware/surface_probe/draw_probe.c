@@ -546,6 +546,10 @@ int probe_draw(SceGxmContext *context, SceGxmRenderTarget *target,
     if (!ret) ret=probe_texture_yuv(context,target,surface,pixels,vertex,fragment,
         matrix,sampler,vertices,indices,hooks);
 #endif
+#ifdef VITA2HOS_TEXTURE_GAMMA_PROBE
+    if (!ret) ret=probe_texture_gamma(context,target,surface,pixels,vertex,fragment,
+        matrix,sampler,vertices,indices,hooks);
+#endif
 
 done:
 #ifdef VITA2HOS_TEXTURE_USAGE_PROBE

@@ -110,7 +110,8 @@ int main(void)
     }
     assert(!sceGxmTextureInitLinear(&texture,NULL,SCE_GXM_TEXTURE_FORMAT_R8,8,8,1));
     assert(!sceGxmTextureSetGammaMode(&texture,SCE_GXM_TEXTURE_GAMMA_R));
-    assert((uint32_t)gxm_texture_get_linear_layout(inner,&layout)==SCE_GXM_ERROR_UNSUPPORTED);
+    assert(!gxm_texture_get_linear_layout(inner,&layout));
+    assert(layout.format==DkImageFormat_RGBA8_Unorm_sRGB && layout.gamma_expand==1);
     assert((uint32_t)sceGxmTextureSetGammaMode(NULL,SCE_GXM_TEXTURE_GAMMA_NONE)==SCE_GXM_ERROR_INVALID_POINTER);
     /* The SDK's row-count boundary applies to physical blocks, not texels. */
     assert(!gxm_texture_native_one_gob(NULL));

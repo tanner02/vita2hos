@@ -162,17 +162,26 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
     }
 
     if (texture->gamma_mode != 0) {
-        /* The pinned renderer uses native sRGB sampling for color textures.
-         * Keep channel-selective modes and formats without an sRGB native
-         * equivalent unsupported instead of silently sampling them linearly. */
-        if (texture->gamma_mode != (SCE_GXM_TEXTURE_GAMMA_BGR >> 27))
+        if (texture->gamma_mode != (SCE_GXM_TEXTURE_GAMMA_BGR >> 27) &&
+            texture->gamma_mode != (SCE_GXM_TEXTURE_GAMMA_GR >> 27))
             return SCE_GXM_ERROR_UNSUPPORTED;
-        switch (result.format) {
-        case DkImageFormat_RGBA8_Unorm: result.format = DkImageFormat_RGBA8_Unorm_sRGB; break;
-        case DkImageFormat_RGBA_BC1: result.format = DkImageFormat_RGBA_BC1_sRGB; break;
-        case DkImageFormat_RGBA_BC2: result.format = DkImageFormat_RGBA_BC2_sRGB; break;
-        case DkImageFormat_RGBA_BC3: result.format = DkImageFormat_RGBA_BC3_sRGB; break;
-        default: return SCE_GXM_ERROR_UNSUPPORTED;
+        /* Maxwell has no R8/RG8 sRGB image format. Expand encoded channels
+         * without quantizing decoded values on the CPU; hardware decodes
+         * before filtering and descriptor swizzling. For RG with gamma R,
+         * carry the unchanged G in native alpha, which sRGB does not decode. */
+        if (result.format == DkImageFormat_R8_Unorm || result.format == DkImageFormat_RG8_Unorm) {
+            result.gamma_expand=texture->gamma_mode;
+            result.format=DkImageFormat_RGBA8_Unorm_sRGB;
+        } else {
+            if (texture->gamma_mode != (SCE_GXM_TEXTURE_GAMMA_BGR >> 27))
+                return SCE_GXM_ERROR_UNSUPPORTED;
+            switch (result.format) {
+            case DkImageFormat_RGBA8_Unorm: result.format = DkImageFormat_RGBA8_Unorm_sRGB; break;
+            case DkImageFormat_RGBA_BC1: result.format = DkImageFormat_RGBA_BC1_sRGB; break;
+            case DkImageFormat_RGBA_BC2: result.format = DkImageFormat_RGBA_BC2_sRGB; break;
+            case DkImageFormat_RGBA_BC3: result.format = DkImageFormat_RGBA_BC3_sRGB; break;
+            default: return SCE_GXM_ERROR_UNSUPPORTED;
+            }
         }
     }
 
@@ -185,6 +194,9 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
         memcpy(result.swizzle, components == 1 ? swizzle1[swizzle] : swizzle4[swizzle],
                sizeof(result.swizzle));
     }
+    if (result.gamma_expand == 1 && components == 2)
+        for (unsigned i=0;i<4;++i)
+            if (result.swizzle[i] == DkImageSwizzle_Green) result.swizzle[i]=DkImageSwizzle_Alpha;
 
     result.source_type = type;
     result.bytes_per_pixel = result.block_bytes ? 0 : bytes;
@@ -226,9 +238,9 @@ int gxm_texture_get_linear_layout(const SceGxmTextureInner *texture, GxmTextureL
     result.source_size = result.source_pitch * result.source_height;
     /* A staging copy makes small source rows representable by Maxwell's
      * 32-byte stride units without changing how source pixels are addressed. */
-    result.pitch = (result.width * bytes + 31) & ~31U;
+    result.pitch = (result.width * (result.gamma_expand ? 4 : bytes) + 31) & ~31U;
     if ((type == SCE_GXM_TEXTURE_LINEAR || type == SCE_GXM_TEXTURE_LINEAR_STRIDED) &&
-        result.source_pitch % 32 == 0)
+        !result.gamma_expand && result.source_pitch % 32 == 0)
         result.pitch = result.source_pitch;
     result.size = result.pitch * result.height;
     if (result.block_bytes) {
@@ -412,6 +424,11 @@ int gxm_texture_pack_linear(const GxmTextureLayout *layout, const void *source, 
         return SCE_GXM_ERROR_INVALID_POINTER;
     if (source_size < layout->source_size || destination_size < layout->size)
         return SCE_GXM_ERROR_INVALID_VALUE;
+    if (layout->gamma_expand &&
+        ((layout->gamma_expand!=1 && layout->gamma_expand!=3) || layout->block_bytes ||
+         !layout->bytes_per_pixel || layout->bytes_per_pixel>2 ||
+         (uint64_t)layout->width*4>layout->pitch))
+        return SCE_GXM_ERROR_INVALID_VALUE;
 
     const unsigned char *src = source;
     unsigned char *dst = destination;
@@ -471,6 +488,20 @@ int gxm_texture_pack_linear(const GxmTextureLayout *layout, const void *source, 
 #undef PACK_SWIZZLED
     } else {
         return SCE_GXM_ERROR_UNSUPPORTED;
+    }
+    if (layout->gamma_expand) {
+        /* Each row currently contains unpacked source bytes. Expand backwards
+         * in that row so writing RGBA never overwrites a remaining source. */
+        for (uint32_t y=0;y<height;++y) {
+            unsigned char *row=dst+y*layout->pitch;
+            for (uint32_t x=width;x--;) {
+                unsigned r=row[x*bytes],g=bytes==2 ? row[x*bytes+1] : 0;
+                row[x*4]=r;
+                row[x*4+1]=layout->gamma_expand==3 ? g : 0;
+                row[x*4+2]=0;
+                row[x*4+3]=bytes==2 && layout->gamma_expand==1 ? g : 255;
+            }
+        }
     }
     return 0;
 }

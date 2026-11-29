@@ -13,6 +13,9 @@ typedef struct {
     uint32_t bytes_per_pixel;
     uint32_t block_bytes; /* Nonzero for 4x4 BC blocks; source dimensions are block counts. */
     uint32_t yuv_format, yuv_profile; /* Zero format for ordinary textures; profile is SceGxmYuvProfile. */
+    /* Expand R8/RG8 into native RGBA8 sRGB. Source byte widths/footprints stay
+     * unchanged. 1 decodes R, 3 decodes R/G; undecoded G travels in alpha. */
+    uint32_t gamma_expand;
 } GxmTextureLayout;
 
 #define GXM_TEXTURE_MAX_MIP_LEVELS 13

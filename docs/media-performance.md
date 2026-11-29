@@ -37,3 +37,11 @@ large cache-directory metadata costs, full shader preparation or game FPS.
 Both existing cache revisions were independently checked in the linked native
 ELF, and the two cache objects reference the adapter while the baseline probe
 and adapter itself retain ordinary fdopen.
+
+With `media-probe.enabled`, failed texture-layout preparation also emits at
+most 16 `GXM_TEXTURE_REJECT` netlog records per process. They include the
+original four descriptor words, decoded format/type, sampler and gamma fields,
+and the mip level that failed. The return value and draw rejection behavior
+are unchanged. Use these records to distinguish an unsupported format from
+unsupported descriptor settings; a repeated generic texture-error line alone
+does not establish which field failed.

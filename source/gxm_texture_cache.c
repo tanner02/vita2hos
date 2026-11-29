@@ -40,7 +40,7 @@ static bool same_chain(const GxmTextureMipChain *a, const GxmTextureMipChain *b)
             x->source_height!=y->source_height || x->source_pitch!=y->source_pitch ||
             x->source_size!=y->source_size || x->bytes_per_pixel!=y->bytes_per_pixel ||
             x->block_bytes!=y->block_bytes || x->yuv_format!=y->yuv_format ||
-            x->yuv_profile!=y->yuv_profile) return false;
+            x->yuv_profile!=y->yuv_profile || x->gamma_expand!=y->gamma_expand) return false;
     }
     return true;
 }
