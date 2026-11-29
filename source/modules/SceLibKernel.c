@@ -85,7 +85,7 @@ EXPORT(SceLibKernel, 0xB295EB61, void *, sceKernelGetTLSAddr, int key)
 
     if (key >= 0 && key <= 0x100) {
         ti = SceKernelThreadMgr_get_thread_info();
-        return &ti->vita_tls[key];
+        return ti && ti->vita_tls ? &ti->vita_tls[key] : NULL;
     }
 
     return NULL;

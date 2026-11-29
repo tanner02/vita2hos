@@ -1,10 +1,11 @@
 # Network transport groundwork
 
 `net_socket.c` provides a private descriptor table for guest sockets and epoll
-objects. It is compiled into the runtime but is not yet connected to SceNet
-exports or its lifecycle. The existing game still encounters unsupported socket
-imports. This is groundwork for that implementation, not a networking
-compatibility claim.
+objects. The SceNet export adapter validates guest buffers, publishes positive
+Vita errno in the calling guest thread's TLS slot0x40, and preserves errno on
+successful calls and ENOTINIT. Init/Term and runtime cleanup own the backend
+lifecycle. The socket/epoll subset has host integration coverage; Switch and
+original-game networking are not yet verified.
 
 Guest IDs occupy 0..1023 and never expose native file descriptors. In-flight
 operations and epoll snapshots pin their socket objects. Close removes the
@@ -25,11 +26,15 @@ Epoll snapshots retain the full 64-bit user data, clear reserved/system output,
 and discard registrations changed or removed while polling. Relative readiness
 timeouts use microseconds in this private interface.
 
-Still required before integration: guest memory and TLS errno adapters,
-lifecycle wiring, Vita P2P transport and virtual-port semantics, socket timeouts,
+Still required: Vita P2P transport and virtual-port routing, socket timeouts,
 remaining options, callback descriptors and callback-aware waits. P2P types,
 crypto/signature flags and unsupported options currently return explicit errors.
 Abort flags and timeout edge cases need comparison with the Vita providers.
+`net_p2p.c` implements the plain datagram wire headers established by static
+provider inspection: compact/wide source and destination virtual ports, with
+implicit or explicit body length. This parser is not yet connected to a shared
+UDP endpoint or guest P2P socket. Crypto/signatures/extensions remain distinct
+unsupported formats.
 
 The host tests use real loopback UDP/TCP with deterministic blocking-poll
 interleavings. They check payloads and source addresses, peek/empty datagrams,

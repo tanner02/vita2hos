@@ -1,4 +1,6 @@
+#ifndef TEST_THREADED_MUTEX
 #define TEST_THREADED_MUTEX
+#endif
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,11 +12,14 @@ typedef enum {NifmInternetConnectionStatus_Connected=4} NifmInternetConnectionSt
 static unsigned acquired,released,queries;
 static Result init_failure,query_failure;
 static unsigned native_status=4;
+static int guest_errno;
+void *sceKernelGetTLSAddr(int key){assert(key==0x40);return &guest_errno;}
 static Result nifmInitialize(NifmServiceType type){assert(type==NifmServiceType_User);acquired++;return init_failure;}
 static void nifmExit(void){released++;}
 static Result nifmGetInternetConnectionStatus(NifmInternetConnectionType *type,uint32_t *strength,NifmInternetConnectionStatus *status)
 {queries++;*type=NifmInternetConnectionType_WiFi;*strength=3;*status=(NifmInternetConnectionStatus)native_status;return query_failure;}
 #include "../../source/modules/SceNet.c"
+#include "../../source/modules/SceNetSocket.c"
 #include "../../source/modules/SceSysmodule.c"
 #include "../../source/module.c"
 bool SceNpTrophy_is_initialized(void){return false;}
@@ -52,7 +57,9 @@ int main(void)
     assert(sceSysmoduleLoadModule(SCE_SYSMODULE_NET)==(int)SCE_SYSMODULE_ERROR_FATAL);
     assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_NET)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
     SceNet_set_host_ready(true);
+    *sceNetErrnoLoc()=123;
     assert(sceNetInit(NULL)==(int)SCE_NET_ERROR_EINVAL);
+    assert(*sceNetErrnoLoc()==123); /* Provider Init validates without changing errno. */
     param.size=0x3fff;assert(sceNetInit(&param)==(int)SCE_NET_ERROR_EINVAL);param.size=sizeof(pool);
     param.flags=1;assert(sceNetInit(&param)==(int)SCE_NET_ERROR_EINVAL);param.flags=0;
     param.memory=NULL;assert(sceNetInit(&param)==(int)SCE_NET_ERROR_EINVAL);param.memory=pool;

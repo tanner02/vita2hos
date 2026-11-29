@@ -58,7 +58,9 @@ add_executable(vita2hos
     source/trophy_archive.c
     source/guest_tls.c
     source/net_errno.c
+    source/net_p2p.c
     source/net_socket.c
+    source/modules/SceNetSocket.c
     source/thread_events.c
     source/display_state.c
     source/power_tick.c

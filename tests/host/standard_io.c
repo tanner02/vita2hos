@@ -38,6 +38,8 @@ static void *write_concurrently(void *arg)
 }
 int main(void)
 {
+    assert(sceKernelGetTLSAddr(0x40)==NULL);
+    assert(sceKernelGetTLSAddr(-1)==NULL && sceKernelGetTLSAddr(0x101)==NULL);
     assert(!SceLibKernel_init());
     SceUID (*get_in)(void)=(void *)module_get_func_export(0x2DD91812,0xC1727F59);
     SceUID (*get_out)(void)=(void *)module_get_func_export(0x2DD91812,0xE5AA625C);

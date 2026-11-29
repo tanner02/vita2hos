@@ -7,7 +7,7 @@
  * Calls return nonnegative results or encoded Vita network errors. They do
  * not modify guest TLS. Pointers are borrowed validated host mappings; a guest
  * export adapter must validate guest buffers and publish guest errno.
- * This backend is not yet connected to SceNet exports. */
+ * The SceNet export adapter performs those checks and uses guest TLS slot0x40. */
 int v2h_net_start(void);
 void v2h_net_stop(void);
 bool v2h_net_active(void);

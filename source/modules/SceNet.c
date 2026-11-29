@@ -5,6 +5,8 @@
 #include "modules/SceNet.h"
 #include "module.h"
 #include "log.h"
+#include "net_socket.h"
+#include "guest_memory.h"
 
 /* Error values from the pinned SceNetCtl reference; older VitaSDK headers do
  * not name these codes. Native service errors are not Vita error numbers. */
@@ -41,6 +43,7 @@ void SceNet_finish(void)
 {
     mutexLock(&net_lock);
     if(ctl_initialized)nifmExit();
+    v2h_net_stop();
     ctl_initialized=false;net_initialized=false;
     mutexUnlock(&net_lock);
 }
@@ -49,11 +52,14 @@ EXPORT(SceNet,0xEB03E265,int,sceNetInit,SceNetInitParam *param)
     mutexLock(&net_lock);
     int result=0;
     if(net_initialized)result=(int)SCE_NET_ERROR_EBUSY;
-    else if(!param || !param->memory || param->size<0x4000 || param->flags ||
+    else if(!guest_memory_range(param,sizeof(*param),GUEST_MEMORY_READ) ||
+            !param->memory || param->size<0x4000 || param->flags ||
             (uintptr_t)param->memory>UINTPTR_MAX-(unsigned)param->size)
         result=(int)SCE_NET_ERROR_EINVAL;
+    else if(!guest_memory_range(param->memory,(unsigned)param->size,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))
+        result=(int)SCE_NET_ERROR_EFAULT;
     else if(!host_ready)result=(int)SCE_NET_ERROR_ENODEV;
-    else net_initialized=true;
+    else {result=v2h_net_start();if(!result)net_initialized=true;}
     mutexUnlock(&net_lock);
     LOG("sceNetInit result=0x%x native_socket_device=borrowed",result);
     return result;
@@ -62,6 +68,7 @@ EXPORT(SceNet,0xEA3CC286,int,sceNetTerm,void)
 {
     mutexLock(&net_lock);
     int result=net_initialized ? 0 : (int)SCE_NET_ERROR_ENOTINIT;
+    if(net_initialized)v2h_net_stop();
     net_initialized=false;
     mutexUnlock(&net_lock);
     return result;
