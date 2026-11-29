@@ -12,6 +12,7 @@ typedef struct {uint32_t consumed,samples,channels,sample_rate;} V2hAacFrame;
 #define V2H_AAC_NOMEM UINT32_C(3)
 #define V2H_AAC_BAD_STREAM UINT32_C(4)
 #define V2H_AAC_LIMIT UINT32_C(5)
+uint32_t v2h_aac_validate(const V2hAacConfig *config);
 uint32_t v2h_aac_create(const V2hAacConfig *config,V2hAac **out);
 void v2h_aac_destroy(V2hAac *decoder);
 uint32_t v2h_aac_reset(V2hAac *decoder);

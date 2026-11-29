@@ -12,6 +12,10 @@
 #include "libatrac9.h"
 #include "structures.h"
 #include "media_probe.h"
+#include "guest_memory.h"
+#include "modules/SceCodecEngine.h"
+#include "modules/SceSysmem.h"
+#include "aac_decoder.h"
 
 static atomic_uint audio_trace_counts[4],audio_trace_errors;
 static int audio_trace_result(unsigned op,uint32_t codec,int result,uintptr_t caller)
@@ -26,7 +30,7 @@ static int audio_trace_result(unsigned op,uint32_t codec,int result,uintptr_t ca
 }
 #define AUDIO_RETURN(op,codec,value) return audio_trace_result(op,codec,(value),(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)))
 
-/* Actual AT9 decoding only. Public declarations come directly from the SDK. */
+/* Public transport comes from the pinned SDK; backend metadata stays private. */
 _Static_assert(sizeof(SceAudiodecInfo) == 28, "Audiodec info ABI");
 #if UINTPTR_MAX == UINT32_MAX
 _Static_assert(sizeof(SceAudiodecCtrl) == 40, "Audiodec control ABI");
@@ -41,35 +45,59 @@ typedef struct {
     unsigned char es[AUDIO_ES_SCRATCH];
     short pcm[AUDIO_MAX_PCM_SAMPLES];
 } AudioContext;
+typedef struct {unsigned char es[1792];int16_t pcm[2048];} AacWorkspace;
+typedef struct {SceCodecEngineLease codec;SceSysmemLease memory;} AudioMemoryLease;
+typedef struct {bool ready;uint32_t limit,used;} AudioLibrary;
 typedef struct AudioDecoder {
     int32_t handle, internal_error;
+    uint32_t codec,budget;
+    AudioLibrary *owner;
     bool external, failed;
     SceUIntVAddr external_va;
     AudioContext *context;
     Atrac9CodecInfo info;
     uint32_t superframe_left, frame_index;
     unsigned char config[4];
+    V2hAacConfig aac_config;
+    V2hAac *aac;
+    AacWorkspace *aac_workspace;
+    AudioMemoryLease lease;
     struct AudioDecoder *next;
 } AudioDecoder;
 static Mutex audio_lock;
 static AudioDecoder *audio_decoders;
-static bool audio_ready;
-static uint32_t audio_channel_limit, audio_channels_used;
+static AudioLibrary audio_libraries[2];
+/* Firmware process initialization prepares independent external records, with
+ * 16 AT9 channels and 8 AAC streams, before ordinary InitLibrary is called. */
+static AudioLibrary audio_external[2]={{true,SCE_AUDIODEC_AT9_MAX_CH_IN_LIBRARY,0},{true,SCE_AUDIODEC_AAC_MAX_STREAMS,0}};
 static uint64_t audio_next_handle = 1;
 static unsigned audio_failure_logs;
 
 static uint32_t context_bytes(void)
 { return ((uint32_t)sizeof(AudioContext)+255U)&~255U; }
+static uint32_t context_bytes_for(uint32_t codec)
+{return codec==SCE_AUDIODEC_TYPE_AAC?((uint32_t)sizeof(AacWorkspace)+255U)&~255U:context_bytes();}
+static unsigned audio_index(uint32_t codec){return codec==SCE_AUDIODEC_TYPE_AAC;}
+static void *audio_workspace(const AudioDecoder *d)
+{return d->codec==SCE_AUDIODEC_TYPE_AAC?(void *)d->aac_workspace:(void *)d->context;}
+static bool audio_any_ready(void)
+{return audio_libraries[0].ready || audio_libraries[1].ready || audio_decoders;}
+static bool audio_writable(const void *p,size_t bytes)
+{return guest_memory_range(p,bytes,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE);}
 static int codec_supported(uint32_t codec)
 {
     if (codec == SCE_AUDIODEC_TYPE_AT9) return 0;
+#ifdef VITA2HOS_HAS_AAC_DECODER
+    if (codec == SCE_AUDIODEC_TYPE_AAC) return 0;
+#endif
     if (codec >= SCE_AUDIODEC_TYPE_MP3 && codec <= SCE_AUDIODEC_TYPE_CELP)
         return (int)SCE_AUDIODEC_ERROR_UNSUPPORTED;
     return (int)SCE_AUDIODEC_ERROR_INVALID_TYPE;
 }
 static int valid_ctrl(const SceAudiodecCtrl *ctrl)
 {
-    if (!ctrl) return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if ((uintptr_t)ctrl%_Alignof(SceAudiodecCtrl) || !guest_memory_range(ctrl,sizeof(*ctrl),GUEST_MEMORY_READ))
+        return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     return ctrl->size == sizeof(*ctrl) ? 0 : (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
 }
 /* Validate indexes BEFORE the backend uses ChannelConfigs[index] (six entries).
@@ -80,7 +108,8 @@ static int config_input(const SceAudiodecCtrl *ctrl, unsigned char config[4])
     if (result) return result;
     if (ctrl->wordLength != SCE_AUDIODEC_WORD_LENGTH_16BITS)
         return (int)SCE_AUDIODEC_ERROR_INVALID_WORD_LENGTH;
-    if (!ctrl->pInfo) return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if ((uintptr_t)ctrl->pInfo%4 || !guest_memory_range(ctrl->pInfo,sizeof(SceAudiodecInfoAt9),GUEST_MEMORY_READ))
+        return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     if (ctrl->pInfo->size != sizeof(SceAudiodecInfoAt9))
         return (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
     memcpy(config, ctrl->pInfo->at9.configData, 4);
@@ -98,23 +127,80 @@ static AudioDecoder *find_decoder(int32_t handle)
     return NULL;
 }
 static bool span(const void *p, size_t bytes)
-{ return p && (uintptr_t)p <= UINTPTR_MAX-bytes; }
+{ return guest_memory_range(p,bytes,GUEST_MEMORY_READ); }
 static bool overlap(const void *a, size_t a_size, const void *b, size_t b_size)
 {
     uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
     return x <= y ? y-x < a_size : x-y < b_size;
 }
+/* audio_lock protects the list and every workspace while these run. */
+static bool audio_overlaps_workspace(const void *p,size_t bytes)
+{
+    for(AudioDecoder *d=audio_decoders;d;d=d->next)
+        if(overlap(p,bytes,audio_workspace(d),context_bytes_for(d->codec)))return true;
+    return false;
+}
+static bool audio_output_control(SceAudiodecCtrl *ctrl)
+{return audio_writable(ctrl,sizeof(*ctrl)) && !audio_overlaps_workspace(ctrl,sizeof(*ctrl));}
+static bool audio_release_memory(AudioMemoryLease *lease)
+{
+    if(lease->codec.owner)return SceCodecEngine_unpin_span(&lease->codec);
+    if(lease->memory.block)return SceSysmem_release_span(&lease->memory);
+    return true;
+}
+static bool audio_acquire_memory(void *p,uint32_t size,AudioMemoryLease *lease)
+{
+    SceCodecSpanResult result=SceCodecEngine_pin_span(p,size,&lease->codec);
+    if(result==CODEC_SPAN_INVALID)return false;
+    if(result==CODEC_SPAN_NOT_OWNED)(void)SceSysmem_acquire_span(p,size,&lease->memory);
+    if(audio_writable(p,size))return true;
+    (void)audio_release_memory(lease);return false;
+}
+#ifdef VITA2HOS_HAS_AAC_DECODER
+static int aac_status(uint32_t status)
+{
+    switch(status) {
+    case V2H_AAC_OK:return 0;
+    case V2H_AAC_NOMEM:return (int)SCE_AUDIODEC_ERROR_OUT_OF_MEMORY;
+    case V2H_AAC_UNSUPPORTED:return (int)SCE_AUDIODEC_ERROR_UNSUPPORTED;
+    case V2H_AAC_INVALID:return (int)SCE_AUDIODEC_ERROR_INVALID_INIT_PARAM;
+    case V2H_AAC_LIMIT:return (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
+    default:return (int)SCE_AUDIODEC_ERROR_API_FAIL;
+    }
+}
+static int aac_config_input(const SceAudiodecCtrl *ctrl,V2hAacConfig *out)
+{
+    int result=valid_ctrl(ctrl);if(result)return result;
+    if(ctrl->wordLength!=16)return (int)SCE_AUDIODEC_ERROR_INVALID_WORD_LENGTH;
+    if((uintptr_t)ctrl->pInfo%4 || !span(ctrl->pInfo,4))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    uint32_t size;memcpy(&size,ctrl->pInfo,4);
+    if(size!=16 && size!=20)return (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
+    if(!span(ctrl->pInfo,size))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    SceAudiodecInfoAac info={0};memcpy(&info,ctrl->pInfo,size);
+    if(info.ch<1 || info.ch>2)return (int)SCE_AUDIODEC_AAC_ERROR_INVALID_CH;
+    V2hAacConfig config={info.samplingRate,info.ch,info.isAdts,info.isSbr};
+    result=aac_status(v2h_aac_validate(&config));if(!result)*out=config;
+    return result;
+}
+#endif
 static void backend_failure(AudioDecoder *d, int error)
 {
     d->internal_error = error;
     d->failed = true;
     if (audio_failure_logs < 64) {
         ++audio_failure_logs;
-        LOG("AUDIODEC_FAIL handle=%d internal=0x%08x", d->handle, (unsigned)error);
+        LOG("AUDIODEC_FAIL handle=%d codec=0x%x internal=0x%08x", d->handle,(unsigned)d->codec,(unsigned)error);
     }
 }
 static int initialize_backend(AudioDecoder *d)
 {
+#ifdef VITA2HOS_HAS_AAC_DECODER
+    if(d->codec==SCE_AUDIODEC_TYPE_AAC) {
+        uint32_t status=d->aac?v2h_aac_reset(d->aac):v2h_aac_create(&d->aac_config,&d->aac);
+        int result=aac_status(status);if(result)return result;
+        memset(d->aac_workspace,0,sizeof(*d->aac_workspace));d->failed=false;d->internal_error=0;return 0;
+    }
+#endif
     memset(d->context, 0, sizeof(*d->context));
     int error = Atrac9InitDecoder(&d->context->backend, d->config);
     if (!error) error = Atrac9GetCodecInfo(&d->context->backend, &d->info);
@@ -130,21 +216,36 @@ static int initialize_backend(AudioDecoder *d)
     d->failed = false;
     return 0;
 }
-static void destroy_decoder(AudioDecoder *d)
+static bool release_decoder_storage(AudioDecoder *d)
 {
+    if(!audio_release_memory(&d->lease))return false;
+    if(d->codec==SCE_AUDIODEC_TYPE_AAC) {
+#ifdef VITA2HOS_HAS_AAC_DECODER
+        v2h_aac_destroy(d->aac);d->aac=NULL;
+#endif
+        if(!d->external)free(d->aac_workspace);
+    } else if(!d->external)free(d->context);
+    return true;
+}
+static bool destroy_decoder(AudioDecoder *d)
+{
+    if(!release_decoder_storage(d))return false;
     AudioDecoder **link = &audio_decoders;
     while (*link != d) link = &(*link)->next;
     *link = d->next;
-    audio_channels_used -= (uint32_t)d->info.channels;
-    if (!d->external) free(d->context);
+    d->owner->used-=d->budget;
     free(d);
+    return true;
 }
 void SceAudiodec_finish(void)
 {
     mutexLock(&audio_lock);
-    while (audio_decoders) destroy_decoder(audio_decoders);
-    audio_ready = false;
-    audio_channel_limit = 0;
+    while (audio_decoders)if(!destroy_decoder(audio_decoders))break;
+    if(!audio_decoders) {
+        memset(audio_libraries,0,sizeof(audio_libraries));
+        audio_external[0]=(AudioLibrary){true,SCE_AUDIODEC_AT9_MAX_CH_IN_LIBRARY,0};
+        audio_external[1]=(AudioLibrary){true,SCE_AUDIODEC_AAC_MAX_STREAMS,0};
+    }
     mutexUnlock(&audio_lock);
 }
 
@@ -152,12 +253,16 @@ EXPORT(SceAudiodecUser,0x445C2CEF,int,sceAudiodecInitLibrary,uint32_t codec, Sce
 {
     int result = codec_supported(codec);
     if (result) AUDIO_RETURN(0,codec,result);
-    if (!params) AUDIO_RETURN(0,codec,(int)SCE_AUDIODEC_ERROR_INVALID_PTR);
-    if (params->size != sizeof(*params) || !params->at9.totalCh || params->at9.totalCh > 16)
+    if ((uintptr_t)params%4 || !span(params,sizeof(*params))) AUDIO_RETURN(0,codec,(int)SCE_AUDIODEC_ERROR_INVALID_PTR);
+    SceAudiodecInitParam copy;memcpy(&copy,params,sizeof(copy));
+    uint32_t limit=codec==SCE_AUDIODEC_TYPE_AT9?copy.at9.totalCh:copy.aac.totalStreams;
+    uint32_t maximum=codec==SCE_AUDIODEC_TYPE_AT9?SCE_AUDIODEC_AT9_MAX_CH_IN_LIBRARY:SCE_AUDIODEC_AAC_MAX_STREAMS;
+    if (copy.size != sizeof(copy) || !limit || limit>maximum)
         AUDIO_RETURN(0,codec,(int)SCE_AUDIODEC_ERROR_INVALID_INIT_PARAM);
     mutexLock(&audio_lock);
-    result = audio_ready ? (int)SCE_AUDIODEC_ERROR_ALREADY_INITIALIZED : 0;
-    if (!result) { audio_ready = true; audio_channel_limit = params->at9.totalCh; }
+    AudioLibrary *library=&audio_libraries[audio_index(codec)];
+    result = library->ready ? (int)SCE_AUDIODEC_ERROR_ALREADY_INITIALIZED : 0;
+    if (!result)*library=(AudioLibrary){true,limit,0};
     mutexUnlock(&audio_lock);
     AUDIO_RETURN(0,codec,result);
 }
@@ -166,15 +271,22 @@ EXPORT(SceAudiodecUser,0x45719B9D,int,sceAudiodecTermLibrary,uint32_t codec)
     int result = codec_supported(codec);
     if (result) return result;
     mutexLock(&audio_lock);
-    result = !audio_ready ? (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED :
-        audio_decoders ? (int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE : 0;
-    if (!result) { audio_ready = false; audio_channel_limit = 0; }
+    AudioLibrary *library=&audio_libraries[audio_index(codec)];
+    result = !library->ready ? (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED :
+        library->used ? (int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE : 0;
+    if (!result)memset(library,0,sizeof(*library));
     mutexUnlock(&audio_lock);
     return result;
 }
 EXPORT(SceAudiodecUser,0xDB712ABC,int,sceAudiodecGetContextSize,SceAudiodecCtrl *ctrl, uint32_t codec)
 {
     int result = codec_supported(codec);
+#ifdef VITA2HOS_HAS_AAC_DECODER
+    if(!result && codec==SCE_AUDIODEC_TYPE_AAC) {
+        V2hAacConfig config;result=aac_config_input(ctrl,&config);
+        AUDIO_RETURN(1,codec,result?result:(int)context_bytes_for(codec));
+    }
+#endif
     unsigned char config[4];
     if (!result) result = config_input(ctrl, config);
     AUDIO_RETURN(1,codec,result ? result : (int)context_bytes());
@@ -182,32 +294,38 @@ EXPORT(SceAudiodecUser,0xDB712ABC,int,sceAudiodecGetContextSize,SceAudiodecCtrl 
 static int create_decoder(SceAudiodecCtrl *ctrl, uint32_t codec, SceUIntVAddr va, uint32_t bytes, bool external)
 {
     int result = codec_supported(codec);
-    unsigned char config[4];
-    if (!result) result = config_input(ctrl, config);
+    unsigned char config[4]={0};V2hAacConfig aac_config={0};
+    if (!result) {
+#ifdef VITA2HOS_HAS_AAC_DECODER
+        if(codec==SCE_AUDIODEC_TYPE_AAC)result=aac_config_input(ctrl,&aac_config);
+        else
+#endif
+        result=config_input(ctrl,config);
+    }
     if (result) return result;
-    AudioContext *context = (AudioContext *)(uintptr_t)va;
-    if (external && (!va || (va&255U) || bytes < context_bytes() ||
-        (uint64_t)va+bytes > UINT64_C(0x100000000) ||
-        overlap(context, context_bytes(), ctrl, sizeof(*ctrl)) ||
-        overlap(context, context_bytes(), ctrl->pInfo, sizeof(*ctrl->pInfo))))
+    uint32_t needed=context_bytes_for(codec);void *context=(void *)(uintptr_t)va;
+    uint32_t info_bytes=codec==SCE_AUDIODEC_TYPE_AAC?ctrl->pInfo->size:(uint32_t)sizeof(SceAudiodecInfoAt9);
+    if(!audio_writable(ctrl,sizeof(*ctrl)) ||
+       (codec==SCE_AUDIODEC_TYPE_AT9 && !audio_writable(ctrl->pInfo,info_bytes)))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if(external && (!va || (va&255U)))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if (external && (bytes < needed || (uint64_t)va+bytes > UINT64_C(0x100000000)))
         return (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
+    if(external && (overlap(context,needed,ctrl,sizeof(*ctrl)) || overlap(context,needed,ctrl->pInfo,info_bytes)))
+        return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     mutexLock(&audio_lock);
-    if (!audio_ready) result = (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED;
+    AudioLibrary *library=external?&audio_external[audio_index(codec)]:&audio_libraries[audio_index(codec)];
+    uint32_t budget=codec==SCE_AUDIODEC_TYPE_AAC?1:((config[1]>>1)&7)==0?1:2;
+    if(!audio_output_control(ctrl) || audio_overlaps_workspace(ctrl->pInfo,info_bytes))result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    else if (!library->ready) result = (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED;
     else if (ctrl->handle) result = find_decoder(ctrl->handle) ?
         (int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE : (int)SCE_AUDIODEC_ERROR_INVALID_HANDLE;
     else if (audio_next_handle > INT32_MAX) result = (int)SCE_AUDIODEC_ERROR_ALL_HANDLES_IN_USE;
     else {
-        uint32_t channels = ((config[1]>>1)&7) == 0 ? 1 : 2;
-        if (channels > audio_channel_limit-audio_channels_used)
-            result = (int)SCE_AUDIODEC_ERROR_CH_SHORTAGE;
+        if(budget>library->limit-library->used)result=codec==SCE_AUDIODEC_TYPE_AT9?
+            (int)SCE_AUDIODEC_ERROR_CH_SHORTAGE:(int)SCE_AUDIODEC_ERROR_ALL_HANDLES_IN_USE;
     }
     if (!result && external) {
-        for (AudioDecoder *live = audio_decoders; live; live = live->next) {
-            if (overlap(context, context_bytes(), live->context, context_bytes())) {
-                result = (int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE;
-                break;
-            }
-        }
+        if(audio_overlaps_workspace(context,needed))result=(int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE;
     }
     AudioDecoder *d = NULL;
     if (!result) {
@@ -216,30 +334,38 @@ static int create_decoder(SceAudiodecCtrl *ctrl, uint32_t codec, SceUIntVAddr va
         else {
             d->external = external;
             d->external_va = va;
-            d->context = external ? context : aligned_alloc(256, context_bytes());
-            if (!d->context) result = (int)SCE_AUDIODEC_ERROR_OUT_OF_MEMORY;
-            else { memcpy(d->config, config, 4); result = initialize_backend(d); }
+            d->codec=codec;d->owner=library;d->budget=budget;d->aac_config=aac_config;
+            void *workspace=external?context:aligned_alloc(256,needed);
+            if(codec==SCE_AUDIODEC_TYPE_AAC)d->aac_workspace=workspace;else d->context=workspace;
+            if(!workspace)result=(int)SCE_AUDIODEC_ERROR_OUT_OF_MEMORY;
+            else if(overlap(workspace,needed,ctrl,sizeof(*ctrl)) || overlap(workspace,needed,ctrl->pInfo,info_bytes))
+                result=(int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
+            else if(external && !audio_acquire_memory(workspace,needed,&d->lease))result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+            else {memcpy(d->config,config,4);result=initialize_backend(d);}
         }
     }
     if (!result) {
-        SceAudiodecInfoAt9 info = ctrl->pInfo->at9;
-        info.ch = (uint32_t)d->info.channels;
-        info.samplingRate = (uint32_t)d->info.samplingRate;
-        info.superFrameSize = (uint32_t)d->info.superframeSize;
-        info.framesInSuperFrame = (uint32_t)d->info.framesInSuperframe;
-        info.bitRate = (uint32_t)((uint64_t)d->info.superframeSize*8*(uint32_t)d->info.samplingRate /
-            ((uint32_t)d->info.frameSamples*(uint32_t)d->info.framesInSuperframe));
         d->handle = (int32_t)audio_next_handle++;
         d->next = audio_decoders;
         audio_decoders = d;
-        audio_channels_used += info.ch;
-        ctrl->pInfo->at9 = info;
+        library->used+=budget;
+        if(codec==SCE_AUDIODEC_TYPE_AT9) {
+            SceAudiodecInfoAt9 info=ctrl->pInfo->at9;
+            info.ch=(uint32_t)d->info.channels;info.samplingRate=(uint32_t)d->info.samplingRate;
+            info.superFrameSize=(uint32_t)d->info.superframeSize;info.framesInSuperFrame=(uint32_t)d->info.framesInSuperframe;
+            info.bitRate=(uint32_t)((uint64_t)d->info.superframeSize*8*(uint32_t)d->info.samplingRate /
+                ((uint32_t)d->info.frameSamples*(uint32_t)d->info.framesInSuperframe));
+            ctrl->pInfo->at9=info;
+            ctrl->maxEsSize=(uint32_t)d->info.superframeSize;
+            ctrl->maxPcmSize=(uint32_t)d->info.frameSamples*info.ch*sizeof(short);
+        } else {
+            ctrl->maxEsSize=d->aac_config.is_adts?1792:1536;
+            ctrl->maxPcmSize=1024*d->aac_config.channels*2;
+        }
         ctrl->handle = d->handle;
-        ctrl->maxEsSize = (uint32_t)d->info.superframeSize;
-        ctrl->maxPcmSize = (uint32_t)d->info.frameSamples*info.ch*sizeof(short);
         ctrl->inputEsSize = ctrl->outputPcmSize = 0;
     } else if (d) {
-        if (!d->external) free(d->context);
+        (void)release_decoder_storage(d);
         free(d);
     }
     mutexUnlock(&audio_lock);
@@ -254,17 +380,22 @@ static int delete_decoder(SceAudiodecCtrl *ctrl, SceUIntVAddr *va, bool external
 {
     int result = valid_ctrl(ctrl);
     if (result) return result;
-    if (external && !va) return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if (external && ((uintptr_t)va%4 || !audio_writable(va,sizeof(*va))))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     mutexLock(&audio_lock);
     AudioDecoder *d = find_decoder(ctrl->handle);
-    result = !audio_ready ? (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED :
-        !d || d->external != external ? (int)SCE_AUDIODEC_ERROR_INVALID_HANDLE : 0;
+    result=!audio_output_control(ctrl)?(int)SCE_AUDIODEC_ERROR_INVALID_PTR:
+        !d?(audio_any_ready()?(int)SCE_AUDIODEC_ERROR_INVALID_HANDLE:(int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED):
+        d->external!=external?(int)SCE_AUDIODEC_ERROR_INVALID_HANDLE:0;
+    if(!result && external && (audio_overlaps_workspace(va,sizeof(*va)) || overlap(va,sizeof(*va),ctrl,sizeof(*ctrl))))
+        result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     if (!result) {
         SceUIntVAddr original = d->external_va;
-        destroy_decoder(d);
-        ctrl->handle = 0;
-        ctrl->inputEsSize = ctrl->outputPcmSize = 0;
-        if (external) *va = original;
+        if(!destroy_decoder(d))result=(int)SCE_AUDIODEC_ERROR_BUSY;
+        else {
+            ctrl->handle = 0;
+            ctrl->inputEsSize = ctrl->outputPcmSize = 0;
+            if (external) *va = original;
+        }
     }
     mutexUnlock(&audio_lock);
     return result;
@@ -274,14 +405,53 @@ EXPORT(SceAudiodecUser,0xE7A24E16,int,sceAudiodecDeleteDecoder,SceAudiodecCtrl *
 EXPORT(SceAudiodecUser,0xE4EA05BB,int,sceAudiodecDeleteDecoderExternal,SceAudiodecCtrl *ctrl, SceUIntVAddr *va)
 { return delete_decoder(ctrl, va, true); }
 
+#ifdef VITA2HOS_HAS_AAC_DECODER
+static unsigned aac_frame_traces;
+static int decode_aac_locked(AudioDecoder *d,SceAudiodecCtrl *ctrl,uint32_t frames)
+{
+    SceAudiodecCtrl copy=*ctrl;ctrl->inputEsSize=ctrl->outputPcmSize=0;
+    if(frames!=1)return (int)SCE_AUDIODEC_ERROR_INVALID_NFRAMES;
+    if(copy.wordLength!=16)return (int)SCE_AUDIODEC_ERROR_INVALID_WORD_LENGTH;
+    uint32_t maximum=d->aac_config.is_adts?1792:1536,expected=1024*d->aac_config.channels*2;
+    if(!copy.maxEsSize || copy.maxEsSize>maximum || copy.maxPcmSize<expected || copy.maxPcmSize>expected*2)
+        return (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
+    if(!span(copy.pEs,copy.maxEsSize) || !audio_writable(copy.pPcm,copy.maxPcmSize) ||
+       overlap(copy.pEs,copy.maxEsSize,copy.pPcm,copy.maxPcmSize) ||
+       overlap(copy.pEs,copy.maxEsSize,ctrl,sizeof(*ctrl)) || overlap(copy.pPcm,copy.maxPcmSize,ctrl,sizeof(*ctrl)) ||
+       audio_overlaps_workspace(copy.pEs,copy.maxEsSize) || audio_overlaps_workspace(copy.pPcm,copy.maxPcmSize))
+        return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if(d->failed)return (int)SCE_AUDIODEC_ERROR_API_FAIL;
+    memcpy(d->aac_workspace->es,copy.pEs,copy.maxEsSize);
+    V2hAacFrame frame={0};int32_t error=0;
+    uint32_t status=v2h_aac_decode(d->aac,d->aac_workspace->es,copy.maxEsSize,d->aac_workspace->pcm,2048,&frame,&error);
+    int result=aac_status(status);
+    if(result) {backend_failure(d,error?error:result);return result;}
+    uint32_t pcm_bytes=frame.samples*frame.channels*2;
+    if(!frame.consumed || frame.consumed>copy.maxEsSize || pcm_bytes>copy.maxPcmSize) {
+        backend_failure(d,(int)SCE_AUDIODEC_ERROR_INVALID_SIZE);return (int)SCE_AUDIODEC_ERROR_API_FAIL;
+    }
+    memcpy(copy.pPcm,d->aac_workspace->pcm,pcm_bytes);
+    ctrl->inputEsSize=frame.consumed;ctrl->outputPcmSize=pcm_bytes;d->internal_error=0;
+    if(media_probe_active() && aac_frame_traces<4) {
+        ++aac_frame_traces;
+        media_probe_record("AAC_FRAME handle=%d bytes=%u samples=%u channels=%u rate=%u",d->handle,
+            frame.consumed,frame.samples,frame.channels,frame.sample_rate);
+    }
+    return 0;
+}
+#endif
 static int decode_frames(SceAudiodecCtrl *ctrl, uint32_t frames)
 {
     int result = valid_ctrl(ctrl);
     if (result) return result;
     mutexLock(&audio_lock);
     AudioDecoder *d = find_decoder(ctrl->handle);
-    if (!audio_ready) result = (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED;
-    else if (!d) result = (int)SCE_AUDIODEC_ERROR_INVALID_HANDLE;
+    if(!audio_output_control(ctrl))result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    else if(!d)result=audio_any_ready()?(int)SCE_AUDIODEC_ERROR_INVALID_HANDLE:(int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED;
+    else if(!audio_writable(audio_workspace(d),context_bytes_for(d->codec)))result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+#ifdef VITA2HOS_HAS_AAC_DECODER
+    else if(d->codec==SCE_AUDIODEC_TYPE_AAC)result=decode_aac_locked(d,ctrl,frames);
+#endif
     else {
         ctrl->inputEsSize = ctrl->outputPcmSize = 0;
         uint32_t pcm_bytes = (uint32_t)d->info.frameSamples*(uint32_t)d->info.channels*sizeof(short);
@@ -292,10 +462,10 @@ static int decode_frames(SceAudiodecCtrl *ctrl, uint32_t frames)
             result = (int)SCE_AUDIODEC_ERROR_INVALID_SIZE;
         else {
             size_t es_capacity = (size_t)ctrl->maxEsSize*frames, pcm_capacity = (size_t)ctrl->maxPcmSize*frames;
-            if (!span(ctrl->pEs, es_capacity) || !span(ctrl->pPcm, pcm_capacity) ||
+            if (!span(ctrl->pEs, es_capacity) || !audio_writable(ctrl->pPcm, pcm_capacity) ||
                 overlap(ctrl->pEs, es_capacity, ctrl->pPcm, pcm_capacity) ||
-                overlap(ctrl->pEs, es_capacity, d->context, context_bytes()) ||
-                overlap(ctrl->pPcm, pcm_capacity, d->context, context_bytes()) ||
+                audio_overlaps_workspace(ctrl->pEs,es_capacity) ||
+                audio_overlaps_workspace(ctrl->pPcm,pcm_capacity) ||
                 overlap(ctrl->pEs, es_capacity, ctrl, sizeof(*ctrl)) ||
                 overlap(ctrl->pPcm, pcm_capacity, ctrl, sizeof(*ctrl)))
                 result = (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
@@ -341,8 +511,9 @@ EXPORT(SceAudiodecUser,0xF72F9B64,int,sceAudiodecClearContext,SceAudiodecCtrl *c
     if (result) return result;
     mutexLock(&audio_lock);
     AudioDecoder *d = find_decoder(ctrl->handle);
-    result = !audio_ready ? (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED :
-        !d ? (int)SCE_AUDIODEC_ERROR_INVALID_HANDLE : initialize_backend(d);
+    result=!audio_output_control(ctrl)?(int)SCE_AUDIODEC_ERROR_INVALID_PTR:
+        !d?(audio_any_ready()?(int)SCE_AUDIODEC_ERROR_INVALID_HANDLE:(int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED):
+        !audio_writable(audio_workspace(d),context_bytes_for(d->codec))?(int)SCE_AUDIODEC_ERROR_INVALID_PTR:initialize_backend(d);
     if (!result) ctrl->inputEsSize = ctrl->outputPcmSize = 0;
     mutexUnlock(&audio_lock);
     return result;
@@ -351,11 +522,12 @@ EXPORT(SceAudiodecUser,0x883B0CF5,int,sceAudiodecGetInternalError,SceAudiodecCtr
 {
     int result = valid_ctrl(ctrl);
     if (result) return result;
-    if (!error) return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if((uintptr_t)error%4 || !audio_writable(error,sizeof(*error)))return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     mutexLock(&audio_lock);
     AudioDecoder *d = find_decoder(ctrl->handle);
-    result = !audio_ready ? (int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED :
-        !d ? (int)SCE_AUDIODEC_ERROR_INVALID_HANDLE : 0;
+    result=!d?(audio_any_ready()?(int)SCE_AUDIODEC_ERROR_INVALID_HANDLE:(int)SCE_AUDIODEC_ERROR_NOT_INITIALIZED):0;
+    if(!result && (audio_overlaps_workspace(error,sizeof(*error)) || overlap(error,sizeof(*error),ctrl,sizeof(*ctrl))))
+        result=(int)SCE_AUDIODEC_ERROR_INVALID_PTR;
     if (!result) *error = d->internal_error;
     mutexUnlock(&audio_lock);
     return result;

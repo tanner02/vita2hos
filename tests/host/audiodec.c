@@ -1,4 +1,6 @@
+#ifndef TEST_THREADED_MUTEX
 #define TEST_THREADED_MUTEX
+#endif
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -6,6 +8,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include "bit_allocation.h"
+#include "guest_memory_host.c"
+#include "video_memory_stubs.h"
 #include "../../source/modules/SceAudiodec.c"
 #include "../../source/module.c"
 void log_printf(const char *format,...){(void)format;}
@@ -29,10 +33,10 @@ static void trace_diagnostics(void)
         assert(!sceAudiodecTermLibrary(SCE_AUDIODEC_TYPE_AT9));
     }
     for(unsigned i=0;i<20;++i) {
-        assert(sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_AAC,(void *)1)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
-        assert(sceAudiodecGetContextSize((void *)1,SCE_AUDIODEC_TYPE_AAC)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
-        assert(sceAudiodecCreateDecoder((void *)1,SCE_AUDIODEC_TYPE_AAC)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
-        assert(sceAudiodecCreateDecoderExternal((void *)1,SCE_AUDIODEC_TYPE_AAC,0,0)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_MP3,(void *)1)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecGetContextSize((void *)1,SCE_AUDIODEC_TYPE_MP3)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecCreateDecoder((void *)1,SCE_AUDIODEC_TYPE_MP3)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecCreateDecoderExternal((void *)1,SCE_AUDIODEC_TYPE_MP3,0,0)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
     }
     assert(trace_records==17 && trace_per_op[0]==5);
     for(unsigned i=1;i<4;++i)assert(trace_per_op[i]==4);
@@ -56,6 +60,20 @@ static SceAudiodecCtrl control(SceAudiodecInfo *info)
     const unsigned char config[4]={0xfe,0x74,0x00,0x60};memcpy(info->at9.configData,config,4);
     SceAudiodecCtrl result={.size=sizeof(result),.wordLength=16,.pInfo=info};
     return result;
+}
+static void external_independence(void)
+{
+    SceAudiodecInfo info,normal_info;SceAudiodecCtrl external=control(&info),normal=control(&normal_info);
+    int bytes=sceAudiodecGetContextSize(&external,SCE_AUDIODEC_TYPE_AT9);assert(bytes>0);
+    SceUIntVAddr address=(SceUIntVAddr)(uintptr_t)external_storage.data;
+    assert(!sceAudiodecCreateDecoderExternal(&external,SCE_AUDIODEC_TYPE_AT9,address,(uint32_t)bytes));
+    SceAudiodecInitParam init={.at9={sizeof(init),2}};
+    assert(!sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_AT9,&init));
+    assert(!sceAudiodecCreateDecoder(&normal,SCE_AUDIODEC_TYPE_AT9));
+    assert(sceAudiodecTermLibrary(SCE_AUDIODEC_TYPE_AT9)==(int)SCE_AUDIODEC_ERROR_A_HANDLE_IN_USE);
+    assert(!sceAudiodecDeleteDecoder(&normal) && !sceAudiodecTermLibrary(SCE_AUDIODEC_TYPE_AT9));
+    assert(!sceAudiodecClearContext(&external));
+    SceUIntVAddr returned=0;assert(!sceAudiodecDeleteDecoderExternal(&external,&returned) && returned==address);
 }
 static void rejected_create(SceAudiodecCtrl *ctrl,unsigned type)
 {
@@ -151,6 +169,7 @@ static void gradient_endpoints(void)
 int main(void)
 {
     gradient_endpoints();
+    external_independence();
     assert(sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_AT9,NULL)==ERR(SCE_AUDIODEC_ERROR_INVALID_PTR));
     SceAudiodecInitParam init={.at9={sizeof(init),2}};
     assert(sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_MP3,&init)<0);

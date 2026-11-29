@@ -18,6 +18,7 @@ int main(int argc,char **argv)
     assert(word(input)==UINT32_C(0x31434141));
     V2hAacConfig config={0};config.sample_rate=word(input);config.channels=word(input);config.is_adts=word(input);
     uint32_t frames=word(input);assert(frames && frames<100 && config.channels>=1 && config.channels<=2);
+    assert(!v2h_aac_validate(&config) && v2h_aac_validate(NULL)==V2H_AAC_INVALID);
     V2hAac *d=NULL,*peer=NULL,*sentinel=(void *)1;
     V2hAacConfig invalid=config;invalid.channels=3;
     assert(v2h_aac_create(&invalid,&sentinel)==V2H_AAC_INVALID && sentinel==(void *)1);

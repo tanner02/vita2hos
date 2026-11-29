@@ -20,18 +20,27 @@ struct V2hAac {
     V2hAacConfig config;
 };
 static const uint32_t sample_rates[]={96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350};
+static uint32_t validate(const V2hAacConfig *config,unsigned *index)
+{
+    if(!config || !config->channels || config->channels>2 || config->is_adts>1 || config->is_sbr>1)return V2H_AAC_INVALID;
+    if(config->is_sbr)return V2H_AAC_UNSUPPORTED;
+    unsigned rate=0;while(rate<sizeof(sample_rates)/sizeof(sample_rates[0]) && sample_rates[rate]!=config->sample_rate)++rate;
+    if(rate==sizeof(sample_rates)/sizeof(sample_rates[0]))return V2H_AAC_INVALID;
+    if(index)*index=rate;
+    return V2H_AAC_OK;
+}
+uint32_t v2h_aac_validate(const V2hAacConfig *config)
+{return validate(config,NULL);}
 static uint32_t error_status(int error)
 {return error==AVERROR(ENOMEM)?V2H_AAC_NOMEM:V2H_AAC_BAD_STREAM;}
 static void release(V2hAac *d)
 {av_packet_free(&d->packet);av_frame_free(&d->frame);avcodec_free_context(&d->codec);free(d);}
 uint32_t v2h_aac_create(const V2hAacConfig *config,V2hAac **out)
 {
-    if(!config || !out || !config->channels || config->channels>2 || config->is_adts>1 || config->is_sbr>1)return V2H_AAC_INVALID;
+    if(!out)return V2H_AAC_INVALID;
     /* HE-AAC needs separate configuration and output-rate validation. Keep
      * it explicit until an owned SBR fixture establishes those semantics. */
-    if(config->is_sbr)return V2H_AAC_UNSUPPORTED;
-    unsigned rate=0;while(rate<sizeof(sample_rates)/sizeof(sample_rates[0]) && sample_rates[rate]!=config->sample_rate)++rate;
-    if(rate==sizeof(sample_rates)/sizeof(sample_rates[0]))return V2H_AAC_INVALID;
+    unsigned rate;uint32_t checked=validate(config,&rate);if(checked)return checked;
     v2h_avc_backend_lock();uint32_t result=V2H_AAC_NOMEM;
     V2hAac *d=calloc(1,sizeof(*d));if(!d)goto done;
     const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_AAC);

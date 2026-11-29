@@ -81,6 +81,11 @@ external create as operations 0 through 3. Each operation logs its first four
 results and its first error, with codec and caller. These diagnostics preserve
 return values and do not add support for an unavailable audio codec.
 
+With AAC enabled, `AAC_FRAME` records the first four successful audio decodes
+with the handle, consumed bytes, samples per channel, channels and sample rate.
+Its counter is protected by the audio decoder lock. A record establishes decoded
+PCM, without establishing audible output or video presentation.
+
 Scene texture timing also reports lookup (memory ownership and mip layout), cache
 lookup/comparison, preparation (samplers, uploads, image and binding commands),
 and descriptor staging/barrier/binding microseconds. These are CPU tick intervals,

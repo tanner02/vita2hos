@@ -1,0 +1,21 @@
+version: 2
+firmware: 3.60
+modules:
+  aac_probe:
+    nid: 0x61616370
+    libraries:
+      SceCodecEngine:
+        kernel: false
+        nid: 0x469AB062
+        functions:
+          sceCodecEngineOpenUnmapMemBlock: 0xF0B4C892
+          sceCodecEngineCloseUnmapMemBlock: 0x95EA3B3E
+          sceCodecEngineAllocMemoryFromUnmapMemBlock: 0x1A3A53E5
+          sceCodecEngineFreeMemoryFromUnmapMemBlock: 0x6A31831D
+      SceSysmem:
+        kernel: false
+        nid: 0x37FE725A
+        functions:
+          sceKernelAllocMemBlock: 0xB9D5EBDE
+          sceKernelGetMemBlockBase: 0xB8EF5818
+          sceKernelFreeMemBlock: 0xA91E15EE

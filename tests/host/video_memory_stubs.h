@@ -1,6 +1,6 @@
 #ifndef TEST_VIDEO_MEMORY_STUBS_H
 #define TEST_VIDEO_MEMORY_STUBS_H
-/* Normal typed-video unit tests own their malloc/static buffers directly.
+/* Isolated codec unit tests own their malloc/static buffers directly.
  * Codec-pool ownership is exercised by codec_engine and legacy integration. */
 #include "modules/SceCodecEngine.h"
 #include "modules/SceSysmem.h"
