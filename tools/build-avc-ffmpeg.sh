@@ -22,7 +22,7 @@ set -- --disable-everything --disable-autodetect --disable-programs --disable-do
  --disable-network --disable-pthreads --disable-w32threads --disable-os2threads \
  --disable-asm --disable-shared --enable-static --disable-avformat \
  --disable-avdevice --disable-avfilter --disable-swresample --disable-swscale \
- --enable-avcodec --enable-avutil --enable-decoder=h264 --enable-parser=h264
+ --enable-avcodec --enable-avutil --enable-decoder=h264,aac --enable-parser=h264,aac
 if [ "$mode" = host ]; then
     set -- "$@" \
       '--extra-cflags=-O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' \
