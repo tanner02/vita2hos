@@ -142,5 +142,12 @@ records, epoch/sequence replay rejection, eight-request limit, retargeting,
 listener deadline, cancellation between samples, fatal capture without report
 writes, and report-I/O failure. The original automatic observer checks still
 pass. `tests/hardware/thread_request_probe` supplies two independent owned spin
-loops for checking actual UID/PC capture and resume on Horizon. Native hardware
-validation of the request extension is pending.
+loops for checking actual UID/PC capture and resume on Horizon. The request extension passed owned Switch validation on runtime `cb5c9df`: six
+contexts across two different guest UIDs, all PCs inside their respective
+dynamic 52-byte spin ranges, and successful pause/read/resume/guard checks.
+Stale-epoch and 33-byte requests were ignored; leaving a duplicate request did
+not add samples. The guest passed 13 checks and exited natively with status0;
+HOME showed A Start. The sample report SHA256 was
+`7b4333d78c398483eba39a449ceed34c7f6f0cd5d1c8e38beb2753cc6ad23ca6`.
+This establishes the capture ABI on this console; it does not establish a
+game wait cause or diagnostic overhead under every workload.
