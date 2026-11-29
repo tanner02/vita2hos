@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Start before guest callers; finish after they quiesce. New writes wait for
- * 250 ms without foreground cache API activity and no calls still in progress.
+ * 250 ms without foreground translation/cache activity and no scopes in progress.
  * An already active write is not preempted. Optional writes may
  * be dropped on allocation/startup failure, capacity pressure or shutdown.
  * Finish waits at most one second for an active writer; -1 requires native
@@ -13,6 +13,10 @@ int v2h_gxp_cache_start(void);
 int v2h_gxp_cache_finish(void);
 void v2h_gxp_cache_store(const char *,uint32_t,const char *,const void *,uint32_t);
 bool v2h_gxp_cache_load(const char *,uint32_t,const char *,void **,uint32_t *);
+/* Balanced native-only scopes may nest, including the load/store wrappers.
+ * Hold across the whole translation, not just individual cache calls. */
+void v2h_gxp_cache_foreground_begin(void);
+void v2h_gxp_cache_foreground_end(void);
 typedef struct {
     uint64_t enqueued,completed,discarded,deduplicated,pending_hits,disk_reads;
     uint64_t bytes,peak_bytes,jobs;

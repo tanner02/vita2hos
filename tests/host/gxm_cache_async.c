@@ -236,9 +236,21 @@ static void quiet_test(const unsigned char *data)
     assert(!pthread_cond_broadcast(&read_changed));assert(!pthread_mutex_unlock(&read_gate));
     assert(!pthread_join(reader_thread,NULL));
     serial=advance(1100000000);wait_again(serial,150000000);
-    advance(1300000000);idle();assert(snapshot().completed==1);
+    /* A translation scope can nest other scopes and cache API calls. A long
+     * GLSL/UAM phase must not look idle after the inner cache read returns. */
+    v2h_gxp_cache_foreground_begin();v2h_gxp_cache_foreground_begin();
+    expect("r",0,"quiet",data,64);
+    serial=advance(2000000000);wait_again(serial,UINT64_MAX);
+    serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);
+    v2h_gxp_cache_foreground_end();wait_again(serial,UINT64_MAX);
+    assert(snapshot().jobs==1 && snapshot().completed==0);
+    serial=advance(2200000000);wait_again(serial,UINT64_MAX);
+    serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);
+    v2h_gxp_cache_foreground_end();wait_again(serial,250000000);
+    serial=advance(2300000000);wait_again(serial,150000000);
+    advance(2500000000);idle();assert(snapshot().completed==1);
     assert(!v2h_gxp_cache_finish());cleanup();
-    puts("Async cache: quiet reset, in-progress foreground read and timed drain PASS");
+    puts("Async cache: quiet reset, foreground read, nested translation scopes and timed drain PASS");
 }
 int main(int argc,char **argv)
 {

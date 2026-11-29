@@ -16,8 +16,10 @@ Instances retain their outer ordering. Strips/fans expand into immutable U32
 triangle lists, preserving winding and the default last provoking vertex.
 Ordinary draws retain their existing submission path. This conservative
 fallback can cost performance; batching overlapping primitives without another
-ordering mechanism would be incorrect. Multisample framebuffer reads currently
-return `SCE_GXM_ERROR_UNSUPPORTED`; sample-aware variants remain required.
+ordering mechanism would be incorrect. Multisample reads and non-fill triangle
+polygon modes return `SCE_GXM_ERROR_UNSUPPORTED`. The latter can generate
+overlapping fragments inside one triangle, requiring additional ordering.
+Sample-aware variants and non-fill mode support remain required.
 
 Additional command storage is acquired through deko's overflow callback and
 retained until queue retirement. The writer returns to the original guest VDM
@@ -40,6 +42,43 @@ Host ASan/UBSan and ARM UBSan checks cover primitive planning, bounded expansion
 and attachment flags. The shader integration suite has an offline
 `--framebuffer-read` option and checks image-read generation versus the previous
 zero fallback. Eight captured fragment programs also translated and compiled
-with host UAM. These checks do not execute the GPU. Native pixel validation,
-overflow/retirement observation and original-game rendering/performance results
-are pending; no game rendering fix is claimed yet.
+with host UAM; those checks do not execute the GPU.
+
+Runtime `3bbcfd4` passed the unchanged packed-input guest (51 PASS tags, 24
+samples) and the new backend guest (61 PASS tags, 60 exact samples). The latter
+used a guarded 4 KiB VDM ring. Its 256-draw scene recorded one additional 64 KiB
+command block and 256 ordered primitives; the ring guards passed afterward.
+Native launch and load-close returned zero and HOME was observed. One separate
+`Process finished` UDP row was absent, so it is not claimed as observed. The
+first attempt was stopped prematurely during slow report progress; only the
+complete retry supplies the 15-case result. No GPU hang was established.
+
+The pressure scene spent 118,316 of 119,990 recorded microseconds in uniform
+staging. This is a diagnostic workload, not an FPS measurement; staging
+allocation remains a performance candidate. The first original-game run stayed
+black before its first observed shader completion and was stopped remotely.
+A subsequent diagnostic launch reached the autosave screen. Black mattes
+changed to light boxed/incorrect transparency; the scene remains corrupted.
+Delivered Cross and Start inputs were observed, with no gameplay established.
+
+On-demand samples from the traced main and render UIDs mapped to native
+condition-variable waits. All three bring-up-thread samples mapped to
+`svcSendSyncRequest`, with caller frames in `fsFsGetEntryType`. This establishes
+that the sampled thread was performing filesystem entry-type queries; it does
+not prove one continuously blocked request or isolate background writes as its
+cause. Progress later continued. The trace contained 237 cold frontend shader
+records (median GLSL 45,533 us, UAM 963,646 us). Changed shader sources and cache
+populations prevent a matched performance claim. In 6,455 observed autosave
+scene records, median CPU submission time was 5,488 us, including texture-cache
+checks of 4,513 us and uniform staging of 87 us. These are not GPU/FPS timings.
+
+Subsequent source changes expose balanced, nestable native cache-activity scopes
+and hold one around the complete translation wrapper, including GLSL/UAM and
+every success/error return. Background writes previously could start after the
+cache API quiet period while compilation was still running. Already active
+atomic writes remain non-preemptible. Host ASan/UBSan and ARM UBSan passed all
+seven cache scenarios each, including nested scopes and delayed quiet-period
+drain; host TSan passed normal and quiet scenarios. SDK object compilation also
+passed. These changes and the non-fill guard require a new native build and
+hardware validation before installation. No complete game rendering fix or FPS
+gain is claimed.

@@ -37,6 +37,7 @@
 #include "gxm/texture_cache.h"
 #include "gxm/shader_identity.h"
 #include "gxm/compiled_cache.h"
+#include "gxm/cache_async.h"
 #include "gxm/texture_usage.h"
 #include "gxm/depth_staging.h"
 #include "gxm/driver_memory.h"
@@ -609,7 +610,7 @@ EXPORT(SceGxm, 0xF103AF8A, int, sceGxmShaderPatcherUnregisterProgram,
     return 0;
 }
 
-static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipeline_stage stage,
+static int translate_shader_inner(DkShader *shader, const SceGxmProgram *program, pipeline_stage stage,
                             const char *prefix,
                             const SceGxmVertexAttribute *attributes, unsigned int attributeCount,
                             char captured_identity[40])
@@ -704,6 +705,21 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
         svcGetCurrentProcessorNumber(),(unsigned)cache_hit,armTicksToNs(cache_ticks)/1000);
 
     return 0;
+}
+
+static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipeline_stage stage,
+                            const char *prefix,
+                            const SceGxmVertexAttribute *attributes, unsigned int attributeCount,
+                            char captured_identity[40])
+{
+    /* GLSL conversion and native UAM compilation can also perform foreground
+     * filesystem operations. Prevent new cache writes throughout both, with
+     * balanced release on every success/failure path in the implementation. */
+    v2h_gxp_cache_foreground_begin();
+    int result = translate_shader_inner(shader,program,stage,prefix,attributes,attributeCount,
+                                         captured_identity);
+    v2h_gxp_cache_foreground_end();
+    return result;
 }
 
 /* Only narrow usage when the GXP lies in an independently known allocation.
@@ -2608,6 +2624,15 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
             return SCE_GXM_ERROR_UNSUPPORTED;
         ret = gxm_ordered_draw_plan(primType,indexCount,&ordered);
         if (ret) return ret;
+        /* Point/line polygon modes can emit several fragments for the same
+         * pixel from one triangle. Splitting only triangle primitives cannot
+         * order those fragments; they need their own backend path. */
+        DkRasterizerState rasterizer = gxm_effective_rasterizer(&context->state.rasterizer,
+                                                               context->state.two_sided_mode);
+        if (ordered.vertices == 3 &&
+            (rasterizer.polygonModeFront != DkPolygonMode_Fill ||
+             rasterizer.polygonModeBack != DkPolygonMode_Fill))
+            return SCE_GXM_ERROR_UNSUPPORTED;
         if (ordered.expand && ordered.primitives && instances) {
             uint64_t bytes = (uint64_t)ordered.expanded_indices * sizeof(uint32_t);
             if (bytes > UINT32_MAX) return SCE_GXM_ERROR_OUT_OF_MEMORY;

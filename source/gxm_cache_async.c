@@ -50,11 +50,11 @@ static V2hGxpCacheStats stats;
 static unsigned foreground_calls;
 static uint64_t last_foreground_tick;
 
-static void foreground_begin(void)
+void v2h_gxp_cache_foreground_begin(void)
 {
     mutexLock(&queue_lock);++foreground_calls;mutexUnlock(&queue_lock);
 }
-static void foreground_end(void)
+void v2h_gxp_cache_foreground_end(void)
 {
     mutexLock(&queue_lock);--foreground_calls;
     last_foreground_tick=armGetSystemTick();
@@ -210,14 +210,14 @@ static bool load_foreground(const char *revision,uint32_t stage,const char *iden
 void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identity,
                         const void *data,uint32_t size)
 {
-    foreground_begin();store_foreground(revision,stage,identity,data,size);
-    foreground_end();
+    v2h_gxp_cache_foreground_begin();store_foreground(revision,stage,identity,data,size);
+    v2h_gxp_cache_foreground_end();
 }
 bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity,
                        void **output,uint32_t *size)
 {
-    foreground_begin();bool result=load_foreground(revision,stage,identity,output,size);
-    foreground_end();return result;
+    v2h_gxp_cache_foreground_begin();bool result=load_foreground(revision,stage,identity,output,size);
+    v2h_gxp_cache_foreground_end();return result;
 }
 void v2h_gxp_cache_stats(V2hGxpCacheStats *output)
 {

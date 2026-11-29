@@ -24,12 +24,65 @@ CASES = (
 )
 
 
+BASE_PASSES = (
+    'PASS render_target_driver_memory',
+    'PASS framebuffer_switch 0x00000000',
+    'PASS framebuffer_switch 0x00000001',
+    'PASS framebuffer_switch 0x00000002',
+    'PASS null_color_scene',
+    'PASS multisample_2x_preservation',
+    'PASS multisample_4x_preservation',
+    'PASS multisample_restore_1x',
+    'PASS background_depth_roundtrip',
+    'PASS shader_red',
+    'PASS color_surface_gamma_rgb_alpha_and_reset',
+    'PASS color_clip_unaligned',
+    'PASS color_clip_single_pixel',
+    'PASS color_clip_empty',
+    'PASS color_clip_masked_coordinates',
+    'PASS color_clip_full_reset',
+    'PASS color_clip_scene_snapshot',
+    'PASS color_clip_region_intersection',
+    'PASS color_clip_depth_outside_store',
+    'PASS blend_straight_alpha',
+    'PASS blend_premultiplied_alpha',
+    'PASS blend_additive',
+    'PASS blend_write_mask_ra',
+    'PASS msaa_2x_coverage_depth_resolve',
+    'PASS msaa_4x_coverage_depth_resolve',
+    'PASS msaa_restore_1x_coverage_depth',
+    'PASS depth_only_occlusion',
+    'PASS stencil_replace',
+    'PASS texture_quadrants',
+    'PASS texture_update',
+    'PASS texture_positive_viewport',
+    'PASS texture_both_axes',
+    'PASS texture_negative_x',
+    'PASS texture_restore_viewport',
+    'PASS vertex_fetch_u8',
+    'PASS vertex_fetch_s8',
+    'PASS vertex_fetch_u16',
+    'PASS vertex_fetch_s16',
+    'PASS vertex_fetch_u8n',
+    'PASS vertex_fetch_s8n',
+    'PASS vertex_fetch_u16n',
+    'PASS vertex_fetch_s16n',
+    'PASS vertex_fetch_f16',
+    'PASS vertex_fetch_f32',
+    'PASS draw_probe',
+)
+
 def verify(raw):
     lines = raw.decode("ascii").splitlines()
-    if not lines or not re.fullmatch(r"draw_probe v[0-9]+", lines[0]):
-        raise ValueError("Expected draw_probe report")
+    if not lines or lines[0] != "draw_probe v21":
+        raise ValueError("Expected framebuffer-read draw v21 report")
     if any("FAIL" in line for line in lines) or lines[-1] != "PASS draw_probe":
         raise ValueError("Probe failed or did not finish")
+    if lines.count("PASS interior_ring_buffers_guards") != 1:
+        raise ValueError("Missing or repeated command ring guard proof")
+    for tag in BASE_PASSES:
+        if lines.count(tag) != 1:
+            raise ValueError("Missing or repeated base check: " + tag)
     relevant = [line for line in lines if "framebuffer_read" in line]
     expected_relevant = []
     for case, (name, partial, expected) in enumerate(CASES):
