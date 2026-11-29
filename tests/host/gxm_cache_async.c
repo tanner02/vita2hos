@@ -1,0 +1,247 @@
+#define _POSIX_C_SOURCE 200809L
+#define TEST_THREADED_MUTEX
+#define TEST_THREAD_RUNTIME
+#define TEST_THREAD_RUNTIME_PTHREAD
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <time.h>
+#include <switch.h>
+
+static char directory[512],bypass[512];
+#define GXM_COMPILED_CACHE_DIRECTORY directory
+#define GXM_COMPILED_CACHE_BYPASS bypass
+#include "../../source/gxm_compiled_cache.c"
+
+static pthread_mutex_t done_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t done_changed=PTHREAD_COND_INITIALIZER;
+static bool done,fail_create,fail_start,fail_close,force_timeout,fail_wait;
+static unsigned closes;
+static void *native_entry(void *p)
+{
+    Thread *t=p;t->entry(t->argument);
+    assert(!pthread_mutex_lock(&done_lock));done=true;
+    assert(!pthread_cond_broadcast(&done_changed));assert(!pthread_mutex_unlock(&done_lock));
+    return NULL;
+}
+Result threadCreate(Thread *t,void (*entry)(void *),void *arg,void *stack,size_t size,int priority,int cpu)
+{
+    (void)stack;assert(size==0x10000 && priority==0x3e && cpu==-2);
+    if(fail_create)return 1;
+    *t=(Thread){.entry=entry,.argument=arg};return 0;
+}
+Result threadStart(Thread *t)
+{
+    if(fail_start)return 1;
+    done=false;assert(!pthread_create(&t->native,NULL,native_entry,t));t->started=true;return 0;
+}
+Result threadClose(Thread *t)
+{
+    if(fail_close)return 1;
+    if(t->started){assert(!t->joined && !pthread_join(t->native,NULL));t->joined=true;}
+    ++closes;return 0;
+}
+Result waitSingle(Waiter waiter,uint64_t ns)
+{
+    assert(waiter.thread && ns==1000000000ULL);
+    if(force_timeout)return 1;
+    struct timespec until;assert(!clock_gettime(CLOCK_REALTIME,&until));++until.tv_sec;
+    assert(!pthread_mutex_lock(&done_lock));int result=0;
+    while(!done && !result)result=pthread_cond_timedwait(&done_changed,&done_lock,&until);
+    assert(!pthread_mutex_unlock(&done_lock));return result?1:0;
+}
+static Result queue_wait(CondVar *c,Mutex *m,uint64_t ns)
+{return fail_wait?1:condvarWaitTimeout(c,m,ns);}
+
+static pthread_mutex_t backend_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t backend_changed=PTHREAD_COND_INITIALIZER;
+static bool hold_backend,backend_entered;
+static void controlled_store(const char *revision,uint32_t stage,const char *source,const void *data,uint32_t size)
+{
+    /* Hold the original writer mutex to catch accidental use of its locked
+     * reader. The asynchronous adapter's disk reader must remain independent. */
+    mutexLock(&cache_lock);
+    assert(!pthread_mutex_lock(&backend_lock));backend_entered=true;
+    assert(!pthread_cond_broadcast(&backend_changed));
+    while(hold_backend)assert(!pthread_cond_wait(&backend_changed,&backend_lock));
+    assert(!pthread_mutex_unlock(&backend_lock));mutexUnlock(&cache_lock);
+    gxm_compiled_cache_store(revision,stage,source,data,size);
+}
+static bool fail_alloc;
+static void *queue_alloc(size_t n){return fail_alloc?NULL:malloc(n);}
+#define GXM_ASYNC_MAX_BYTES 2048U
+#define GXM_ASYNC_MAX_JOBS 4U
+#define malloc queue_alloc
+#define gxm_compiled_cache_store controlled_store
+#define condvarWaitTimeout queue_wait
+#include "../../source/gxm_cache_async.c"
+#undef condvarWaitTimeout
+#undef gxm_compiled_cache_store
+#undef malloc
+
+/* Structural cache payload only; this is never submitted as GPU code. */
+static void binary(unsigned char *p,unsigned n,unsigned salt)
+{
+    assert(n>=32);memset(p,0,n);memcpy(p,"DKSH",4);
+    p[4]=24;p[8]=32;
+    for(unsigned i=0;i<4;++i)p[12+i]=(unsigned char)((n-32)>>(i*8));
+    for(unsigned i=16;i<n;++i)p[i]=(unsigned char)(i*131+salt);
+    assert(uam_dksh_valid(p,n));
+}
+static void hold(void)
+{
+    assert(!pthread_mutex_lock(&backend_lock));hold_backend=true;backend_entered=false;
+    assert(!pthread_mutex_unlock(&backend_lock));
+}
+static void entered(void)
+{
+    assert(!pthread_mutex_lock(&backend_lock));
+    while(!backend_entered)assert(!pthread_cond_wait(&backend_changed,&backend_lock));
+    assert(!pthread_mutex_unlock(&backend_lock));
+}
+static void release(void)
+{
+    assert(!pthread_mutex_lock(&backend_lock));hold_backend=false;
+    assert(!pthread_cond_broadcast(&backend_changed));assert(!pthread_mutex_unlock(&backend_lock));
+}
+static V2hGxpCacheStats snapshot(void)
+{V2hGxpCacheStats s;v2h_gxp_cache_stats(&s);return s;}
+static void pause_tick(void)
+{const struct timespec delay={0,1000000};assert(!nanosleep(&delay,NULL));}
+static void idle(void)
+{
+    for(unsigned i=0;i<2000;++i){if(!snapshot().jobs)return;pause_tick();}
+    assert(!"writer did not drain");
+}
+static void expect(const char *rev,uint32_t stage,const char *key,const void *bytes,unsigned size)
+{
+    void *copy=NULL;uint32_t count=0;
+    assert(v2h_gxp_cache_load(rev,stage,key,&copy,&count));
+    assert(count==size && !memcmp(copy,bytes,size));free(copy);
+}
+static void miss(const char *rev,uint32_t stage,const char *key)
+{
+    void *copy=(void *)1;uint32_t count=99;
+    assert(!v2h_gxp_cache_load(rev,stage,key,&copy,&count));assert(!copy && !count);
+}
+static void flag(bool enabled)
+{
+    if(enabled){FILE *f=fopen(bypass,"wb");assert(f && !fclose(f));}
+    else assert(!unlink(bypass));
+}
+static void *producer(void *arg)
+{
+    unsigned char b[64];binary(b,sizeof(b),(unsigned)(uintptr_t)arg);
+    for(unsigned i=0;i<100;++i) {
+        char key[32];snprintf(key,sizeof(key),"producer-%u-%u",(unsigned)(uintptr_t)arg,i);
+        v2h_gxp_cache_store("r",0,key,b,sizeof(b));
+    }
+    return NULL;
+}
+typedef struct {const unsigned char *a,*b;} Race;
+static void *reader(void *arg)
+{
+    const Race *race=arg;unsigned hits=0;
+    for(unsigned i=0;i<500;++i) {
+        void *data=NULL;uint32_t size=0;
+        if(v2h_gxp_cache_load("r",0,"race",&data,&size)) {
+            assert(size==64 && (!memcmp(data,race->a,64) || !memcmp(data,race->b,64)));
+            ++hits;free(data);
+        } else assert(!data && !size);
+    }
+    return (void *)(uintptr_t)hits;
+}
+static void cleanup(void)
+{
+    DIR *dir=opendir(directory);assert(dir);struct dirent *entry;
+    while((entry=readdir(dir))) {
+        if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))continue;
+        char path[1024];assert(snprintf(path,sizeof(path),"%s/%s",directory,entry->d_name)>0);
+        assert(!unlink(path));
+    }
+    assert(!closedir(dir) && !rmdir(directory));
+}
+int main(int argc,char **argv)
+{
+    alarm(20);
+    char temp[]="/tmp/v2h-async-XXXXXX";assert(mkdtemp(temp));strcpy(directory,temp);
+    assert(snprintf(bypass,sizeof(bypass),"%s/bypass",directory)>0);
+    unsigned char a[64],b[64];binary(a,64,17);binary(b,64,29);
+    gxm_compiled_cache_store("r",0,"disk-seed",a,64);
+    gxm_compiled_cache_store("r",0,"race",a,64);
+    if(argc>1) {
+        fail_create=!strcmp(argv[1],"create-fail");fail_start=!strcmp(argv[1],"start-fail");
+        fail_close=!strcmp(argv[1],"close-fail");fail_wait=!strcmp(argv[1],"wait-fail");
+        if(!strcmp(argv[1],"cold-finish")){assert(!v2h_gxp_cache_finish());assert(v2h_gxp_cache_start()<0);}
+        else if(fail_create || fail_start) {
+            assert(v2h_gxp_cache_start()<0);v2h_gxp_cache_store("r",0,"disabled",b,64);
+            assert(!snapshot().jobs && snapshot().discarded==1);miss("r",0,"disabled");
+        } else if(fail_close) {
+            assert(!v2h_gxp_cache_start());assert(v2h_gxp_cache_finish()<0);
+            fail_close=false;assert(!v2h_gxp_cache_finish());
+        } else {
+            assert(fail_wait && !v2h_gxp_cache_start());
+            for(unsigned i=0;i<2000 && snapshot().accepting;++i)pause_tick();
+            assert(!snapshot().accepting);
+        }
+        expect("r",0,"disk-seed",a,64);assert(!v2h_gxp_cache_finish());cleanup();
+        puts("Async cache lifecycle failure/fallback PASS");return 0;
+    }
+    assert(!v2h_gxp_cache_start() && !v2h_gxp_cache_start());
+    hold();char rev[]="revision-A",key[]="owned-first";unsigned char caller[64];memcpy(caller,a,64);
+    v2h_gxp_cache_store(rev,0,key,caller,64);entered();
+    memset(rev,'x',sizeof(rev)-1);memset(key,'x',sizeof(key)-1);memset(caller,0xcc,64);
+    expect("revision-A",0,"owned-first",a,64);
+    expect("r",0,"disk-seed",a,64); /* Writer mutex is held: must not block. */
+    miss("revision-B",0,"owned-first");miss("revision-A",4,"owned-first");
+    fail_alloc=true;miss("revision-A",0,"owned-first");
+    v2h_gxp_cache_store("r",0,"oom",a,64);fail_alloc=false;
+    assert(snapshot().jobs==1 && snapshot().discarded==1);
+    v2h_gxp_cache_store("revision-A",0,"owned-first",b,64);
+    expect("revision-A",0,"owned-first",b,64); /* Newest immutable pending value. */
+    v2h_gxp_cache_store("revision-A",0,"owned-first",b,64);assert(snapshot().deduplicated==1);
+    flag(true);miss("revision-A",0,"owned-first");v2h_gxp_cache_store("r",0,"bypass",a,64);flag(false);
+    assert(snapshot().jobs==2);
+    unsigned char large[4096];binary(large,sizeof(large),9);v2h_gxp_cache_store("r",0,"too-big",large,sizeof(large));
+    assert(snapshot().jobs==2 && snapshot().discarded==2);
+    v2h_gxp_cache_store("revision-A",0,"owned-first",a,64);
+    expect("revision-A",0,"owned-first",a,64); /* A -> B -> A must not deduplicate the old in-flight A. */
+    assert(snapshot().jobs==3);
+    v2h_gxp_cache_store("revision-A",0,"owned-first",a,64);assert(snapshot().deduplicated==2);
+    pthread_t producers[4];for(unsigned i=0;i<4;++i)assert(!pthread_create(&producers[i],NULL,producer,(void *)(uintptr_t)i));
+    for(unsigned i=0;i<4;++i)assert(!pthread_join(producers[i],NULL));
+    assert(snapshot().jobs==4 && snapshot().peak_bytes<=GXM_ASYNC_MAX_BYTES);
+    release();idle();expect("revision-A",0,"owned-first",a,64);
+    assert(!snapshot().bytes && snapshot().completed==4);
+    void *cross=NULL;uint32_t cross_size=0;
+    assert(gxm_compiled_cache_load("revision-A",0,"owned-first",&cross,&cross_size));
+    assert(cross_size==64 && !memcmp(cross,a,64));free(cross);
+    v2h_gxp_cache_store("r",0,"corrupt-me",a,64);idle();
+    char path[768];size_t length;unsigned char rhash[20],shash[20];
+    assert(cache_key(directory,"r",0,"corrupt-me",path,&length,rhash,shash));
+    FILE *corrupt=fopen(path,"r+b");assert(corrupt && !fseek(corrupt,-1,SEEK_END));
+    int last=fgetc(corrupt);assert(last!=EOF && !fseek(corrupt,-1,SEEK_END));
+    assert(fputc(last^128,corrupt)!=EOF && !fclose(corrupt));
+    miss("r",0,"corrupt-me");
+    v2h_gxp_cache_store("r",0,"corrupt-me",b,64);idle();expect("r",0,"corrupt-me",b,64);
+    Race race={a,b};pthread_t readers[4];
+    for(unsigned i=0;i<4;++i)assert(!pthread_create(&readers[i],NULL,reader,&race));
+    for(unsigned i=0;i<200;++i)v2h_gxp_cache_store("r",0,"race",(i&1)?a:b,64);
+    for(unsigned i=0;i<4;++i){void *hits;assert(!pthread_join(readers[i],&hits));assert((uintptr_t)hits>0);}
+    idle();
+    hold();v2h_gxp_cache_store("r",0,"worker-bypass",a,64);entered();flag(true);release();idle();flag(false);
+    miss("r",0,"worker-bypass"); /* Original writer rechecks the bypass flag. */
+    hold();v2h_gxp_cache_store("r",0,"active-at-close",a,64);entered();
+    v2h_gxp_cache_store("r",0,"cancelled",b,64);force_timeout=true;
+    assert(v2h_gxp_cache_finish()<0 && snapshot().jobs==1 && snapshot().active && !snapshot().accepting);
+    expect("r",0,"active-at-close",a,64); /* Ownership retained on timeout. */
+    release();force_timeout=false;assert(!v2h_gxp_cache_finish());
+    assert(!snapshot().jobs && !snapshot().bytes && !snapshot().active && closes==1);
+    assert(!v2h_gxp_cache_finish() && v2h_gxp_cache_start()<0);
+    miss("r",0,"cancelled");expect("r",0,"active-at-close",a,64);
+    cleanup();puts("Async cache: immutable ownership, pending/disk reads, bounds, concurrent producers, bypass, OOM, cancellation and retained shutdown PASS");
+}

@@ -45,3 +45,22 @@ and the mip level that failed. The return value and draw rejection behavior
 are unchanged. Use these records to distinguish an unsupported format from
 unsupported descriptor settings; a repeated generic texture-error line alone
 does not establish which field failed.
+
+GXP cache persistence uses a low-priority native worker. Shader creation copies
+each accepted identity/revision/payload into immutable owned memory. The queue
+accounts for queued and active jobs, with 32 MiB and 4,096-job limits. Pending
+reads return independent copies of the newest matching entry; identical latest
+entries are deduplicated. Disk reads retain the existing complete validation
+and can proceed independently of the writer lock. An empty pending queue uses
+the existing reader directly, avoiding an extra identity hash on warm launches.
+
+This changes optional persistence scheduling, not shader generation or cache
+serialization. Allocation/startup failure and queue pressure discard optional
+writes. Diagnostic bypass is checked both when submitting work and by the
+original writer. Normal shutdown cancels queued jobs and waits at most one
+second for the active writer; a timeout or close failure requires native
+process exit while retaining worker resources. Remote Stop exits the title
+independently. Completion counters count writer attempts, not durable files.
+Host/ARM checks cover ownership, exact keys, concurrent readers/producers,
+corruption, bypass, capacity and failure paths. Switch timing and shutdown
+validation are required before making a native performance claim.

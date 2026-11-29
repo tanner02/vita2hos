@@ -1,0 +1,21 @@
+#ifndef GXM_CACHE_ASYNC_H
+#define GXM_CACHE_ASYNC_H
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Start before guest callers; finish after they quiesce. Optional writes may
+ * be dropped on allocation/startup failure, capacity pressure or shutdown.
+ * Finish waits at most one second for an active writer; -1 requires native
+ * process exit without tearing down filesystem or worker-owned resources. */
+int v2h_gxp_cache_start(void);
+int v2h_gxp_cache_finish(void);
+void v2h_gxp_cache_store(const char *,uint32_t,const char *,const void *,uint32_t);
+bool v2h_gxp_cache_load(const char *,uint32_t,const char *,void **,uint32_t *);
+typedef struct {
+    uint64_t enqueued,completed,discarded,deduplicated,pending_hits,disk_reads;
+    uint64_t bytes,peak_bytes,jobs;
+    bool active,accepting;
+} V2hGxpCacheStats;
+/* Completed counts writer attempts, not successful durable file writes. */
+void v2h_gxp_cache_stats(V2hGxpCacheStats *);
+#endif

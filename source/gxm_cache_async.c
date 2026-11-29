@@ -1,0 +1,186 @@
+#define _POSIX_C_SOURCE 200809L
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <switch.h>
+#include "config.h"
+#include "gxm/cache_async.h"
+#include "gxm/compiled_cache.h"
+#include "uam_dksh.h"
+#include "vita_sha1.h"
+
+#ifndef GXM_COMPILED_CACHE_DIRECTORY
+#define GXM_COMPILED_CACHE_DIRECTORY VITA2HOS_ROOT_PATH "/gxp-cache"
+#endif
+#ifndef GXM_COMPILED_CACHE_BYPASS
+#define GXM_COMPILED_CACHE_BYPASS VITA2HOS_ROOT_PATH "/uam-pending.enabled"
+#endif
+#ifndef GXM_ASYNC_MAX_BYTES
+#define GXM_ASYNC_MAX_BYTES (32U*1024U*1024U)
+#endif
+#ifndef GXM_ASYNC_MAX_JOBS
+#define GXM_ASYNC_MAX_JOBS 4096U
+#endif
+#define ASYNC_SOURCE_LIMIT (2U*1024U*1024U)
+#define ASYNC_BINARY_LIMIT (8U*1024U*1024U)
+
+/* This existing reader has no shared mutable budget/state. Atomic replacement
+ * permits concurrent reads; a replacement/unlink race is a validated miss. */
+extern bool gxm_cache_load_owned(const char *,const char *,uint32_t,const char *,
+                                uint32_t,void **,uint32_t *);
+typedef struct CacheJob {
+    struct CacheJob *next;
+    size_t cost;
+    uint32_t stage,size;
+    unsigned char digest[20];
+    const char *revision,*identity;
+    const void *data;
+    unsigned char storage[];
+} CacheJob;
+static Mutex queue_lock;
+static CondVar changed;
+static Thread writer;
+static bool attempted,created,started,stopping,accepting;
+static CacheJob *head,*tail,*active;
+static V2hGxpCacheStats stats;
+
+static bool async_key(const char *revision,const char *identity,size_t *rlen,size_t *ilen,
+                      unsigned char hash[20])
+{
+    if(!revision || !identity)return false;
+    *rlen=strnlen(revision,129);*ilen=strnlen(identity,ASYNC_SOURCE_LIMIT+1U);
+    if(!*rlen || *rlen>128 || *ilen>ASYNC_SOURCE_LIMIT)return false;
+    VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,identity,*ilen);
+    vita_sha1_finish(&sha,hash);return true;
+}
+static bool matches(const CacheJob *job,const char *revision,uint32_t stage,
+                    const char *identity,const unsigned char hash[20])
+{
+    return job && job->stage==stage && !memcmp(job->digest,hash,20) &&
+        !strcmp(job->revision,revision) && !strcmp(job->identity,identity);
+}
+/* Called with queue_lock held. The newest accepted value wins even when an
+ * older in-flight entry happens to contain the same bytes as a new request. */
+static CacheJob *pending_match(const char *revision,uint32_t stage,const char *identity,
+                              const unsigned char hash[20])
+{
+    CacheJob *found=matches(active,revision,stage,identity,hash)?active:NULL;
+    for(CacheJob *job=head;job;job=job->next)
+        if(matches(job,revision,stage,identity,hash))found=job;
+    return found;
+}
+static void discard_queued(void)
+{
+    while(head) {
+        CacheJob *job=head;head=job->next;
+        stats.bytes-=job->cost;--stats.jobs;++stats.discarded;free(job);
+    }
+    tail=NULL;
+}
+static void write_main(void *unused)
+{
+    (void)unused;mutexLock(&queue_lock);
+    for(;;) {
+        while(!stopping && !head) {
+            if(R_FAILED(condvarWaitTimeout(&changed,&queue_lock,UINT64_MAX))) {
+                accepting=false;stopping=true;discard_queued();break;
+            }
+        }
+        if(stopping){mutexUnlock(&queue_lock);return;}
+        CacheJob *job=head;head=job->next;if(!head)tail=NULL;
+        job->next=NULL;active=job;mutexUnlock(&queue_lock);
+        gxm_compiled_cache_store(job->revision,job->stage,job->identity,job->data,job->size);
+        mutexLock(&queue_lock);
+        active=NULL;stats.bytes-=job->cost;--stats.jobs;++stats.completed;free(job);
+    }
+}
+int v2h_gxp_cache_start(void)
+{
+    mutexLock(&queue_lock);
+    if(attempted){int ret=accepting?0:-1;mutexUnlock(&queue_lock);return ret;}
+    attempted=true;condvarInit(&changed);
+    Result result=threadCreate(&writer,write_main,NULL,NULL,0x10000,0x3e,-2);
+    if(R_FAILED(result)){mutexUnlock(&queue_lock);return -1;}
+    created=true;result=threadStart(&writer);
+    if(R_FAILED(result)) {
+        result=threadClose(&writer);if(!R_FAILED(result))created=false;
+        mutexUnlock(&queue_lock);return -1;
+    }
+    started=true;accepting=true;mutexUnlock(&queue_lock);return 0;
+}
+int v2h_gxp_cache_finish(void)
+{
+    mutexLock(&queue_lock);
+    attempted=true;accepting=false;stopping=true;discard_queued();
+    if(!created){mutexUnlock(&queue_lock);return 0;}
+    bool wait=started;if(wait)condvarWakeAll(&changed);
+    mutexUnlock(&queue_lock);
+    Result result=wait?waitSingle(waiterForThread(&writer),1000000000ULL):0;
+    if(!R_FAILED(result))result=threadClose(&writer);
+    if(R_FAILED(result))return -1;
+    mutexLock(&queue_lock);created=false;started=false;mutexUnlock(&queue_lock);return 0;
+}
+void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identity,
+                        const void *data,uint32_t size)
+{
+    size_t rlen,ilen;unsigned char hash[20];
+    if(size>ASYNC_BINARY_LIMIT || !uam_dksh_valid(data,size) ||
+       !async_key(revision,identity,&rlen,&ilen,hash) ||
+       access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0)return;
+    size_t cost=sizeof(CacheJob)+rlen+1+ilen+1+size;
+    mutexLock(&queue_lock);
+    if(!accepting){++stats.discarded;mutexUnlock(&queue_lock);return;}
+    CacheJob *newest=pending_match(revision,stage,identity,hash);
+    bool duplicate=newest && newest->size==size && !memcmp(newest->data,data,size);
+    if(duplicate){++stats.deduplicated;mutexUnlock(&queue_lock);return;}
+    if(cost>GXM_ASYNC_MAX_BYTES || stats.bytes>GXM_ASYNC_MAX_BYTES-cost ||
+       stats.jobs>=GXM_ASYNC_MAX_JOBS) {
+        ++stats.discarded;mutexUnlock(&queue_lock);return;
+    }
+    CacheJob *job=malloc(cost);
+    if(!job){++stats.discarded;mutexUnlock(&queue_lock);return;}
+    *job=(CacheJob){.cost=cost,.stage=stage,.size=size};memcpy(job->digest,hash,20);
+    unsigned char *p=job->storage;
+    job->revision=(const char *)p;memcpy(p,revision,rlen+1);p+=rlen+1;
+    job->identity=(const char *)p;memcpy(p,identity,ilen+1);p+=ilen+1;
+    job->data=p;memcpy(p,data,size);
+    if(tail)tail->next=job;else head=job;tail=job;
+    stats.bytes+=cost;++stats.jobs;++stats.enqueued;
+    if(stats.bytes>stats.peak_bytes)stats.peak_bytes=stats.bytes;
+    condvarWakeAll(&changed);mutexUnlock(&queue_lock);
+}
+bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity,
+                       void **output,uint32_t *size)
+{
+    if(output)*output=NULL;
+    if(size)*size=0;
+    if(!output || !size || !revision || !identity ||
+       access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0)return false;
+    /* Warm launches normally have no pending writes. Let the existing reader
+     * validate/hash the input once rather than hashing it twice on that path. */
+    mutexLock(&queue_lock);
+    if(!active && !head) {
+        ++stats.disk_reads;mutexUnlock(&queue_lock);
+        return gxm_cache_load_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,
+                                   UINT32_MAX,output,size);
+    }
+    mutexUnlock(&queue_lock);
+    size_t rlen,ilen;unsigned char hash[20];
+    if(!async_key(revision,identity,&rlen,&ilen,hash))return false;
+    mutexLock(&queue_lock);
+    CacheJob *found=pending_match(revision,stage,identity,hash);
+    if(found) {
+        void *copy=malloc(found->size);
+        if(copy){memcpy(copy,found->data,found->size);*output=copy;*size=found->size;++stats.pending_hits;}
+        mutexUnlock(&queue_lock);return copy!=NULL;
+    }
+    ++stats.disk_reads;mutexUnlock(&queue_lock);
+    return gxm_cache_load_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,
+                               UINT32_MAX,output,size);
+}
+void v2h_gxp_cache_stats(V2hGxpCacheStats *output)
+{
+    if(!output)return;
+    mutexLock(&queue_lock);*output=stats;output->active=active!=NULL;
+    output->accepting=accepting;mutexUnlock(&queue_lock);
+}

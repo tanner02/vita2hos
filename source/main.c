@@ -26,6 +26,7 @@
 #include "netlog.h"
 #include "host_control.h"
 #include "cache_stream_probe.h"
+#include "gxm/cache_async.h"
 #include "netcheck_dialog.h"
 #include "thread_probe.h"
 #include "media_probe.h"
@@ -368,7 +369,12 @@ int main(int argc, char *argv[])
         process.dependencies_only=dependencies_only;
         if(dependencies_only)LOG("Launch mode: dependencies-only; game main will be skipped");
         /* Start guest dependencies, then enter main unless diagnostics disable it. */
+        LOG("GXP_CACHE_ASYNC start=%d",v2h_gxp_cache_start());
         ret = launch(&process);
+        if(v2h_gxp_cache_finish()<0) {
+            LOG("GXP_CACHE_ASYNC active writer retained; native process exit required");
+            remote_stop_process();
+        }
 
         LOG("Returned from launch with result: %d", ret);
 

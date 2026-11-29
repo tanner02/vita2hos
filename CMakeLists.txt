@@ -102,6 +102,7 @@ add_executable(vita2hos
     source/codec_pool.c
     source/gxm_shader_identity.c
     source/gxm_compiled_cache.c
+    source/gxm_cache_async.c
     source/deko_utils.c
     source/load.c
     source/load_bind.c
@@ -223,6 +224,9 @@ set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
 # Keep those implementation inputs and both binary compatibility keys intact.
 set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
     PROPERTY COMPILE_DEFINITIONS fdopen=v2h_cache_fdopen)
+set_property(SOURCE source/modules/SceGxm.c APPEND PROPERTY COMPILE_DEFINITIONS
+    gxm_compiled_cache_load=v2h_gxp_cache_load
+    gxm_compiled_cache_store=v2h_gxp_cache_store)
 
 target_compile_options(vita2hos PRIVATE
     -Wextra
