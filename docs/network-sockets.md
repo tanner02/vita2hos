@@ -4,8 +4,8 @@
 objects. The SceNet export adapter validates guest buffers, publishes positive
 Vita errno in the calling guest thread's TLS slot0x40, and preserves errno on
 successful calls and ENOTINIT. Init/Term and runtime cleanup own the backend
-lifecycle. The socket/epoll subset has host integration coverage; Switch and
-original-game networking are not yet verified.
+lifecycle. The socket/epoll subset has host integration coverage and an owned
+Switch loopback test. Original-game networking remains unverified.
 
 Guest IDs occupy 0..1023 and never expose native file descriptors. In-flight
 operations and epoll snapshots pin their socket objects. Close removes the
@@ -41,5 +41,13 @@ interleavings. They check payloads and source addresses, peek/empty datagrams,
 nonblocking errors, partial WAITALL cancellation, close plus descriptor reuse,
 epoll modification during a wait, abort/destroy, all 1024 descriptors, restart
 generation checks and preservation of a separate native socket. These tests
-exercise the private backend; Switch and original-game networking remain to be
-verified.
+exercise the private backend; they do not establish Switch behavior on their
+own.
+
+At runtime commit `36a145e`, the owned Switch networking probe passed all 44
+ordered checks: UDP payload/source address, NBIO encoded EAGAIN and positive
+errno35, epoll readiness/full64-bit user data/deletion, TCP payload/echo, close
+and Term. Its fresh report SHA256 was
+`569269ffe762f86f3ea7af31fe886b91a6e9988c72f965811640d6d33c5f087a`.
+The runtime reported normal exit0 and HOME showed the title closed. This does
+not establish P2P routing, external connectivity, callback support or gameplay.
