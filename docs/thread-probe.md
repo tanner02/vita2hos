@@ -91,3 +91,56 @@ lookup/comparison, preparation (samplers, uploads, image and binding commands),
 and descriptor staging/barrier/binding microseconds. These are CPU tick intervals,
 including scheduling delays, not GPU execution time. `texture_source_bytes` is
 the summed logical source span considered, not measured bytes read or compared.
+
+
+## On-demand UID sampling
+
+Adding `/vita2hos/thread-probe.requests.enabled` selects on-demand mode instead
+of the automatic first-MP4 target. Both original opt-in flags are still required.
+No request polling or report creation occurs when this extra flag is absent.
+The observer accepts any positive guest UID from a current thread trace; it
+contains no game names, entry addresses or fixed UID selectors.
+
+At startup it truncates `thread-probe.txt` and publishes
+`thread-probe.status.json`. The status contains a 64-bit launch epoch, phase,
+last sequence, UID, accepted count and completed sample count. The epoch is a
+freshness tag from the native monotonic tick clock; authenticated SD access is
+the authorization boundary. A status file is not proof of a running title.
+
+Fetch fresh status, then create a request locally:
+
+```sh
+python tools/thread-probe-request.py --status-file PRIVATE_STATUS.json \
+  --uid 0x123 --output request-1.bin
+```
+
+Upload those exact bytes through authenticated SD access to
+`/vita2hos/thread-probe.request`. Wait for the matching epoch/sequence to reach
+`completed` with three samples before submitting another request. The 32-byte
+record is little-endian: `V2HTHR1` plus newline (8 bytes), epoch u64, increasing
+sequence u64, positive signed guest UID u32, and zero reserved u32. Truncated,
+oversized, stale, duplicate, invalid-UID and reserved-bit requests are ignored.
+The encoder refuses an existing output file and exhausted or busy status.
+
+Requests are checked at most four times a second. Each accepted request takes
+three samples half a second apart. At most eight requests (24 samples) are
+accepted in a launch, and listening ends after ten minutes. Requests work before
+or after media initialization and can select different UIDs. They do not use the
+bounded media report's row budget. A nonexistent or completed UID produces lookup
+failure rows rather than reading an expired thread handle.
+
+The capture/resume and fatal-exit rules above also apply. Only after capture
+returns and releases its registry lock does the observer append a report row.
+Fatal capture results take native exit before writing report/status. Report
+failure ends sampling; a stop interrupts waits between samples and joins the
+worker. Remote Stop remains a separate native thread. Status is written through
+a temporary file; SD backends without rename replacement may expose brief
+absence while the complete file is replaced, so readers must retry absence.
+
+Host ASan/UBSan and ARM UBSan checks cover the unaligned byte codec, malformed
+records, epoch/sequence replay rejection, eight-request limit, retargeting,
+listener deadline, cancellation between samples, fatal capture without report
+writes, and report-I/O failure. The original automatic observer checks still
+pass. `tests/hardware/thread_request_probe` supplies two independent owned spin
+loops for checking actual UID/PC capture and resume on Horizon. Native hardware
+validation of the request extension is pending.

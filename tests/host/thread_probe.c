@@ -78,4 +78,5 @@ int main(void)
     assert(creates==closes && atomic_load(&samples)==4);
     assert(!unlink(flag_path) && !rmdir(dir));
     puts("Thread probe: opt-in gating, bounded three samples, first focus, fatal without logging, stop/join retention and cancellation cleanup passed.");
+    return 0;
 }
