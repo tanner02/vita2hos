@@ -152,3 +152,5 @@ the blend result. These match a published NVIDIA decoder model, but guest
 Vita equivalence is unverified. Preserve such failures and report raw values;
 do not treat an ideal-value mismatch alone as a runtime regression or silently
 widen the thresholds. See the hardware observations for the measured scope.
+
+The mip probe additionally repeats RGBA8/BC1/BC2/BC3 uploads within and across scenes, mutates source pixels in place, and draws green then red source versions into the left/right halves of one queued scene. Require each format tag with `_cache_reuse`, `_cache_mutation`, and `_cache_queued_versions` PASS suffixes in addition to the original tags. These pixel checks verify immutable upload reuse and mutation visibility only when collected from hardware; host cache tests alone do not establish native rendering correctness or performance.

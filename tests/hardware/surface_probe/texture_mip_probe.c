@@ -64,7 +64,6 @@ int probe_texture_mips(SceGxmContext *context, SceGxmRenderTarget *target,
         hooks->record("RUN "); hooks->record(test->tag); hooks->record("\n");
         fill_level(data, test->base_bytes, test->block_bytes, c, 0);
         fill_level(data + test->base_bytes, test->mip_bytes, test->block_bytes, c, 1);
-        for (unsigned i = 0; i < 64*64; ++i) pixels[i] = UINT32_C(0xff332211);
         SceGxmTexture texture;
 #define CHECK(call) do { int error = (call); if (error) { \
     hooks->record("FAIL "); hooks->record(test->tag); hooks->record("\n"); \
@@ -75,32 +74,54 @@ int probe_texture_mips(SceGxmContext *context, SceGxmRenderTarget *target,
         CHECK(sceGxmTextureSetMipFilter(&texture, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED));
         CHECK(sceGxmTextureSetUAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP));
         CHECK(sceGxmTextureSetVAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP));
+        /* Repeat unchanged contents across scenes, mutate in place, then draw
+         * both versions into one scene. Queued left-hand pixels must retain
+         * their first snapshot after the source changes for the right draw. */
+        for (unsigned phase=0;phase<4;++phase) {
+        if (phase==2) fill_level(data,test->base_bytes,test->block_bytes,c,1);
+        for (unsigned i=0;i<64*64;++i) pixels[i]=UINT32_C(0xff332211);
         /* Width and viewport are both 64: maximum derivative gives LOD 0.
          * Texture initialization supplies zero LOD bias (encoded as 31). */
         CHECK(sceGxmBeginScene(context, 0, target, NULL, NULL, NULL, surface, NULL));
-        sceGxmSetViewport(context, 32, 32, 32, -32, 0.5f, 0.5f);
-        sceGxmSetRegionClip(context,SCE_GXM_REGION_CLIP_NONE,0,0,63,63);
+        sceGxmSetViewport(context,32,32,32,-32,0.5f,0.5f);
+        sceGxmSetRegionClip(context,phase==3 ? SCE_GXM_REGION_CLIP_OUTSIDE : SCE_GXM_REGION_CLIP_NONE,
+            0,0,phase==3 ? 31 : 63,63);
         CHECK(sceGxmSetVertexStream(context, 0, vertices));
         CHECK(sceGxmSetFragmentTexture(context, sceGxmProgramParameterGetResourceIndex(sampler), &texture));
         void *uniform;
         CHECK(sceGxmReserveVertexDefaultUniformBuffer(context, &uniform));
         CHECK(sceGxmSetUniformDataF(uniform, matrix, 0, 16, identity));
         CHECK(sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, 3));
+        if (phase==3) {
+            fill_level(data,test->base_bytes,test->block_bytes,c,0);
+            sceGxmSetRegionClip(context,SCE_GXM_REGION_CLIP_OUTSIDE,32,0,63,63);
+            CHECK(sceGxmSetFragmentTexture(context,sceGxmProgramParameterGetResourceIndex(sampler),&texture));
+            CHECK(sceGxmDraw(context,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,indices,3));
+        } else {
+            /* A second unchanged bind exercises reuse within one scene. */
+            CHECK(sceGxmSetFragmentTexture(context,sceGxmProgramParameterGetResourceIndex(sampler),&texture));
+            CHECK(sceGxmDraw(context,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,indices,3));
+        }
         CHECK(sceGxmEndScene(context, NULL, NULL)); sceGxmFinish(context);
         int mismatch = 0;
         for (unsigned y = 16; y <= 48; y += 16) {
             for (unsigned x = 16; x <= 48; x += 16) {
                 unsigned index = y*64+x;
-                if (pixels[index] != UINT32_C(0xff0000ff)) {
+                uint32_t expected=(phase==2 || (phase==3 && x<32)) ?
+                    UINT32_C(0xff00ff00) : UINT32_C(0xff0000ff);
+                if (pixels[index] != expected) {
                     hooks->result("texture_mip_sample", index);
                     hooks->result("actual", pixels[index]);
-                    hooks->result("expected", UINT32_C(0xff0000ff));
+                    hooks->result("expected", expected);
                     mismatch = failures = 1;
                 }
             }
         }
         hooks->record(mismatch ? "FAIL " : "PASS ");
-        hooks->record(test->tag); hooks->record("\n");
+        hooks->record(test->tag);
+        if (phase) hooks->record(phase==1 ? "_cache_reuse" : phase==2 ? "_cache_mutation" : "_cache_queued_versions");
+        hooks->record("\n");
+        }
 #undef CHECK
     }
     return failures ? -1 : 0;
