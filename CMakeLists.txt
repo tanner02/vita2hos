@@ -59,6 +59,8 @@ add_executable(vita2hos
     source/guest_tls.c
     source/net_errno.c
     source/net_datagram.c
+    source/net_message.c
+    source/net_horizon_message.c
     source/net_p2p.c
     source/net_socket.c
     source/modules/SceNetSocket.c

@@ -61,6 +61,16 @@ Absent destination metadata remains unknown rather than inheriting another
 socket's specific local address. The first uncorrected Switch probe failed
 UDP send with EINVAL; the corrected boundary still needs native verification.
 
+The next owned attempt reached a successful message-service response but
+crashed in the SDK decoder: an ARM32 LDRD loaded an eight-byte packed length
+from an address ending in0x19. The runtime now uses a bounded bytewise codec
+and the raw BSD message service for owned endpoints, preserving the native
+socket device and its error translation. The serialized iovec length at byte25
+never becomes an aligned integer pointer. A reusable endpoint workspace avoids
+allocating a fresh message buffer for every poll or packet. Host codec/native
+client tests cover the exact records and errors; this replacement still needs
+the owned Switch test.
+
 The default user-game virtual-port allocation branch uses32768..39999; explicit
 virtual ports at or above32768 require privileged-provider behavior, which is
 not exposed. Multicast/broadcast fan-out, secure/stream-P2P and precise connected

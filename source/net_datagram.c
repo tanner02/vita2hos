@@ -9,6 +9,7 @@
 #include "net_errno.h"
 #include "net_p2p.h"
 #include "net_horizon_cmsg.h"
+#include "net_message.h"
 
 #define DATAGRAM_LIMIT 65507u
 #define DATAGRAM_PUMP_LIMIT 64
@@ -28,6 +29,7 @@ typedef struct DatagramEndpoint {
     int receive_capacity,send_capacity;
     SceNetSockaddrIn local;
     unsigned char *scratch;
+    void *message_workspace;
 } DatagramEndpoint;
 struct V2hDatagram {
     struct V2hDatagram *next;
@@ -69,7 +71,7 @@ static void endpoint_release(DatagramEndpoint *endpoint)
 {
     if(--endpoint->references)return;
     DatagramEndpoint **p=&endpoints;while(*p!=endpoint)p=&(*p)->next;*p=endpoint->next;
-    close(endpoint->fd);free(endpoint->scratch);free(endpoint);
+    close(endpoint->fd);free(endpoint->scratch);free(endpoint->message_workspace);free(endpoint);
 }
 V2hDatagram *v2h_datagram_create(int fd,int type,uint64_t generation)
 {
@@ -279,8 +281,8 @@ static int pump(DatagramEndpoint *endpoint)
         union {struct cmsghdr alignment;unsigned char data[128];} control={0};
         struct msghdr message={0};message.msg_name=&native;message.msg_namelen=sizeof(native);
         message.msg_iov=&vector;message.msg_iovlen=1;message.msg_control=control.data;message.msg_controllen=sizeof(control.data);
-        int size=(int)recvmsg(endpoint->fd,&message,0);
-        if(size<0){if(errno==EAGAIN || errno==EWOULDBLOCK)return 0;return native_error();}
+        int size=v2h_net_message_receive(endpoint->fd,&message,&endpoint->message_workspace);
+        if(size<0){if(size==error_code(SCE_NET_EAGAIN))return 0;return size;}
         if((message.msg_flags&MSG_TRUNC) || (unsigned)size>DATAGRAM_LIMIT ||
            message.msg_namelen<sizeof(native) || native.sin_family!=AF_INET)continue;
         SceNetSockaddrIn source;address_zero(&source);source.sin_port=native.sin_port;source.sin_addr.s_addr=native.sin_addr.s_addr;
@@ -392,8 +394,8 @@ int v2h_datagram_send(V2hDatagram *context,const void *data,unsigned size,const 
                     memcpy(CMSG_DATA(c),&context->local.sin_addr,sizeof(struct in_addr));
 #endif
                 }
-                int sent=(int)sendmsg(endpoint->fd,&message,0);
-                if(sent<0)result=native_error();
+                int sent=v2h_net_message_send(endpoint->fd,&message,&endpoint->message_workspace);
+                if(sent<0)result=sent;
                 else if((unsigned)sent!=size+header_size)result=error_code(SCE_NET_EIO);
                 else result=(int)size;
             }
