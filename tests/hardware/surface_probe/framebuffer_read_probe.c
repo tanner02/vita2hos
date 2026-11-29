@@ -2,6 +2,12 @@
 #include "draw_probe.h"
 #include <string.h>
 
+static uint32_t pattern(unsigned pixel)
+{
+    unsigned x=pixel%64,y=pixel/64;
+    return UINT32_C(0x40000000)|((y+1)<<16)|((x+1)<<8)|((x+2*y)%127+1);
+}
+
 /* Owned backend fixture, NOT a claim of valid/equivalent Vita USSE. The pinned
  * clear_f derivative keeps secondary code and all metadata, enables native
  * previous color (flags +20), and removes primary instructions (count +60).
@@ -15,7 +21,31 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
     const SceGxmProgram *vertex_source,const SceGxmProgram *fragment_source,
     const ProbeHooks *hooks)
 {
-    enum { FULL=0, PARTIAL=1, SPLIT=2, INSTANCED=3, PRESSURE=4 };
+    /* Observe the CPU mode inherited by native translation calls. Packed F16
+     * constants can be subnormal F32 bit carriers; promoting one to double
+     * under FZ loses those bits. Restore the complete caller environment. */
+    uint32_t fp_before,fp_after,ieee;
+    uint64_t inherited_bits,ieee_bits;
+    volatile uint32_t carrier=0x00003267;
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fp_before));
+    uint32_t carrier_word=carrier;float value;memcpy(&value,&carrier_word,4);
+    volatile double inherited=(double)value;
+    memcpy(&inherited_bits,(const void *)&inherited,8);
+    ieee=fp_before & ~(1U<<24);
+    __asm__ volatile("vmsr fpscr, %0" :: "r"(ieee) : "memory");
+    carrier_word=carrier;memcpy(&value,&carrier_word,4);
+    volatile double preserved=(double)value;
+    memcpy(&ieee_bits,(const void *)&preserved,8);
+    __asm__ volatile("vmsr fpscr, %0" :: "r"(fp_before) : "memory");
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fp_after));
+    hooks->result("framebuffer_guest_fpscr",(int)fp_before);
+    hooks->result("framebuffer_promote_inherited_lo",(int)inherited_bits);
+    hooks->result("framebuffer_promote_inherited_hi",(int)(inherited_bits>>32));
+    hooks->result("framebuffer_promote_ieee_lo",(int)ieee_bits);
+    hooks->result("framebuffer_promote_ieee_hi",(int)(ieee_bits>>32));
+    hooks->result("framebuffer_guest_fpscr_restored",(int)fp_after);
+    if(fp_after!=fp_before) {hooks->record("FAIL framebuffer_cpu_environment\n");return -1;}
+    enum { FULL=0, PARTIAL=1, SPLIT=2, INSTANCED=3, PRESSURE=4, PATTERN=5 };
     const struct {
         const char *name; SceGxmPrimitiveType primitive; SceGxmIndexFormat format;
         SceGxmCullMode cull; unsigned geometry,count,mode,blend; uint32_t inside;
@@ -35,6 +65,7 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
         {"fan_ccw",SCE_GXM_PRIMITIVE_TRIANGLE_FAN,SCE_GXM_INDEX_FORMAT_U32,SCE_GXM_CULL_CCW,PARTIAL,4,0,1,0x20181008},
         {"instance2",SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,SCE_GXM_CULL_NONE,FULL,6,INSTANCED,1,0x40302010},
         {"passthrough256",SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,SCE_GXM_CULL_NONE,FULL,3,PRESSURE,0,0x100c0804},
+        {"pattern_passthrough",SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,SCE_GXM_CULL_NONE,FULL,3,PATTERN,0,0},
     };
     const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     const float secondary_color[4]={1,0,1,1};
@@ -109,7 +140,7 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
         sceGxmSetCullMode(context,cases[c].cull);
         sceGxmSetTwoSidedEnable(context,SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetFrontFragmentProgramEnable(context,SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
-        for(unsigned i=0;i<64*64;++i)pixels[i]=UINT32_C(0x100c0804);
+        for(unsigned i=0;i<64*64;++i)pixels[i]=cases[c].mode==PATTERN ? pattern(i) : UINT32_C(0x100c0804);
         CHECK(sceGxmBeginScene(context,0,target,NULL,NULL,NULL,surface,NULL));active=1;
         sceGxmSetViewport(context,32,32,32,-32,0.5f,0.5f);
         sceGxmSetRegionClip(context,SCE_GXM_REGION_CLIP_NONE,0,0,63,63);
@@ -135,6 +166,7 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
         for(unsigned s=0;s<4;++s) {
             unsigned pixel=samples[cases[c].geometry][s];
             uint32_t expected=cases[c].geometry==PARTIAL && s>=2 ? UINT32_C(0x100c0804) : cases[c].inside;
+            if(cases[c].mode==PATTERN)expected=pattern(pixel);
             hooks->result("framebuffer_read_pixel",pixel);
             hooks->result("actual",(int)pixels[pixel]);hooks->result("expected",(int)expected);
             if(pixels[pixel]!=expected) {hooks->record("FAIL framebuffer_read_pixel\n");goto done;}
@@ -142,11 +174,38 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
         CHECK(sceGxmShaderPatcherReleaseVertexProgram(patcher,vertex));vertex=NULL;
         hooks->record("PASS framebuffer_read_");hooks->record(cases[c].name);hooks->record("\n");
     }
+    /* A triangle rendered as points/lines can overlap itself at one pixel.
+     * Verify that the single-primitive fallback refuses these modes before
+     * submitting a draw, and that EndScene preserves the original pixels. */
+    CHECK(sceGxmShaderPatcherCreateVertexProgram(patcher,vertex_id,attributes,2,streams,2,&vertex));
+    sceGxmSetVertexProgram(context,vertex);sceGxmSetFragmentProgram(context,fragments[0]);
+    const SceGxmPolygonMode modes[]={SCE_GXM_POLYGON_MODE_TRIANGLE_POINT,
+                                     SCE_GXM_POLYGON_MODE_TRIANGLE_LINE};
+    const char *mode_names[]={"point","line"};
+    for(unsigned m=0;m<2;++m) {
+        hooks->record("RUN framebuffer_mode_");hooks->record(mode_names[m]);hooks->record("\n");
+        for(unsigned i=0;i<64*64;++i)pixels[i]=UINT32_C(0x100c0804);
+        CHECK(sceGxmBeginScene(context,0,target,NULL,NULL,NULL,surface,NULL));active=1;
+        sceGxmSetFrontPolygonMode(context,modes[m]);
+        int error=sceGxmDraw(context,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,indices16,3);
+        hooks->result("framebuffer_mode_result",error);
+        REQUIRE((uint32_t)error==(uint32_t)SCE_GXM_ERROR_UNSUPPORTED);
+        sceGxmSetFrontPolygonMode(context,SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+        CHECK(sceGxmEndScene(context,NULL,NULL));active=0;sceGxmFinish(context);
+        for(unsigned s=0;s<4;++s) {
+            unsigned pixel=samples[FULL][s];
+            hooks->result("framebuffer_mode_pixel",pixel);
+            hooks->result("actual",(int)pixels[pixel]);hooks->result("expected",0x100c0804);
+            REQUIRE(pixels[pixel]==UINT32_C(0x100c0804));
+        }
+        hooks->record("PASS framebuffer_mode_");hooks->record(mode_names[m]);hooks->record("\n");
+    }
     ret=0;
 done:
 #define CLEANUP(call) do{int error=(call);if(error){hooks->record("FAIL framebuffer_read_cleanup " #call "\n");hooks->result("error",error);ret=-1;}}while(0)
     if(active){CLEANUP(sceGxmEndScene(context,NULL,NULL));sceGxmFinish(context);}
     sceGxmSetCullMode(context,SCE_GXM_CULL_NONE);
+    sceGxmSetFrontPolygonMode(context,SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
     if(vertex)CLEANUP(sceGxmShaderPatcherReleaseVertexProgram(patcher,vertex));
     for(unsigned i=0;i<2;++i)if(fragments[i])CLEANUP(sceGxmShaderPatcherReleaseFragmentProgram(patcher,fragments[i]));
     if(fragment_id)CLEANUP(sceGxmShaderPatcherUnregisterProgram(patcher,fragment_id));

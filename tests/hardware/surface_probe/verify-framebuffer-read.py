@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import struct
 
 
 CASES = (
@@ -21,6 +22,7 @@ CASES = (
     ("fan_ccw", True, 0x20181008),
     ("instance2", False, 0x40302010),
     ("passthrough256", False, 0x100C0804),
+    ("pattern_passthrough", False, None),
 )
 
 
@@ -74,8 +76,8 @@ BASE_PASSES = (
 
 def verify(raw):
     lines = raw.decode("ascii").splitlines()
-    if not lines or lines[0] != "draw_probe v21":
-        raise ValueError("Expected framebuffer-read draw v21 report")
+    if not lines or lines[0] != "draw_probe v22":
+        raise ValueError("Expected framebuffer-read draw v22 report")
     if any("FAIL" in line for line in lines) or lines[-1] != "PASS draw_probe":
         raise ValueError("Probe failed or did not finish")
     if lines.count("PASS interior_ring_buffers_guards") != 1:
@@ -95,6 +97,9 @@ def verify(raw):
         # Check all actual/expected words, adjacent to the identified sample.
         for sample, pixel in enumerate(positions):
             value = 0x100C0804 if partial and sample >= 2 else expected
+            if name == "pattern_passthrough":
+                x, y = pixel % 64, pixel // 64
+                value = 0x40000000 | ((y + 1) << 16) | ((x + 1) << 8) | ((x + 2 * y) % 127 + 1)
             offset = start + 2 + sample * 3
             wanted = [f"framebuffer_read_pixel 0x{pixel:08x}",
                       f"actual 0x{value:08x}", f"expected 0x{value:08x}"]
@@ -102,7 +107,38 @@ def verify(raw):
                 raise ValueError(f"Wrong/missing exact sample: {name}/{sample}")
     if relevant != expected_relevant:
         raise ValueError("Missing, repeated, unordered or unknown framebuffer-read record")
-    return {"status": "PASS", "cases": len(CASES), "pixel_samples": len(CASES) * 4,
+    mode_lines = [line for line in lines if "framebuffer_mode" in line]
+    expected_modes = []
+    for name in ("point", "line"):
+        tag = "RUN framebuffer_mode_" + name
+        expected_modes += [tag, "framebuffer_mode_result 0x805b0009"]
+        start = lines.index(tag)
+        for sample, pixel in enumerate((520, 568, 3592, 3640)):
+            expected_modes += [f"framebuffer_mode_pixel 0x{pixel:08x}"]
+            wanted = [f"framebuffer_mode_pixel 0x{pixel:08x}",
+                      "actual 0x100c0804", "expected 0x100c0804"]
+            if lines[start + 2 + sample * 3:start + 5 + sample * 3] != wanted:
+                raise ValueError("Changed pixel after refused polygon mode: " + name)
+        expected_modes += ["PASS framebuffer_mode_" + name]
+    if mode_lines != expected_modes:
+        raise ValueError("Missing, unordered or repeated polygon-mode refusal")
+    def word(name):
+        values = re.findall(r"^" + re.escape(name) + r" 0x([0-9a-f]{8})$", "\n".join(lines), re.M)
+        if len(values) != 1:
+            raise ValueError("Missing or repeated CPU environment word: " + name)
+        return int(values[0], 16)
+    fp = word("framebuffer_guest_fpscr")
+    if word("framebuffer_guest_fpscr_restored") != fp:
+        raise ValueError("CPU environment was not restored")
+    inherited = word("framebuffer_promote_inherited_lo") | word("framebuffer_promote_inherited_hi") << 32
+    preserved = word("framebuffer_promote_ieee_lo") | word("framebuffer_promote_ieee_hi") << 32
+    expected_double = struct.unpack("<Q", struct.pack("<d", struct.unpack("<f", struct.pack("<I", 0x3267))[0]))[0]
+    if preserved != expected_double or inherited != (0 if fp & (1 << 24) else expected_double):
+        raise ValueError("Unexpected subnormal promotion behavior")
+    return {"status": "PASS", "cases": len(CASES) + 2, "render_cases": len(CASES),
+            "refused_polygon_modes": 2, "pixel_samples": len(CASES) * 4 + 8,
+            "cpu_fpscr": f"0x{fp:08x}", "cpu_flush_to_zero": bool(fp & (1 << 24)),
+            "subnormal_promotion_loses_bits": inherited != preserved,
             "scope": "Owned GXP derivative backend read ordering; report contents only; no Vita validity/equivalence claim"}
 
 
