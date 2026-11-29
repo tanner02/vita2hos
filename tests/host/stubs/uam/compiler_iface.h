@@ -9,7 +9,6 @@
 extern unsigned int test_compilations, test_outputs;
 extern int test_output_mode;
 extern uint32_t test_code_size;
-extern std::string test_output_path;
 void test_compiler_enter();
 void test_compiler_leave();
 class DekoCompiler {
@@ -24,26 +23,27 @@ public:
         ++test_compilations;
         return std::strcmp(source, "valid") == 0;
     }
-    void OutputDksh(const char *path)
+    void OutputDksh(const char *)
     {
-        ++test_outputs;
-        test_output_path = path;
-        FILE *file = std::fopen(path, "wb");
-        if (!file) return;
-        uint32_t header[6] = {0, 24, 24, test_code_size, 24, 1};
-        std::memcpy(header, test_output_mode == 2 ? "BAD!" : "DKSH", 4);
-        if (test_output_mode != 1) {
-            std::fwrite(header, 1, sizeof(header), file);
-            if (test_output_mode != 3) {
-                for (uint32_t offset = 0; offset < test_code_size;) {
-                    uint32_t count = test_code_size - offset;
-                    if (count > 8) count = 8;
-                    std::fwrite("12345678", 1, count, file);
-                    offset += count;
-                }
-            }
-        }
-        std::fclose(file);
+        assert(!"Normal compiler output must not use a temporary file");
     }
 };
+inline bool v2h_uam_output(const DekoCompiler &,void *buffer,uint32_t capacity,uint32_t *size)
+{
+    if (!size) return false;
+    *size=0;
+    uint64_t needed=24ULL+test_code_size;
+    if (test_output_mode==1 || !test_code_size || needed>UINT32_MAX) return false;
+    if (!buffer) { if(capacity)return false;*size=(uint32_t)needed;return true; }
+    if (capacity<needed) return false;
+    ++test_outputs;
+    uint32_t header[6]={0,24,24,test_code_size,24,1};
+    std::memcpy(header,test_output_mode==2 ? "BAD!" : "DKSH",4);
+    std::memcpy(buffer,header,sizeof(header));
+    if (test_output_mode==3) { *size=24;return true; }
+    for (uint32_t offset=0;offset<test_code_size;++offset)
+        static_cast<char *>(buffer)[24+offset]="12345678"[offset%8];
+    *size=(uint32_t)needed;
+    return true;
+}
 #endif

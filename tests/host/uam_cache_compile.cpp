@@ -13,7 +13,7 @@
 unsigned test_compilations,test_outputs;
 int test_output_mode;
 uint32_t test_code_size=8;
-std::string test_output_path,cache_directory,cache_revision="backend-A";
+std::string cache_directory,cache_revision="backend-A";
 std::atomic<unsigned> active_compilers{0},overlapping_compilers{0};
 void test_compiler_enter()
 {
@@ -21,7 +21,6 @@ void test_compiler_enter()
     for(unsigned i=0;i<100;i++)std::this_thread::yield();
 }
 void test_compiler_leave(){--active_compilers;}
-#define UAM_TEMP_FILE_TEMPLATE "/tmp/vita2hos-uam-cache-output-XXXXXX"
 #ifndef UAM_CAPTURE_PREFIX
 #define UAM_CAPTURE_PREFIX "/tmp/vita2hos-uam-cache-test-pending"
 #endif

@@ -8,11 +8,13 @@
 #include <vector>
 #include <fstream>
 #include <sys/stat.h>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
 
 unsigned int test_compilations, test_outputs;
 int test_output_mode;
 uint32_t test_code_size = 8;
-std::string test_output_path;
 std::atomic<unsigned> active_compilers{0}, overlapping_compilers{0};
 void test_compiler_enter()
 {
@@ -20,10 +22,14 @@ void test_compiler_enter()
     for (unsigned i = 0; i < 100; ++i) std::this_thread::yield();
 }
 void test_compiler_leave() { --active_compilers; }
-#define UAM_TEMP_FILE_TEMPLATE "/tmp/vita2hos-uam-XXXXXX"
+static bool fail_output_allocation;
+static void *test_output_malloc(size_t size)
+{ return fail_output_allocation ? nullptr : std::malloc(size); }
 #define UAM_CAPTURE_PREFIX "/tmp/vita2hos-uam-test-pending"
 #define UAM_DISABLE_DISK_CACHE
+#define malloc test_output_malloc
 #include "../../source/uam_compiler_iface_c.cpp"
+#undef malloc
 
 int main()
 {
@@ -42,11 +48,10 @@ int main()
     assert(uam_compiler_compile_glsl(pipeline_stage_vertex, "valid", buffer, sizeof(buffer), &size));
     assert(size == 32 && !std::memcmp(buffer, "DKSH", 4));
     assert(test_compilations == 2 && test_outputs == 1);
-    assert(access(test_output_path.c_str(), F_OK) != 0);
     std::memset(buffer, 0x55, sizeof(buffer));
     size = 123;
     assert(!uam_compiler_compile_glsl(pipeline_stage_vertex, "valid", buffer, 31, &size));
-    assert(size == 0 && access(test_output_path.c_str(), F_OK) != 0);
+    assert(size == 0);
     for (char byte : buffer) assert(byte == 0x55);
     assert(uam_compiler_compile_glsl(pipeline_stage_vertex, "valid", buffer, 32, &size));
     assert(size == 32);
@@ -55,7 +60,7 @@ int main()
         std::memset(buffer, 0x55, sizeof(buffer));
         size = 123;
         assert(!uam_compiler_compile_glsl(pipeline_stage_vertex, "valid", buffer, sizeof(buffer), &size));
-        assert(size == 0 && access(test_output_path.c_str(), F_OK) != 0);
+        assert(size == 0);
         for (char byte : buffer) assert(byte == 0x55);
     }
     unsigned int calls = test_compilations;
@@ -70,12 +75,22 @@ int main()
     assert(allocated && size == 70024 && !std::memcmp(allocated, "DKSH", 4));
     assert(static_cast<char *>(allocated)[size - 1] == '8');
     std::free(allocated);
-    assert(access(test_output_path.c_str(), F_OK) != 0);
+    unsigned prior_outputs=test_outputs;
+    fail_output_allocation=true;allocated=reinterpret_cast<void *>(1);size=UINT32_MAX;
+    assert(!uam_compiler_compile_glsl_alloc(pipeline_stage_vertex,"valid",&allocated,&size));
+    assert(!allocated && !size && test_outputs==prior_outputs);
+    fail_output_allocation=false;
     for (test_output_mode = 1; test_output_mode <= 3; ++test_output_mode) {
         allocated = reinterpret_cast<void *>(1);
         size = UINT32_MAX;
         assert(!uam_compiler_compile_glsl_alloc(pipeline_stage_vertex, "valid", &allocated, &size));
         assert(allocated == nullptr && size == 0);
+    }
+    test_output_mode=0;
+    for(uint32_t oversized_size : {8U*1024U*1024U,UINT32_MAX}) {
+        test_code_size=oversized_size;allocated=reinterpret_cast<void *>(1);size=UINT32_MAX;
+        assert(!uam_compiler_compile_glsl_alloc(pipeline_stage_vertex,"valid",&allocated,&size));
+        assert(!allocated && !size);
     }
     /* Real overlapping callers must never overlap frontend lifetimes, even
      * when one compiler fails before output or teardown is reached. */

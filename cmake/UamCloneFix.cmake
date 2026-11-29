@@ -34,6 +34,7 @@ function(vita2hos_fix_uam_clone nx_root)
     execute_process(COMMAND "${CMAKE_AR}" t "${archive}"
         OUTPUT_VARIABLE members RESULT_VARIABLE result OUTPUT_STRIP_TRAILING_WHITESPACE)
     string(REPLACE "\n" ";" members "${members}")
+    set(archive_members "${members}")
     set(all_members "${members}")
     list(FILTER members INCLUDE REGEX "^mesa-imported_codegen_nv50_ir[.]cpp[.]o$")
     list(LENGTH members count)
@@ -45,6 +46,20 @@ function(vita2hos_fix_uam_clone nx_root)
     list(LENGTH all_members util_count)
     if(NOT util_count EQUAL 1)
         message(FATAL_ERROR "UAM archive layout changed; expected exactly one ${util_member}")
+    endif()
+    set(interface_member)
+    set(interface_objects)
+    set(interface_dependencies)
+    if(TARGET vita_uam_interface)
+        set(interface_member "source_compiler_iface.cpp.o")
+        set(interface_members "${archive_members}")
+        list(FILTER interface_members INCLUDE REGEX "^source_compiler_iface[.]cpp[.]o$")
+        list(LENGTH interface_members interface_count)
+        if(NOT interface_count EQUAL 1)
+            message(FATAL_ERROR "UAM archive layout changed; expected exactly one ${interface_member}")
+        endif()
+        set(interface_objects $<TARGET_OBJECTS:vita_uam_interface>)
+        set(interface_dependencies vita_uam_interface)
     endif()
     set(directory "${CMAKE_CURRENT_BINARY_DIR}/vita2hos-patched/uam")
     file(MAKE_DIRECTORY "${directory}")
@@ -75,9 +90,9 @@ function(vita2hos_fix_uam_clone nx_root)
     set(fixed_archive "${directory}/libuam.a")
     add_custom_command(OUTPUT "${fixed_archive}"
         COMMAND "${CMAKE_COMMAND}" -E copy "${archive}" "${fixed_archive}"
-        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}"
-        COMMAND "${CMAKE_AR}" rcs "${fixed_archive}" $<TARGET_OBJECTS:vita_uam_codegen>
-        DEPENDS vita_uam_codegen $<TARGET_OBJECTS:vita_uam_codegen> "${archive}"
+        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}" ${interface_member}
+        COMMAND "${CMAKE_AR}" rcs "${fixed_archive}" $<TARGET_OBJECTS:vita_uam_codegen> ${interface_objects}
+        DEPENDS vita_uam_codegen $<TARGET_OBJECTS:vita_uam_codegen> ${interface_dependencies} ${interface_objects} "${archive}"
         COMMAND_EXPAND_LISTS VERBATIM)
     add_custom_target(vita_uam_archive DEPENDS "${fixed_archive}")
     add_library(vita_uam STATIC IMPORTED)
@@ -89,6 +104,11 @@ function(vita2hos_fix_uam_clone nx_root)
     get_target_property(codegen_options vita_uam_codegen COMPILE_OPTIONS)
     get_target_property(codegen_definitions vita_uam_codegen COMPILE_DEFINITIONS)
     set(cache_signature "opt3-cache1:${CMAKE_CXX_COMPILER_ID}:${CMAKE_CXX_COMPILER_VERSION}:${CMAKE_BUILD_TYPE}:${CMAKE_CXX_FLAGS}:${CMAKE_CXX_FLAGS_RELEASE}:${CMAKE_CXX_FLAGS_DEBUG}:${directory_options}:${codegen_options}:${codegen_definitions}")
+    if(TARGET vita_uam_interface)
+        get_target_property(interface_options vita_uam_interface COMPILE_OPTIONS)
+        get_target_property(interface_definitions vita_uam_interface COMPILE_DEFINITIONS)
+        string(APPEND cache_signature ":${interface_options}:${interface_definitions}")
+    endif()
     set(deko_library "${nx_root}/lib/libdeko3d.a")
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         set(deko_library "${nx_root}/lib/libdeko3dd.a")
@@ -96,6 +116,15 @@ function(vita2hos_fix_uam_clone nx_root)
     foreach(input "${archive}" "${original}" "${util_original}" "${util_patch}"
             "${CMAKE_SOURCE_DIR}/cmake/UamCloneFix.cmake"
             "${CMAKE_SOURCE_DIR}/source/uam_compiler_iface_c.cpp"
+            "${CMAKE_SOURCE_DIR}/source/uam_memory_writer.cpp"
+            "${CMAKE_SOURCE_DIR}/include/uam_memory_writer.h"
+            "${CMAKE_SOURCE_DIR}/include/uam_output_layout.h"
+            "${CMAKE_SOURCE_DIR}/cmake/UamMemoryWriter.cmake"
+            "${CMAKE_SOURCE_DIR}/tools/prepare-uam-memory-header.py"
+            "${nx_root}/include/uam/compiler_iface.h"
+            "${nx_root}/include/uam/compiler_iface.cpp"
+            "${nx_root}/include/uam/dksh.h"
+            "${nx_root}/include/uam/nv_shader_header.h"
             "${CMAKE_SOURCE_DIR}/source/uam_shader_cache.c"
             "${CMAKE_SOURCE_DIR}/include/uam_dksh.h" "${deko_library}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")

@@ -179,6 +179,7 @@ add_executable(vita2hos
     source/module.c
     source/netlog.c
     source/uam_compiler_iface_c.cpp
+    source/uam_output_probe.cpp
     source/util.c
     source/vita3k_shader_recompiler_iface_c.cpp
     source/modules/SceCtrl.c
@@ -246,6 +247,8 @@ target_compile_definitions(vita2hos PRIVATE
 )
 
 include("${CMAKE_SOURCE_DIR}/cmake/UamCloneFix.cmake")
+include("${CMAKE_SOURCE_DIR}/cmake/UamMemoryWriter.cmake")
+vita2hos_uam_memory_writer(vita2hos "${NX_ROOT}")
 vita2hos_fix_uam_clone("${NX_ROOT}")
 target_compile_definitions(vita2hos PRIVATE UAM_CACHE_REVISION="${VITA2HOS_UAM_CACHE_REVISION}")
 include("${CMAKE_SOURCE_DIR}/cmake/GxpTranslationCache.cmake")

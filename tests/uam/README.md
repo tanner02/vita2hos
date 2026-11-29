@@ -55,3 +55,31 @@ the remaining existing UAM objects retain their original build flags.
 Private shader replay timing and output-byte comparisons are separate from this
 semantic test. Host speed improvements do not prove Switch compilation speed or
 GPU correctness; those require native validation.
+
+## Bounded DKSH output
+
+The runtime emits DKSH directly into a checked RAM allocation. It generates a
+build-owned SDK header with a layout-neutral friend declaration and rebuilds
+the compiler interface with that same declaration. Installed SDK files remain
+unchanged. The backend cache revision includes these sources and build options.
+
+```sh
+python3 tests/uam/run-memory.py --build /path/to/uam-build --sanitize
+```
+
+This compares the production writer byte for byte with the original file writer
+across all six stages and a constant-data shader. It checks short buffers,
+unaligned destinations, guards, address overflow and compiler-storage aliases.
+Use repeated `--input /private/shader.glsl` options for additional fragment inputs.
+The runner rebuilds the interface in a temporary directory; existing backend
+objects retain their configured instrumentation. `--reference-only` runs the
+original file path without invoking the new writer. If that baseline exposes
+upstream leaks, `--ignore-upstream-leaks` explicitly runs address/undefined checks
+with leak detection disabled; that result does not establish leak freedom.
+
+On Switch, `/vita2hos/uam-output-probe.enabled` selects a startup-only six-pair
+comparison before any guest runs. `/vita2hos/uam-output-probe-v1.txt` records
+byte equality, buffer guards, cleanup and alternating file/RAM emission timings.
+The flag is absent by default. File timings include creation, write, read and
+deletion; RAM timings cover bounded emission and validation. These measurements
+do not establish game FPS or total shader-compilation speed.
