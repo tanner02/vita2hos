@@ -70,7 +70,7 @@ missing_imports|load_bind|load_fixed|load_process)
     extra_objects="$build_dir/missing_imports.o $build_dir/missing_import_stubs.o -lstdc++" ;;
 esac
   case "$test" in
-  apputil_slots|net_lifecycle|trophy_lifecycle|trophy_unlock|missing_imports|load_bind|load_fixed|load_process)
+  apputil_slots|net_lifecycle|trophy_lifecycle|trophy_unlock|missing_imports|load_bind|load_fixed|load_process|lwmutex|mutex|lwcond|cond)
       extra_objects="$extra_objects $build_dir/media_probe.o" ;;
   esac
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
@@ -118,5 +118,8 @@ python3 tests/host/test_remote_stop.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude tests/host/guest_stack_candidates.c -o "$build_dir/guest_stack_candidates"
 "$build_dir/guest_stack_candidates"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Itests/host/stubs -Iinclude -Iexternal/vita-headers/include tests/host/lwmutex_trace.c -pthread -o "$build_dir/lwmutex_trace"
+"$build_dir/lwmutex_trace"
 
 python3 tests/host/test_gxp_cache_revision.py

@@ -1,4 +1,6 @@
 #include <limits.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,11 @@
 #include "module.h"
 #include "modules/SceKernelThreadMgr.h"
 #include "modules/SceSysmem.h"
+#include "media_probe.h"
+#ifndef LW_TRACE_CLAIM
+#define LW_TRACE_CLAIM media_probe_claim_kernel_event
+#define LW_TRACE_RECORD media_probe_record
+#endif
 
 /* Work-area offsets from the pinned Vita3K kernel types. Native synchronization
  * objects are kept separately; they do not share this layout or owner IDs. */
@@ -46,6 +53,38 @@ typedef struct LwMutex {
 
 static Mutex lw_lock;
 static LwMutex *lw_mutexes;
+typedef struct {
+    SceUID uid,owner,thread;
+    uintptr_t work,caller;
+    unsigned attr;
+    int held,requested;
+    bool named;
+} MutexTrace;
+static MutexTrace snapshot_mutex(LwMutex *m,VitaThreadInfo *thread,int count,uintptr_t caller)
+{
+    return (MutexTrace){m->uid,m->owner,thread->uid,(uintptr_t)m->work,caller,m->attr,m->count,count,m->named};
+}
+/* Always called without lw_lock. The trace contains copied values only; the
+ * work area can be deleted/reused while the diagnostic writer runs. */
+static void emit_mutex_trace(const char *phase,const MutexTrace *trace,int result)
+{
+    char outcome[24];
+    if(!strcmp(phase,"WAIT"))strcpy(outcome,"pending");
+    else snprintf(outcome,sizeof(outcome),"0x%08" PRIx32,(uint32_t)result);
+    LW_TRACE_RECORD("KERNEL_MUTEX_%s uid=0x%08" PRIx32 " work=0x%08" PRIxPTR
+        " thread=0x%08" PRIx32 " owner=0x%08" PRIx32 " held=%d requested=%d attr=0x%08x named=%u caller=0x%08" PRIxPTR " result=%s",
+        phase,(uint32_t)trace->uid,trace->work,(uint32_t)trace->thread,(uint32_t)trace->owner,
+        trace->held,trace->requested,trace->attr,(unsigned)trace->named,trace->caller,outcome);
+}
+static int trace_mutex_error_locked(LwMutex *m,VitaThreadInfo *thread,int count,uintptr_t caller,int result)
+{
+    if(!LW_TRACE_CLAIM())return result;
+    MutexTrace trace=snapshot_mutex(m,thread,count,caller);
+    ++m->references;
+    mutexUnlock(&lw_lock);emit_mutex_trace("ERROR",&trace,result);mutexLock(&lw_lock);
+    if(--m->references==0)free(m);
+    return result;
+}
 
 static int validate_work(SceKernelLwMutexWork *work)
 {
@@ -129,15 +168,15 @@ EXPORT(SceLibKernel, 0xDA6EC8EF, int, sceKernelCreateLwMutex, SceKernelLwMutexWo
  * work-area address. The deadline covers both condition and mutex phases. */
 static int acquire_lwmutex_locked(LwMutex *m, VitaThreadInfo *thread, int count,
                                   bool only_try, uint64_t start, uint64_t duration,
-                                  bool timed)
+                                  bool timed,uintptr_t caller)
 {
-    if (m->deleted) return SCE_KERNEL_ERROR_WAIT_DELETE;
+    if (m->deleted) return trace_mutex_error_locked(m,thread,count,caller,SCE_KERNEL_ERROR_WAIT_DELETE);
     if (!(m->attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE) && count != 1)
-        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+        return trace_mutex_error_locked(m,thread,count,caller,SCE_KERNEL_ERROR_ILLEGAL_COUNT);
     if (!m->count || m->owner == thread->uid) {
         if (m->count && !(m->attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE))
-            return SCE_KERNEL_ERROR_LW_MUTEX_RECURSIVE;
-        if (count > INT_MAX - m->count) return SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF;
+            return trace_mutex_error_locked(m,thread,count,caller,SCE_KERNEL_ERROR_LW_MUTEX_RECURSIVE);
+        if (count > INT_MAX - m->count) return trace_mutex_error_locked(m,thread,count,caller,SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF);
         m->owner = thread->uid;
         m->count += count;
         publish_lwmutex(m, false);
@@ -152,6 +191,13 @@ static int acquire_lwmutex_locked(LwMutex *m, VitaThreadInfo *thread, int count,
                      (*tail)->priority <= waiter.priority)) tail = &(*tail)->next;
     waiter.next = *tail;
     *tail = &waiter;
+    bool traced=LW_TRACE_CLAIM();MutexTrace trace={0};
+    if(traced) {
+        trace=snapshot_mutex(m,thread,count,caller);
+        /* Queue membership and the waiter reference pin this exact object
+         * across logging, handoff, deletion and work-address replacement. */
+        mutexUnlock(&lw_lock);emit_mutex_trace("WAIT",&trace,0);mutexLock(&lw_lock);
+    }
     while (!waiter.done) {
         uint64_t elapsed = armTicksToNs(armGetSystemTick() - start);
         if (timed && elapsed >= duration) {
@@ -171,11 +217,12 @@ static int acquire_lwmutex_locked(LwMutex *m, VitaThreadInfo *thread, int count,
     int result = waiter.result;
     if (m->deleted) result = SCE_KERNEL_ERROR_WAIT_DELETE;
     if (--m->references == 0) free(m);
+    if(traced) {mutexUnlock(&lw_lock);emit_mutex_trace("WAKE",&trace,result);mutexLock(&lw_lock);}
     return result;
 }
 
 static int lock_lwmutex(SceKernelLwMutexWork *work, int count, unsigned int *timeout,
-                        bool only_try)
+                        bool only_try,uintptr_t caller)
 {
     int result = validate_work(work);
     if (result) return result;
@@ -186,7 +233,7 @@ static int lock_lwmutex(SceKernelLwMutexWork *work, int count, unsigned int *tim
     const uint64_t duration = timeout ? (uint64_t)*timeout * 1000 : UINT64_MAX;
     mutexLock(&lw_lock);
     LwMutex *m = find_lwmutex(work);
-    if (m) result=acquire_lwmutex_locked(m,thread,count,only_try,start,duration,timeout != NULL);
+    if (m) result=acquire_lwmutex_locked(m,thread,count,only_try,start,duration,timeout != NULL,caller);
     else result=SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
     if (timeout) {
         uint64_t elapsed = armTicksToNs(armGetSystemTick() - start);
@@ -199,13 +246,13 @@ static int lock_lwmutex(SceKernelLwMutexWork *work, int count, unsigned int *tim
 EXPORT(SceLibKernel, 0x46E7BE7B, int, sceKernelLockLwMutex, SceKernelLwMutexWork *work,
        int count, unsigned int *timeout)
 {
-    return lock_lwmutex(work, count, timeout, false);
+    return lock_lwmutex(work, count, timeout, false,(uintptr_t)__builtin_return_address(0));
 }
 
 EXPORT(SceLibKernel, 0xA6A2C915, int, sceKernelTryLockLwMutex, SceKernelLwMutexWork *work,
        int count)
 {
-    return lock_lwmutex(work, count, NULL, true);
+    return lock_lwmutex(work, count, NULL, true,(uintptr_t)__builtin_return_address(0));
 }
 
 static int unlock_mutex_record_locked(LwMutex *m,VitaThreadInfo *thread,int count)
@@ -311,7 +358,7 @@ EXPORT(SceLibKernel,0xED53334A,SceUID,sceKernelCreateMutex,const char *name,SceU
 EXPORT(SceThreadmgr,0x92667AE5,SceUID,_sceKernelCreateMutex,const char *name,SceUInt attr,
        int count,SceKernelMutexOptParam *option)
 { return sceKernelCreateMutex(name,attr,count,option); }
-static int lock_named_mutex(SceUID uid,int count,unsigned int *timeout,bool only_try)
+static int lock_named_mutex(SceUID uid,int count,unsigned int *timeout,bool only_try,uintptr_t caller)
 {
     if (count<=0) return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
     VitaThreadInfo *thread=SceKernelThreadMgr_get_thread_info();
@@ -319,7 +366,7 @@ static int lock_named_mutex(SceUID uid,int count,unsigned int *timeout,bool only
     uint64_t start=armGetSystemTick(),duration=timeout ? (uint64_t)*timeout*1000 : UINT64_MAX;
     mutexLock(&lw_lock);
     LwMutex *m=find_named_mutex(uid);
-    int result=m ? acquire_lwmutex_locked(m,thread,count,only_try,start,duration,timeout!=NULL)
+    int result=m ? acquire_lwmutex_locked(m,thread,count,only_try,start,duration,timeout!=NULL,caller)
                  : (int)SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     if (timeout) {
         uint64_t elapsed=armTicksToNs(armGetSystemTick()-start);
@@ -329,11 +376,11 @@ static int lock_named_mutex(SceUID uid,int count,unsigned int *timeout,bool only
     return named_mutex_result(result);
 }
 EXPORT(SceLibKernel,0x1D8D7945,int,sceKernelLockMutex,SceUID uid,int count,unsigned int *timeout)
-{ return lock_named_mutex(uid,count,timeout,false); }
+{ return lock_named_mutex(uid,count,timeout,false,(uintptr_t)__builtin_return_address(0)); }
 EXPORT(SceThreadmgr,0x7FA945AD,int,_sceKernelLockMutex,SceUID uid,int count,unsigned int *timeout)
-{ return lock_named_mutex(uid,count,timeout,false); }
+{ return lock_named_mutex(uid,count,timeout,false,(uintptr_t)__builtin_return_address(0)); }
 EXPORT(SceThreadmgr,0x72FC1F54,int,sceKernelTryLockMutex,SceUID uid,int count)
-{ return lock_named_mutex(uid,count,NULL,true); }
+{ return lock_named_mutex(uid,count,NULL,true,(uintptr_t)__builtin_return_address(0)); }
 EXPORT(SceThreadmgr,0x1A372EC8,int,sceKernelUnlockMutex,SceUID uid,int count)
 {
     if (count<=0) return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
@@ -540,7 +587,7 @@ static int wait_cond(SceKernelLwCondWork *work, SceUID uid, bool named, unsigned
     /* As in the pinned Vita3K reference, errors return without reacquisition;
      * a signal reacquires one count using the remaining original timeout. */
     if (!result) {
-        result=acquire_lwmutex_locked(m,thread,1,false,start,duration,timeout!=NULL);
+        result=acquire_lwmutex_locked(m,thread,1,false,start,duration,timeout!=NULL,(uintptr_t)__builtin_return_address(0));
         if ((uint32_t)result==SCE_KERNEL_ERROR_WAIT_DELETE)
             result=SCE_KERNEL_ERROR_WAIT_DELETE_LW_MUTEX;
     }

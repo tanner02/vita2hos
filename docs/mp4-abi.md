@@ -898,3 +898,24 @@ version-2 guest and mp4-decode-probe-v2.txt report. It adds compact/named
 metadata geometry and canary checks before the existing decode pipeline: 123
 checks across 18 decoded frames. Pass --metadata to its report verifier.
 The default version-1 guest and 121-check report contract remain unchanged.
+
+
+### Focused synchronization diagnostics
+
+With media-probe.enabled present, the first successful metadata query per file
+focuses its current native thread until media teardown. Repeated queries do not
+reset the per-thread budget of 32 contended acquisitions or registered-object
+errors. Each acquisition can emit WAIT and WAKE records under the existing
+256-record report limit. Expected try-lock contention remains quiet. Named
+mutex records contain the internal lightweight result before public error
+translation. Unregistered/invalid work-area errors are not included.
+
+Waiters are enqueued and reference-counted before the registry lock is released
+for logging. Copied identifiers, ownership, counts and caller addresses are
+reported without dereferencing guest code. Logging runs outside the registry
+lock; deletion, replacement and handoff may proceed while it runs. A WAKE row
+retains the original WAIT snapshot and supplies the eventual result. Diagnostic
+file I/O changes timing and can consume a timeout. These records locate waits;
+they do not by themselves establish a deadlock or a kernel implementation bug.
+Lifecycle generations invalidate other threads without acquiring a logging
+lock on the acquisition path. No title addresses or game-specific filters apply.

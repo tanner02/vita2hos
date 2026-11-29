@@ -516,6 +516,7 @@ static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named,u
     trace_stream_info(slot->file,handle,index,named,result,record,caller);
     if(!result && slot->file->trace_enabled && !slot->file->trace_info_stack) {
         slot->file->trace_info_stack=true;
+        media_probe_focus_current_thread();
         GuestStackCandidate candidates[16];size_t count=0;
         /* ARM32 stack words are not native return pointers in host64 tests.
          * Instrumented builds can also poison inter-frame stack padding. */

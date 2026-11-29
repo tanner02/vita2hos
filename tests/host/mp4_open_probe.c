@@ -23,6 +23,7 @@
 static const char *probe_root;
 static int exit_status=-999;
 bool media_probe_active(void){return false;}
+void media_probe_focus_current_thread(void){}
 void media_probe_record(const char *format,...){(void)format;}
 SceUID sceIoOpen(const char *path,int flags,SceMode mode)
 {

@@ -8,6 +8,10 @@ extern "C" {
 bool media_probe_active(void);
 void media_probe_record(const char *format, ...) __attribute__((format(printf,1,2)));
 void media_probe_finish(void);
+/* Native-thread-local diagnostic focus. Finish invalidates every thread's
+ * focus; claims are bounded and never acquire the report/file lock. */
+void media_probe_focus_current_thread(void);
+bool media_probe_claim_kernel_event(void);
 #ifdef __cplusplus
 }
 #endif

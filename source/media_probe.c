@@ -1,5 +1,7 @@
 #include <stdarg.h>
 #include <stdio.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <switch.h>
 #include "config.h"
 #include "media_probe.h"
@@ -13,6 +15,8 @@
 static Mutex media_probe_lock;
 static bool checked,enabled;
 static unsigned records;
+static atomic_uint focus_generation=1;
+static _Thread_local unsigned focused_generation,focused_events;
 bool media_probe_active(void)
 {
     mutexLock(&media_probe_lock);
@@ -44,5 +48,29 @@ void media_probe_record(const char *format,...)
 }
 void media_probe_finish(void)
 {
-    mutexLock(&media_probe_lock);checked=enabled=false;records=0;mutexUnlock(&media_probe_lock);
+    mutexLock(&media_probe_lock);checked=enabled=false;records=0;
+    unsigned generation=atomic_load_explicit(&focus_generation,memory_order_relaxed);
+    /* Never reuse an epoch, including the practically unreachable wrap. */
+    if(generation)atomic_store_explicit(&focus_generation,generation==UINT_MAX?0:generation+1,memory_order_release);
+    mutexUnlock(&media_probe_lock);
+}
+void media_probe_focus_current_thread(void)
+{
+    if(!media_probe_active())return;
+    bool newly_focused=false;unsigned generation=0;
+    mutexLock(&media_probe_lock);
+    if(enabled) {
+        generation=atomic_load_explicit(&focus_generation,memory_order_acquire);
+        if(generation && focused_generation!=generation) {
+            focused_generation=generation;focused_events=0;newly_focused=true;
+        }
+    }
+    mutexUnlock(&media_probe_lock);
+    if(newly_focused)media_probe_record("MEDIA_THREAD_FOCUS generation=%u",generation);
+}
+bool media_probe_claim_kernel_event(void)
+{
+    unsigned generation=atomic_load_explicit(&focus_generation,memory_order_acquire);
+    if(!generation || focused_generation!=generation || focused_events>=32)return false;
+    ++focused_events;return true;
 }

@@ -37,6 +37,29 @@ static void *writer(void *opaque)
     for(unsigned i=0;i<300;i++)media_probe_record("ROW thread=%u value=%u",id,i);
     return NULL;
 }
+static pthread_barrier_t focus_gate;
+static void *focus_worker(void *unused)
+{
+    (void)unused;assert(!media_probe_claim_kernel_event());
+    media_probe_focus_current_thread();assert(media_probe_claim_kernel_event());
+    (void)pthread_barrier_wait(&focus_gate);
+    (void)pthread_barrier_wait(&focus_gate);
+    assert(!media_probe_claim_kernel_event()); /* another thread finished this lifecycle */
+    return NULL;
+}
+static void focus_tests(void)
+{
+    assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
+    for(unsigned i=0;i<32;++i)assert(media_probe_claim_kernel_event());
+    assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
+    assert(!media_probe_claim_kernel_event()); /* repeated queries do not reset the budget */
+    assert(!pthread_barrier_init(&focus_gate,NULL,2));pthread_t thread;
+    assert(!pthread_create(&thread,NULL,focus_worker,NULL));
+    (void)pthread_barrier_wait(&focus_gate);media_probe_finish();
+    assert(!media_probe_claim_kernel_event());(void)pthread_barrier_wait(&focus_gate);
+    assert(!pthread_join(thread,NULL) && !pthread_barrier_destroy(&focus_gate));
+    media_probe_focus_current_thread();assert(media_probe_claim_kernel_event());
+}
 static void normal_module_cycle(void)
 {
     assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
@@ -61,11 +84,13 @@ int main(void)
     assert(snprintf(flag_path,sizeof(flag_path),"%s/enabled",dir)>0);
     assert(snprintf(report_path,sizeof(report_path),"%s/report.txt",dir)>0);
     assert(!media_probe_active());
+    media_probe_focus_current_thread();assert(!media_probe_claim_kernel_event());
     normal_module_cycle();
     media_probe_record("disabled");assert(access(report_path,F_OK));
     FILE *flag=fopen(flag_path,"wb");assert(flag && !fclose(flag));
     assert(!media_probe_active()); /* sampled once per lifecycle */
     SceSysmodule_finish();assert(media_probe_active());
+    focus_tests();
     assert(!sceSysmoduleLoadModule(SCE_SYSMODULE_MP4));
     assert(!sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4));
     assert(!sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4));

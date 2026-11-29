@@ -33,6 +33,7 @@ static bool host_media_probe;
 static unsigned trace_records;
 static char trace_lines[128][512];
 bool media_probe_active(void){return host_media_probe;}
+void media_probe_focus_current_thread(void){}
 void media_probe_record(const char *format,...)
 {
     if(!host_media_probe)return;
