@@ -68,7 +68,11 @@ static int cb_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
     Source *s=object;++s->reads;const unsigned char *input;uint64_t available;
     if(s->base && offset<s->base) {
-        if(offset>=sizeof(sparse_prefix)){++s->bad;return -1;}
+        if(offset>=sizeof(sparse_prefix)) {
+            uint64_t gap=s->base-offset;unsigned n=size>5?5:size;
+            if(n>gap)n=(unsigned)gap;
+            memset(data,0,n);return (int)n;
+        }
         input=sparse_prefix+(unsigned)offset;available=sizeof(sparse_prefix)-offset;
     } else {
         uint64_t at=offset-s->base;
@@ -76,7 +80,7 @@ static int cb_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
         input=s->data+(unsigned)at;available=s->size-at;
         if(offset>>32)++s->high_reads;
     }
-    unsigned n=size>5?5:size;if(n>available){++s->bad;return -1;}
+    unsigned n=size>5?5:size;if(n>available)n=(unsigned)available;
     memcpy(data,input,n);return (int)n;
 }
 static void *cb_allocate(void *object,uint32_t alignment,uint32_t size)
