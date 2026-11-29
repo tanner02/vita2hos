@@ -62,5 +62,28 @@ second for the active writer; a timeout or close failure requires native
 process exit while retaining worker resources. Remote Stop exits the title
 independently. Completion counters count writer attempts, not durable files.
 Host/ARM checks cover ownership, exact keys, concurrent readers/producers,
-corruption, bypass, capacity and failure paths. Switch timing and shutdown
-validation are required before making a native performance claim.
+corruption, bypass, capacity and failure paths. The worker uses priority 59,
+within the generated runtime's ACI0 and ACID priority range of 28 through 59.
+Startup diagnostics retain the exact native thread creation/start result.
+
+Switch runtime `61b4c09927c0861fab20f0edb12798a27dc88918` passed the native
+six-pair persistence probe with all 49 complete disk readbacks, pending-copy
+checks and validated cleanup. For four writes per batch, median synchronous
+caller time was 1,579,218.5 microseconds versus 73,627 microseconds for queued
+submission (95.34% lower). Median asynchronous full completion was 1,645,517
+microseconds, including the activity report and pending-read check. This moves
+persistence off the caller's path; it does not demonstrate faster disk writes,
+shader execution or game FPS. The complete report SHA-256 is
+`dbc134bb234df063c91bb992d902e8de6357b1348013e5d8bf660b74583f68fe`.
+
+A separate run received authenticated Remote Stop after an activity snapshot
+reported four outstanding jobs and one active writer. Fresh HOME with A Start
+confirmed title closure. Three completed owned entries passed full byte-level
+validation before removal; the other six logged keys were absent. No directory
+sweep was performed. Cache the fresh private host-control metadata early in a
+run so Stop does not depend on SD HTTP reads during heavy filesystem activity.
+
+The same runtime also passed the owned packed-input GPU regression: six input
+representations, 24 expected pixel samples and the base draw checks, followed
+by native exit zero and observed HOME. This exercises renderer integration;
+the original game's rendering and gameplay still require separate validation.

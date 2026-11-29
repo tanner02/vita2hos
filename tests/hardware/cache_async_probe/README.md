@@ -26,7 +26,12 @@ Producer latency measures deferred persistence, not improved disk throughput,
 shader compilation time or game FPS. Switch shutdown/Remote Stop and renderer
 regressions require separate observations.
 
-For a separate Remote Stop run, wait for an `ACTIVE` row with jobs still
+For a separate Remote Stop run, privately cache fresh `host-control.json`
+metadata as soon as the native control thread starts. Heavy SD activity can
+temporarily make HTTP file reads unavailable; sending Stop with the cached
+metadata uses the independent native UDP control thread. Metadata must belong
+to the current native process, including after any address-layout restart.
+Wait for an `ACTIVE` row with jobs still
 pending before sending authenticated Stop. Preserve that incomplete report and
 the acknowledgement, then observe HOME. Validated owned entries can be removed
 by exact KEY filename afterward. An interrupted atomic write can leave a
