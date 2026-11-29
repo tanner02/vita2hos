@@ -229,6 +229,10 @@ set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
 # Keep those implementation inputs and both binary compatibility keys intact.
 set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
     PROPERTY COMPILE_DEFINITIONS fdopen=v2h_cache_fdopen)
+# Storage scheduling only: keep compiler output and the validated atomic disk
+# format unchanged, using the existing bounded background cache worker.
+set_property(SOURCE source/uam_compiler_iface_c.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    uam_cache_load=v2h_uam_cache_load uam_cache_store=v2h_uam_cache_store)
 set_property(SOURCE source/modules/SceGxm.c APPEND PROPERTY COMPILE_DEFINITIONS
     gxm_compiled_cache_load=v2h_gxp_cache_load
     gxm_compiled_cache_store=v2h_gxp_cache_store

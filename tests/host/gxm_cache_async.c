@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <switch.h>
+#include "uam_shader_cache.h"
 
 static char directory[512],bypass[512];
 #define GXM_COMPILED_CACHE_DIRECTORY directory
@@ -184,7 +185,7 @@ static void *reader(void *arg)
     }
     return (void *)(uintptr_t)hits;
 }
-static void cleanup(void)
+static void cleanup_directory(const char *directory)
 {
     DIR *dir=opendir(directory);assert(dir);struct dirent *entry;
     while((entry=readdir(dir))) {
@@ -193,6 +194,44 @@ static void cleanup(void)
         assert(!unlink(path));
     }
     assert(!closedir(dir) && !rmdir(directory));
+}
+static void cleanup(void){cleanup_directory(directory);}
+static void expect_uam(const char *dir,const void *bytes,uint32_t capacity)
+{
+    void *copy=(void *)1;uint32_t count=99;
+    bool okay=v2h_uam_cache_load(dir,"r",0,"shared",capacity,&copy,&count);
+    if(!bytes){assert(!okay && !copy && !count);return;}
+    assert(okay && count==64 && !memcmp(copy,bytes,64));
+    /* A hit owns a copy; modifying it must not corrupt the queued record. */
+    memset(copy,0,64);free(copy);
+}
+static void uam_test(const unsigned char *a,const unsigned char *b)
+{
+    char first[]="/tmp/v2h-uam-first-XXXXXX",second[]="/tmp/v2h-uam-second-XXXXXX";
+    assert(mkdtemp(first) && mkdtemp(second));
+    uam_cache_store(first,"r",0,"shared",a,64); /* Older disk value. */
+    assert(!v2h_gxp_cache_start());hold();
+    v2h_gxp_cache_store("r",0,"shared",a,64);entered();
+    char dir_copy[512],revision[]="r",source[]="shared";unsigned char caller[64];
+    strcpy(dir_copy,first);memcpy(caller,b,64);
+    v2h_uam_cache_store(dir_copy,revision,0,source,caller,64);
+    memset(dir_copy,'x',strlen(dir_copy));revision[0]='x';memset(source,'x',strlen(source));memset(caller,0xcc,64);
+    v2h_uam_cache_store(second,"r",0,"shared",a,64);
+    v2h_gxp_cache_store("r",0,"other",b,64);
+    assert(snapshot().jobs==4);
+    v2h_uam_cache_store(first,"r",0,"shared",b,64);assert(snapshot().deduplicated==1);
+    expect("r",0,"shared",a,64);expect_uam(first,b,64);expect_uam(second,a,64);
+    expect_uam(first,b,64);expect_uam(first,NULL,63);expect_uam(first,NULL,0);
+    fail_alloc=true;expect_uam(first,NULL,64);fail_alloc=false;
+    v2h_uam_cache_store(first,"r",0,"dropped",a,64);assert(snapshot().discarded==1);
+    release();idle();assert(snapshot().completed==4);
+    expect_uam(first,b,64);expect_uam(second,a,64);expect_uam(first,NULL,63);
+    void *copy=(void *)1;uint32_t count=99;
+    assert(!uam_cache_load(first,"r",0,"dropped",64,&copy,&count) && !copy && !count);
+    assert(!v2h_gxp_cache_finish());
+    v2h_uam_cache_store(first,"r",0,"after-finish",a,64);assert(snapshot().discarded==2);
+    expect_uam(first,b,64);cleanup_directory(first);cleanup_directory(second);cleanup();
+    puts("Shared shader cache: UAM/GXP isolation, owned copies, newest pending reads, capacity, OOM, quota and durable cross-load PASS");
 }
 static void wait_again(unsigned previous,uint64_t expected)
 {
@@ -260,6 +299,7 @@ int main(int argc,char **argv)
     unsigned char a[64],b[64];binary(a,64,17);binary(b,64,29);
     gxm_compiled_cache_store("r",0,"disk-seed",a,64);
     gxm_compiled_cache_store("r",0,"race",a,64);
+    if(argc>1 && !strcmp(argv[1],"uam")){uam_test(a,b);return 0;}
     if(argc>1 && !strcmp(argv[1],"quiet")){quiet_test(a);return 0;}
     if(argc>1) {
         fail_create=!strcmp(argv[1],"create-fail");fail_start=!strcmp(argv[1],"start-fail");

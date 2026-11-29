@@ -2,6 +2,9 @@
 #define GXM_CACHE_ASYNC_H
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Start before guest callers; finish after they quiesce. New writes wait for
  * 250 ms without foreground translation/cache activity and no scopes in progress.
@@ -13,6 +16,11 @@ int v2h_gxp_cache_start(void);
 int v2h_gxp_cache_finish(void);
 void v2h_gxp_cache_store(const char *,uint32_t,const char *,const void *,uint32_t);
 bool v2h_gxp_cache_load(const char *,uint32_t,const char *,void **,uint32_t *);
+/* Native compiler storage adapter. Shares the same writer and quotas; keys
+ * include cache kind and directory. The compiler wrapper owns diagnostic bypass.
+ * Like the disk reader, loads return independently owned free()-able storage. */
+void v2h_uam_cache_store(const char *,const char *,uint32_t,const char *,const void *,uint32_t);
+bool v2h_uam_cache_load(const char *,const char *,uint32_t,const char *,uint32_t,void **,uint32_t *);
 /* Balanced native-only scopes may nest, including the load/store wrappers.
  * Hold across the whole translation, not just individual cache calls. */
 void v2h_gxp_cache_foreground_begin(void);
@@ -25,4 +33,7 @@ typedef struct {
 } V2hGxpCacheStats;
 /* Completed counts writer attempts, not successful durable file writes. */
 void v2h_gxp_cache_stats(V2hGxpCacheStats *);
+#ifdef __cplusplus
+}
+#endif
 #endif

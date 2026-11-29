@@ -332,7 +332,13 @@ int main(int argc, char *argv[])
         if(host_control_finish()<0)remote_stop_process();
         return output_probe<0?1:0;
     }
-    int async_probe=gxp_cache_async_probe();
+    int async_probe=uam_cache_async_probe();
+    if(async_probe) {
+        LOG("UAM_ASYNC_PROBE result=%d",async_probe);
+        if(async_probe==-2 || host_control_finish()<0)remote_stop_process();
+        return async_probe<0?1:0;
+    }
+    async_probe=gxp_cache_async_probe();
     if(async_probe) {
         LOG("GXP_ASYNC_PROBE result=%d",async_probe);
         if(async_probe==-2 || host_control_finish()<0)remote_stop_process();

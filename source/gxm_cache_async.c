@@ -7,6 +7,7 @@
 #include "gxm/cache_async.h"
 #include "gxm/compiled_cache.h"
 #include "uam_dksh.h"
+#include "uam_shader_cache.h"
 #include "vita_sha1.h"
 
 #ifndef GXM_COMPILED_CACHE_DIRECTORY
@@ -23,7 +24,9 @@
 #endif
 #define ASYNC_SOURCE_LIMIT (2U*1024U*1024U)
 #define ASYNC_BINARY_LIMIT (8U*1024U*1024U)
+#define ASYNC_DIRECTORY_LIMIT 768U
 #define ASYNC_QUIET_NS UINT64_C(250000000)
+typedef enum { CACHE_GXP, CACHE_UAM } CacheKind;
 
 /* This existing reader has no shared mutable budget/state. Atomic replacement
  * permits concurrent reads; a replacement/unlink race is a validated miss. */
@@ -33,8 +36,9 @@ typedef struct CacheJob {
     struct CacheJob *next;
     size_t cost;
     uint32_t stage,size;
+    CacheKind kind;
     unsigned char digest[20];
-    const char *revision,*identity;
+    const char *directory,*revision,*identity;
     const void *data;
     unsigned char storage[];
 } CacheJob;
@@ -70,20 +74,21 @@ static bool async_key(const char *revision,const char *identity,size_t *rlen,siz
     VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,identity,*ilen);
     vita_sha1_finish(&sha,hash);return true;
 }
-static bool matches(const CacheJob *job,const char *revision,uint32_t stage,
+static bool matches(const CacheJob *job,CacheKind kind,const char *directory,const char *revision,uint32_t stage,
                     const char *identity,const unsigned char hash[20])
 {
-    return job && job->stage==stage && !memcmp(job->digest,hash,20) &&
+    return job && job->kind==kind && !strcmp(job->directory,directory) &&
+        job->stage==stage && !memcmp(job->digest,hash,20) &&
         !strcmp(job->revision,revision) && !strcmp(job->identity,identity);
 }
 /* Called with queue_lock held. The newest accepted value wins even when an
  * older in-flight entry happens to contain the same bytes as a new request. */
-static CacheJob *pending_match(const char *revision,uint32_t stage,const char *identity,
+static CacheJob *pending_match(CacheKind kind,const char *directory,const char *revision,uint32_t stage,const char *identity,
                               const unsigned char hash[20])
 {
-    CacheJob *found=matches(active,revision,stage,identity,hash)?active:NULL;
+    CacheJob *found=matches(active,kind,directory,revision,stage,identity,hash)?active:NULL;
     for(CacheJob *job=head;job;job=job->next)
-        if(matches(job,revision,stage,identity,hash))found=job;
+        if(matches(job,kind,directory,revision,stage,identity,hash))found=job;
     return found;
 }
 static void discard_queued(void)
@@ -114,7 +119,10 @@ static void write_main(void *unused)
         if(stopping){mutexUnlock(&queue_lock);return;}
         CacheJob *job=head;head=job->next;if(!head)tail=NULL;
         job->next=NULL;active=job;mutexUnlock(&queue_lock);
-        gxm_compiled_cache_store(job->revision,job->stage,job->identity,job->data,job->size);
+        if(job->kind==CACHE_UAM)
+            uam_cache_store(job->directory,job->revision,job->stage,job->identity,job->data,job->size);
+        else
+            gxm_compiled_cache_store(job->revision,job->stage,job->identity,job->data,job->size);
         mutexLock(&queue_lock);
         active=NULL;stats.bytes-=job->cost;--stats.jobs;++stats.completed;free(job);
     }
@@ -149,17 +157,18 @@ int v2h_gxp_cache_finish(void)
     if(R_FAILED(result))return -1;
     mutexLock(&queue_lock);created=false;started=false;mutexUnlock(&queue_lock);return 0;
 }
-static void store_foreground(const char *revision,uint32_t stage,const char *identity,
+static void store_foreground(CacheKind kind,const char *directory,const char *revision,uint32_t stage,const char *identity,
                         const void *data,uint32_t size)
 {
-    size_t rlen,ilen;unsigned char hash[20];
+    size_t rlen,ilen,dlen=directory?strnlen(directory,ASYNC_DIRECTORY_LIMIT):0;unsigned char hash[20];
     if(size>ASYNC_BINARY_LIMIT || !uam_dksh_valid(data,size) ||
        !async_key(revision,identity,&rlen,&ilen,hash) ||
-       access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0)return;
-    size_t cost=sizeof(CacheJob)+rlen+1+ilen+1+size;
+       !dlen || dlen>=ASYNC_DIRECTORY_LIMIT ||
+       (kind==CACHE_GXP && access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0))return;
+    size_t cost=sizeof(CacheJob)+dlen+1+rlen+1+ilen+1+size;
     mutexLock(&queue_lock);
     if(!accepting){++stats.discarded;mutexUnlock(&queue_lock);return;}
-    CacheJob *newest=pending_match(revision,stage,identity,hash);
+    CacheJob *newest=pending_match(kind,directory,revision,stage,identity,hash);
     bool duplicate=newest && newest->size==size && !memcmp(newest->data,data,size);
     if(duplicate){++stats.deduplicated;mutexUnlock(&queue_lock);return;}
     if(cost>GXM_ASYNC_MAX_BYTES || stats.bytes>GXM_ASYNC_MAX_BYTES-cost ||
@@ -168,8 +177,9 @@ static void store_foreground(const char *revision,uint32_t stage,const char *ide
     }
     CacheJob *job=malloc(cost);
     if(!job){++stats.discarded;mutexUnlock(&queue_lock);return;}
-    *job=(CacheJob){.cost=cost,.stage=stage,.size=size};memcpy(job->digest,hash,20);
+    *job=(CacheJob){.cost=cost,.stage=stage,.size=size,.kind=kind};memcpy(job->digest,hash,20);
     unsigned char *p=job->storage;
+    job->directory=(const char *)p;memcpy(p,directory,dlen+1);p+=dlen+1;
     job->revision=(const char *)p;memcpy(p,revision,rlen+1);p+=rlen+1;
     job->identity=(const char *)p;memcpy(p,identity,ilen+1);p+=ilen+1;
     job->data=p;memcpy(p,data,size);
@@ -178,45 +188,64 @@ static void store_foreground(const char *revision,uint32_t stage,const char *ide
     if(stats.bytes>stats.peak_bytes)stats.peak_bytes=stats.bytes;
     condvarWakeAll(&changed);mutexUnlock(&queue_lock);
 }
-static bool load_foreground(const char *revision,uint32_t stage,const char *identity,
+static bool load_disk(CacheKind kind,const char *directory,const char *revision,uint32_t stage,
+                      const char *identity,uint32_t capacity,void **output,uint32_t *size)
+{
+    return kind==CACHE_UAM?uam_cache_load(directory,revision,stage,identity,capacity,output,size):
+        gxm_cache_load_owned(directory,revision,stage,identity,capacity,output,size);
+}
+static bool load_foreground(CacheKind kind,const char *directory,const char *revision,uint32_t stage,const char *identity,
+                       uint32_t capacity,
                        void **output,uint32_t *size)
 {
     if(output)*output=NULL;
     if(size)*size=0;
-    if(!output || !size || !revision || !identity ||
-       access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0)return false;
+    if(!output || !size || !directory || !*directory || strnlen(directory,ASYNC_DIRECTORY_LIMIT)>=ASYNC_DIRECTORY_LIMIT ||
+       !capacity || !revision || !identity ||
+       (kind==CACHE_GXP && access(GXM_COMPILED_CACHE_BYPASS,F_OK)==0))return false;
     /* Warm launches normally have no pending writes. Let the existing reader
      * validate/hash the input once rather than hashing it twice on that path. */
     mutexLock(&queue_lock);
     if(!active && !head) {
         ++stats.disk_reads;mutexUnlock(&queue_lock);
-        return gxm_cache_load_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,
-                                   UINT32_MAX,output,size);
+        return load_disk(kind,directory,revision,stage,identity,capacity,output,size);
     }
     mutexUnlock(&queue_lock);
     size_t rlen,ilen;unsigned char hash[20];
     if(!async_key(revision,identity,&rlen,&ilen,hash))return false;
     mutexLock(&queue_lock);
-    CacheJob *found=pending_match(revision,stage,identity,hash);
+    CacheJob *found=pending_match(kind,directory,revision,stage,identity,hash);
     if(found) {
+        if(found->size>capacity){mutexUnlock(&queue_lock);return false;}
         void *copy=malloc(found->size);
         if(copy){memcpy(copy,found->data,found->size);*output=copy;*size=found->size;++stats.pending_hits;}
         mutexUnlock(&queue_lock);return copy!=NULL;
     }
     ++stats.disk_reads;mutexUnlock(&queue_lock);
-    return gxm_cache_load_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,
-                               UINT32_MAX,output,size);
+    return load_disk(kind,directory,revision,stage,identity,capacity,output,size);
 }
 void v2h_gxp_cache_store(const char *revision,uint32_t stage,const char *identity,
                         const void *data,uint32_t size)
 {
-    v2h_gxp_cache_foreground_begin();store_foreground(revision,stage,identity,data,size);
+    v2h_gxp_cache_foreground_begin();store_foreground(CACHE_GXP,GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,data,size);
     v2h_gxp_cache_foreground_end();
 }
 bool v2h_gxp_cache_load(const char *revision,uint32_t stage,const char *identity,
                        void **output,uint32_t *size)
 {
-    v2h_gxp_cache_foreground_begin();bool result=load_foreground(revision,stage,identity,output,size);
+    v2h_gxp_cache_foreground_begin();bool result=load_foreground(CACHE_GXP,GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,UINT32_MAX,output,size);
+    v2h_gxp_cache_foreground_end();return result;
+}
+void v2h_uam_cache_store(const char *directory,const char *revision,uint32_t stage,
+                       const char *source,const void *data,uint32_t size)
+{
+    v2h_gxp_cache_foreground_begin();store_foreground(CACHE_UAM,directory,revision,stage,source,data,size);
+    v2h_gxp_cache_foreground_end();
+}
+bool v2h_uam_cache_load(const char *directory,const char *revision,uint32_t stage,
+                      const char *source,uint32_t capacity,void **output,uint32_t *size)
+{
+    v2h_gxp_cache_foreground_begin();bool result=load_foreground(CACHE_UAM,directory,revision,stage,source,capacity,output,size);
     v2h_gxp_cache_foreground_end();return result;
 }
 void v2h_gxp_cache_stats(V2hGxpCacheStats *output)

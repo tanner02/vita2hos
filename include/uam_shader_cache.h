@@ -5,7 +5,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Calls are serialized with the compiler. Load returns independently owned,
+/* Stores must be serialized. Loads may run alongside atomic replacement and
+ * return independently owned,
  * free()-able storage only after source, revision, integrity and DKSH checks.
  * All cache errors are misses; callers may always compile normally instead. */
 bool uam_cache_load(const char *directory,const char *revision,uint32_t stage,

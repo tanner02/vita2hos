@@ -90,7 +90,8 @@ media_probe) extra_objects="source/mp4_box.c source/mp4_movie.c source/mp4_sampl
 audiodec) extra_objects="$build_dir/libvita_atrac9.a"; test_cflags="-no-pie -I$atrac9_source" ;;
 uam_shader_cache) extra_objects="$build_dir/vita_sha1.o" ;;
 gxm_compiled_cache) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c" ;;
-gxm_cache_async|gxm_draw_capture) extra_objects="$build_dir/vita_sha1.o -pthread" ;;
+gxm_cache_async) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c -pthread" ;;
+gxm_draw_capture) extra_objects="$build_dir/vita_sha1.o -pthread" ;;
 apputil_slots|savedata_slots) extra_objects="$build_dir/vita_sha1.o" ;;
 trophy_archive|vita_sha1) extra_objects="$build_dir/vita_sha1.o -lcrypto" ;;
 trophy_lifecycle|trophy_context|trophy_unlock)
@@ -118,7 +119,7 @@ if [ "$test" = gxm_shader_input_capture ]; then
     done
 fi
 if [ "$test" = gxm_cache_async ]; then
-    for mode in create-fail start-fail close-fail wait-fail cold-finish quiet; do
+      for mode in create-fail start-fail close-fail wait-fail cold-finish quiet uam; do
         "$build_dir/$test" "$mode"
     done
 fi

@@ -12,10 +12,13 @@
 #include "gxm/compiled_cache.h"
 #include "gxm/shader_identity.h"
 #include "uam_dksh.h"
+#include "uam_shader_cache.h"
 #include "vita_sha1.h"
 #define FLAG VITA2HOS_ROOT_PATH "/gxp-async-probe.enabled"
 #define REPORT VITA2HOS_ROOT_PATH "/gxp-async-probe-v1.txt"
 #define DIRECTORY VITA2HOS_ROOT_PATH "/gxp-cache"
+static bool uam_mode;
+static const char *probe_report,*probe_directory,*probe_revision,*probe_name;
 enum {PAIRS=6,BATCH=4,SOURCE=16716,BINARY=5888,FILES=1+PAIRS*BATCH*2};
 static char identities[BATCH][SOURCE+1],caller[SOURCE+1];
 static unsigned char payload[BINARY],expected[BINARY];
@@ -24,12 +27,29 @@ static unsigned owned,readbacks;
 
 static bool report(bool fresh,const char *format,...)
 {
-    FILE *file=fopen(REPORT,fresh?"wb":"ab");if(!file)return false;
+    FILE *file=fopen(probe_report,fresh?"wb":"ab");if(!file)return false;
     va_list args;va_start(args,format);int n=vfprintf(file,format,args);va_end(args);
     return fclose(file)==0 && n>0;
 }
 static uint64_t elapsed(uint64_t start)
 {return armTicksToNs(armGetSystemTick()-start)/1000;}
+static void store(bool pending,const char *source,const void *data,uint32_t size)
+{
+    if(uam_mode) {
+        if(pending)v2h_uam_cache_store(probe_directory,probe_revision,0,source,data,size);
+        else uam_cache_store(probe_directory,probe_revision,0,source,data,size);
+    } else {
+        if(pending)v2h_gxp_cache_store(probe_revision,0,source,data,size);
+        else gxm_compiled_cache_store(probe_revision,0,source,data,size);
+    }
+}
+static bool load(bool pending,const char *source,void **data,uint32_t *size)
+{
+    if(uam_mode)return pending?v2h_uam_cache_load(probe_directory,probe_revision,0,source,UINT32_MAX,data,size):
+        uam_cache_load(probe_directory,probe_revision,0,source,UINT32_MAX,data,size);
+    return pending?v2h_gxp_cache_load(probe_revision,0,source,data,size):
+        gxm_compiled_cache_load(probe_revision,0,source,data,size);
+}
 /* Structurally valid cache payload only. Never used as GPU executable code. */
 static void binary(unsigned char *p,unsigned seed)
 {
@@ -41,13 +61,13 @@ static bool prepare(uint64_t epoch,unsigned pair,unsigned mode,unsigned item)
 {
     if(owned>=FILES)return false;
     char *key=identities[item];
-    int n=snprintf(key,SOURCE+1,"v2h-gxp-async-probe-v1:%016" PRIx64 ":%u:%u:%u:",epoch,pair,mode,item);
+    int n=snprintf(key,SOURCE+1,"v2h-%s:%016" PRIx64 ":%u:%u:%u:",probe_name,epoch,pair,mode,item);
     if(n<0 || n>=SOURCE)return false;
     for(unsigned i=(unsigned)n;i<SOURCE;++i)key[i]=(char)('a'+(i*13U+item)%26);
     key[SOURCE]=0;
     unsigned char hash[20];VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,key,SOURCE);vita_sha1_finish(&sha,hash);
     char hex[41];for(unsigned i=0;i<20;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
-    n=snprintf(paths[owned],sizeof(paths[owned]),DIRECTORY "/00000000-%s.vsc",hex);
+    n=snprintf(paths[owned],sizeof(paths[owned]),"%s/00000000-%s.vsc",probe_directory,hex);
     if(n<0 || (unsigned)n>=sizeof(paths[owned]))return false;
     errno=0;if(access(paths[owned],F_OK)==0 || errno!=ENOENT){paths[owned][0]=0;return false;}
     if(!report(false,"KEY %u %s\n",owned,paths[owned])){paths[owned][0]=0;return false;}
@@ -56,8 +76,7 @@ static bool prepare(uint64_t epoch,unsigned pair,unsigned mode,unsigned item)
 static bool check(unsigned item,unsigned seed,bool pending)
 {
     void *data=NULL;uint32_t size=0;binary(expected,seed);
-    bool okay=pending?v2h_gxp_cache_load(gxm_translation_cache_revision,0,identities[item],&data,&size):
-        gxm_compiled_cache_load(gxm_translation_cache_revision,0,identities[item],&data,&size);
+    bool okay=load(pending,identities[item],&data,&size);
     okay=okay && size==BINARY && !memcmp(data,expected,BINARY);free(data);return okay;
 }
 static bool batch(uint64_t epoch,unsigned pair,unsigned mode,uint64_t *producer_us,
@@ -69,8 +88,7 @@ static bool batch(uint64_t epoch,unsigned pair,unsigned mode,uint64_t *producer_
     uint64_t start=armGetSystemTick();
     for(unsigned i=0;i<BATCH;++i) {
         unsigned seed=pair*32+mode*8+i+17;binary(payload,seed);memcpy(caller,identities[i],SOURCE+1);
-        if(mode)v2h_gxp_cache_store(gxm_translation_cache_revision,0,caller,payload,BINARY);
-        else gxm_compiled_cache_store(gxm_translation_cache_revision,0,caller,payload,BINARY);
+        store(mode!=0,caller,payload,BINARY);
         memset(caller,0xcc,SOURCE);memset(payload,0xcc,BINARY);
     }
     *producer_us=elapsed(start);
@@ -100,11 +118,15 @@ static bool batch(uint64_t epoch,unsigned pair,unsigned mode,uint64_t *producer_
     }
     return true;
 }
-int gxp_cache_async_probe(void)
+static int cache_async_probe(bool uam)
 {
-    FILE *flag=fopen(FLAG,"rb");if(!flag)return 0;
+    FILE *flag=fopen(uam?VITA2HOS_ROOT_PATH "/uam-async-probe.enabled":FLAG,"rb");if(!flag)return 0;
     if(fclose(flag))return -1;
-    if(!report(true,"gxp-async-probe-v1 pairs=%u batch=%u source=%u binary=%u\n",PAIRS,BATCH,SOURCE,BINARY))return -1;
+    uam_mode=uam;probe_report=uam?VITA2HOS_ROOT_PATH "/uam-async-probe-v1.txt":REPORT;
+    probe_directory=uam?VITA2HOS_ROOT_PATH "/shader-cache":DIRECTORY;
+    probe_revision=uam?UAM_CACHE_REVISION:gxm_translation_cache_revision;
+    probe_name=uam?"uam-async-probe-v1":"gxp-async-probe-v1";
+    if(!report(true,"%s pairs=%u batch=%u source=%u binary=%u\n",probe_name,PAIRS,BATCH,SOURCE,BINARY))return -1;
     owned=0;readbacks=0;memset(paths,0,sizeof(paths));
     bool okay=false,worker=false;
     if(access(VITA2HOS_ROOT_PATH "/uam-pending.enabled",F_OK)==0)goto done;
@@ -116,7 +138,7 @@ int gxp_cache_async_probe(void)
     worker=true;uint64_t epoch=armGetSystemTick();
     if(!report(false,"EPOCH %016" PRIx64 "\n",epoch) || !prepare(epoch,99,0,0))goto done;
     /* Warm the original writer's directory budget outside the timed pairs. */
-    binary(payload,7);gxm_compiled_cache_store(gxm_translation_cache_revision,0,identities[0],payload,BINARY);
+    binary(payload,7);store(false,identities[0],payload,BINARY);
     if(!check(0,7,false) || unlink(paths[0]))goto done;
     paths[0][0]=0;++readbacks;
     if(!report(false,"WARM readbacks=1\n"))goto done;
@@ -137,3 +159,5 @@ done:
     if(!okay){(void)report(false,"FAIL readbacks=%u owned=%u\n",readbacks,owned);return -1;}
     return report(false,"PASS complete pairs=%u disk_readbacks=%u pending_checks=%u cleanup=1\n",PAIRS,readbacks,PAIRS)?1:-1;
 }
+int gxp_cache_async_probe(void){return cache_async_probe(false);}
+int uam_cache_async_probe(void){return cache_async_probe(true);}
