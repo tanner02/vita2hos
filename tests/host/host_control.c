@@ -1,0 +1,113 @@
+#define _GNU_SOURCE
+#define TEST_THREAD_RUNTIME
+#define TEST_THREAD_RUNTIME_PTHREAD
+#include <switch.h>
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static char flag_path[512],status_path[512],temp_path[512];
+static unsigned test_port;
+#define HOST_CONTROL_FLAG flag_path
+#define HOST_CONTROL_STATUS status_path
+#define HOST_CONTROL_TEMP temp_path
+#define HOST_CONTROL_PORT test_port
+Result threadWaitForExit(Thread *);
+void randomGet(void *,size_t);
+#include "../../source/host_control.c"
+static unsigned random_generation,created,closed;
+static bool fail_create,fail_start,fail_join;
+static atomic_uint terminated;
+void randomGet(void *out,size_t size)
+{
+    ++random_generation;unsigned char *bytes=out;
+    for(size_t i=0;i<size;++i)bytes[i]=(unsigned char)(random_generation+i);
+}
+static void *launch_thread(void *argument)
+{
+    Thread *thread=argument;thread->entry(thread->argument);return NULL;
+}
+Result threadCreate(Thread *thread,void (*entry)(void *),void *argument,void *stack,size_t size,int priority,int core)
+{
+    assert(!stack && size>=0x8000 && priority==0x1c && core==-2);
+    if(fail_create)return 1;
+    *thread=(Thread){.entry=entry,.argument=argument};++created;return 0;
+}
+Result threadStart(Thread *thread)
+{
+    if(fail_start)return 1;
+    assert(!pthread_create(&thread->native,NULL,launch_thread,thread));thread->started=true;return 0;
+}
+Result threadWaitForExit(Thread *thread)
+{
+    if(fail_join)return 1;
+    assert(thread->started && !thread->joined && !pthread_join(thread->native,NULL));thread->joined=true;return 0;
+}
+Result threadClose(Thread *thread)
+{
+    assert(!thread->started || thread->joined);++closed;return 0;
+}
+static void terminate_mock(void) {atomic_fetch_add(&terminated,1);}
+static void touch_flag(void) {FILE *file=fopen(flag_path,"wb");assert(file && !fclose(file));}
+static void read_ready(char request[46],unsigned *port)
+{
+    FILE *file=fopen(status_path,"rb");assert(file);char json[256],nonce[33];
+    assert(fgets(json,sizeof(json),file) && !fclose(file));
+    assert(sscanf(json,"{\"protocol\":1,\"port\":%u,\"nonce\":\"%32[0123456789abcdef]",port,nonce)==2);
+    assert(strlen(nonce)==32 && *port && *port<=65535);
+    memcpy(request,"V2HOS-STOP/1 ",13);memcpy(request+13,nonce,32);request[45]='\n';
+}
+static void send_packet(int socket_fd,unsigned port,const void *data,size_t size)
+{
+    struct sockaddr_in peer={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+    assert(sendto(socket_fd,data,size,0,(struct sockaddr *)&peer,sizeof(peer))==(ssize_t)size);
+}
+static void no_reply(int fd)
+{
+    struct pollfd pending={.fd=fd,.events=POLLIN};assert(!poll(&pending,1,100));
+}
+static void get_reply(int fd)
+{
+    struct pollfd pending={.fd=fd,.events=POLLIN};assert(poll(&pending,1,2000)==1);
+    char bytes[64];ssize_t count=recv(fd,bytes,sizeof(bytes),0);
+    static const char expected[]="V2HOS-STOPPING/1\n";
+    assert(count==(ssize_t)sizeof(expected)-1 && !memcmp(bytes,expected,sizeof(expected)-1));
+}
+int main(void)
+{
+    char directory[]="/tmp/codex-host-control-XXXXXX";assert(mkdtemp(directory));
+    assert(snprintf(flag_path,sizeof(flag_path),"%s/flag",directory)>0);
+    assert(snprintf(status_path,sizeof(status_path),"%s/status",directory)>0);
+    assert(snprintf(temp_path,sizeof(temp_path),"%s/temp",directory)>0);
+    assert(!host_control_start(terminate_mock) && !created && access(status_path,F_OK));
+    touch_flag();assert(host_control_start(NULL)<0 && !created);
+    fail_create=true;assert(host_control_start(terminate_mock)<0 && !running);fail_create=false;
+    fail_start=true;assert(host_control_start(terminate_mock)<0 && created==closed);fail_start=false;
+    int client=socket(AF_INET,SOCK_DGRAM,0);assert(client>=0);
+    struct sockaddr_in occupied={.sin_family=AF_INET,.sin_port=0,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+    assert(!bind(client,(struct sockaddr *)&occupied,sizeof(occupied)));socklen_t length=sizeof(occupied);
+    assert(!getsockname(client,(struct sockaddr *)&occupied,&length));test_port=ntohs(occupied.sin_port);
+    assert(host_control_start(terminate_mock)<0 && !running);test_port=0;
+    assert(host_control_start(terminate_mock)==1 && host_control_start(terminate_mock)==1);
+    char command[46],old[46];unsigned port;read_ready(command,&port);memcpy(old,command,sizeof(old));
+    assert(valid_request(command,sizeof(command)) && !valid_request(command,45) && !valid_request(command,47));
+    for(unsigned i=0;i<46;++i) {command[i]^=1;assert(!valid_request(command,sizeof(command)));command[i]^=1;}
+    char bad[97];memset(bad,'x',sizeof(bad));send_packet(client,port,bad,sizeof(bad));
+    send_packet(client,port,command,45);command[20]^=1;send_packet(client,port,command,46);command[20]^=1;
+    no_reply(client);assert(!atomic_load(&terminated));
+    send_packet(client,port,command,sizeof(command));get_reply(client);
+    assert(!host_control_finish() && atomic_load(&terminated)==1 && access(status_path,F_OK));
+    assert(host_control_start(terminate_mock)==1);read_ready(command,&port);assert(memcmp(command,old,46));
+    send_packet(client,port,old,46);no_reply(client);assert(atomic_load(&terminated)==1);
+    send_packet(client,port,command,46);get_reply(client);
+    fail_join=true;int retained=control_socket;unsigned before=closed;
+    assert(host_control_finish()<0 && running && closed==before && fcntl(retained,F_GETFD)>=0);
+    assert(host_control_start(terminate_mock)<0);fail_join=false;
+    assert(!host_control_finish() && atomic_load(&terminated)==2 && created==closed);
+    assert(!unlink(flag_path) && !host_control_start(terminate_mock));
+    touch_flag();assert(!mkdir(temp_path,0700));assert(host_control_start(terminate_mock)<0 && !running && created==closed);
+    assert(!rmdir(temp_path) && !unlink(flag_path));close(client);assert(!rmdir(directory));
+    puts("Host control: real UDP, token changes/replay rejection, malformed requests, independent worker, opt-in, setup failures and retained failed-join resources passed.");
+}

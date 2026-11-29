@@ -1,0 +1,103 @@
+#include <switch.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "config.h"
+#include "host_control.h"
+
+#ifndef HOST_CONTROL_FLAG
+#define HOST_CONTROL_FLAG VITA2HOS_ROOT_PATH "/host-control.enabled"
+#endif
+#ifndef HOST_CONTROL_STATUS
+#define HOST_CONTROL_STATUS VITA2HOS_ROOT_PATH "/host-control.json"
+#endif
+#ifndef HOST_CONTROL_TEMP
+#define HOST_CONTROL_TEMP VITA2HOS_ROOT_PATH "/host-control.json.tmp"
+#endif
+#ifndef HOST_CONTROL_PORT
+#define HOST_CONTROL_PORT 28772
+#endif
+static Thread control_thread;
+static bool running;
+static int control_socket=-1;
+static atomic_bool stopping;
+static char stop_request[46];
+static void (*terminate_title)(void);
+
+static bool valid_request(const void *data,size_t size)
+{
+    if(size!=sizeof(stop_request))return false;
+    const unsigned char *bytes=data;unsigned difference=0;
+    for(size_t i=0;i<sizeof(stop_request);++i)difference|=bytes[i]^(unsigned char)stop_request[i];
+    return difference==0;
+}
+static void control_main(void *unused)
+{
+    (void)unused;
+    while(!atomic_load_explicit(&stopping,memory_order_acquire)) {
+        struct pollfd pending={.fd=control_socket,.events=POLLIN};
+        int result=poll(&pending,1,250);
+        if(result<0) {if(errno==EINTR)continue;break;}
+        if(!result)continue;
+        if(!(pending.revents&POLLIN))break;
+        unsigned char message[96];struct sockaddr_in sender;socklen_t length=sizeof(sender);
+        ssize_t count=recvfrom(control_socket,message,sizeof(message),0,(struct sockaddr *)&sender,&length);
+        if(count<0 || !valid_request(message,(size_t)count))continue;
+        if(atomic_exchange_explicit(&stopping,true,memory_order_acq_rel))break;
+        static const char reply[]="V2HOS-STOPPING/1\n";
+        (void)sendto(control_socket,reply,sizeof(reply)-1,0,(struct sockaddr *)&sender,length);
+        /* No guest callbacks, file IO or logger lock on the termination path.
+         * The native AM handshake closes the whole title, retaining mappings
+         * until Horizon reclaims all threads and GPU resources together. */
+        terminate_title();
+        break;
+    }
+}
+int host_control_finish(void)
+{
+    if(!running)return 0;
+    atomic_store_explicit(&stopping,true,memory_order_release);
+    if(R_FAILED(threadWaitForExit(&control_thread)))return -1;
+    threadClose(&control_thread);
+    close(control_socket);control_socket=-1;running=false;
+    (void)unlink(HOST_CONTROL_STATUS);
+    return 0;
+}
+int host_control_start(void (*terminate)(void))
+{
+    if(running)return atomic_load_explicit(&stopping,memory_order_acquire)?-1:1;
+    (void)unlink(HOST_CONTROL_STATUS);
+    FILE *flag=fopen(HOST_CONTROL_FLAG,"rb");if(!flag)return 0;fclose(flag);
+    if(!terminate)return -1;
+    int fd=socket(AF_INET,SOCK_DGRAM,0);if(fd<0)return -1;
+    struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(HOST_CONTROL_PORT),.sin_addr={.s_addr=htonl(INADDR_ANY)}};
+    if(bind(fd,(struct sockaddr *)&address,sizeof(address))<0 || fcntl(fd,F_SETFL,O_NONBLOCK)<0) {close(fd);return -1;}
+    socklen_t address_size=sizeof(address);
+    if(getsockname(fd,(struct sockaddr *)&address,&address_size)<0) {close(fd);return -1;}
+    unsigned char random[16];char nonce[33];static const char hex[]="0123456789abcdef";
+    randomGet(random,sizeof(random));
+    for(unsigned i=0;i<16;++i) {nonce[i*2]=hex[random[i]>>4];nonce[i*2+1]=hex[random[i]&15];}
+    nonce[32]=0;
+    memcpy(stop_request,"V2HOS-STOP/1 ",13);memcpy(stop_request+13,nonce,32);stop_request[45]='\n';
+    control_socket=fd;terminate_title=terminate;atomic_store_explicit(&stopping,false,memory_order_release);
+    /* Higher priority than the guest main, sleeping in poll: a busy guest on
+     * the same core cannot starve an authenticated stop request. */
+    if(R_FAILED(threadCreate(&control_thread,control_main,NULL,NULL,0x8000,0x1c,-2))) {close(fd);control_socket=-1;return -1;}
+    if(R_FAILED(threadStart(&control_thread))) {threadClose(&control_thread);close(fd);control_socket=-1;return -1;}
+    running=true;
+    FILE *status=fopen(HOST_CONTROL_TEMP,"wb");
+    bool published=false;
+    if(status) {
+        int written=fprintf(status,"{\"protocol\":1,\"port\":%u,\"nonce\":\"%s\"}\n",(unsigned)ntohs(address.sin_port),nonce);
+        bool closed=fclose(status)==0;
+        published=written>0 && closed && rename(HOST_CONTROL_TEMP,HOST_CONTROL_STATUS)==0;
+    }
+    if(!published) {(void)host_control_finish();(void)unlink(HOST_CONTROL_TEMP);return -1;}
+    return 1;
+}

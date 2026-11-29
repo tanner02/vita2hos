@@ -111,4 +111,9 @@ for section in TestLibrary_func_table exported_libraries exported_variables; do
         awk -v name="$section" '{ for (i=1; i+6<=NF; ++i) if ($i == name && $(i+6) ~ /W/) found=1 } END { exit !found }'
 done
 
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Itests/host/stubs -Iinclude tests/host/host_control.c -pthread -o "$build_dir/host_control"
+"$build_dir/host_control"
+python3 tests/host/test_remote_stop.py
+
 python3 tests/host/test_gxp_cache_revision.py

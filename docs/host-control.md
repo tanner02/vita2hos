@@ -1,0 +1,38 @@
+# Remote stop during development
+
+Create `/vita2hos/host-control.enabled` before launching vita2hos to enable
+native UDP control on port 28772. Without this opt-in file no listener starts.
+Each launch generates a new 128-bit random token and atomically publishes
+`/vita2hos/host-control.json`. Retrieve this file through authenticated SD access,
+such as sys-autopilot, and keep it private.
+
+Request a stop with:
+
+```sh
+python tools/remote-stop.py --host SWITCH_IP --status-file PRIVATE_STATUS.json
+```
+
+The client sends an exact, token-bearing request. Wrong tokens, malformed
+requests and previous-launch tokens are ignored. The independent native worker
+sleeps in `poll` between requests; it does not poll the SD card or require guest
+input, callbacks or cooperative scheduling. It runs above the guest main's
+normal native priority so a busy guest cannot starve it.
+
+This ends the entire native title through the existing AM self-exit handshake,
+without running guest callbacks or partial GPU/module teardown. It is intended
+for stuck development sessions and can abandon in-progress guest work. The
+stop path avoids file writes and the runtime logger lock. It still requires
+the native control thread, network service and AM handshake to be functioning;
+it is not an external kernel process manager.
+
+An acknowledgement means the stop request was accepted. Verify that HOME shows
+the title closed before replacing its runtime or guest files. Forced exit can
+leave a stale status file; its presence never proves that a title is running.
+Normal completion removes the status file. Runtime restarts rotate the token,
+so retrieve fresh metadata after each launch or address-layout retry.
+
+The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
+and normal completion. Hardware verification must show rejection of an invalid
+token, a valid stop returning to HOME, token rotation on relaunch, and clean
+normal completion with the status file removed. Host tests do not establish
+Switch execution or native AM behavior.

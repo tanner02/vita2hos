@@ -8,6 +8,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <switch.h>
 #include <sys/socket.h>
@@ -21,6 +22,7 @@
 #include "log.h"
 #include "module.h"
 #include "netlog.h"
+#include "host_control.h"
 
 #include "modules/SceCtrl.h"
 #include "modules/SceNet.h"
@@ -79,15 +81,18 @@ static int guest_process_entry(SceSize args, void *argp)
  * continuation directly, without running libc destructors or returning to an
  * NRO loader while guest/native workers and mappings are still retained. A raw
  * ExitProcess SVC skips AM's self-exit handshake and causes an error dialog. */
-static void NORETURN exit_retained_process(void)
+static void NORETURN exit_native_process(bool report)
 {
+    static atomic_flag exiting=ATOMIC_FLAG_INIT;
+    if(atomic_flag_test_and_set_explicit(&exiting,memory_order_acq_rel))
+        for(;;)svcSleepThread(1000000000);
     extern u32 __nx_applet_exit_mode;
     AppletType type = appletGetAppletType();
     if (type == AppletType_Application || type == AppletType_SystemApplication ||
         type == AppletType_LibraryApplet) {
         LoaderReturnFn previous = envGetExitFuncPtr();
         __nx_applet_exit_mode = 1;
-        LOG("RETAINED_PROCESS_APPLET_EXIT type=%u guest_teardown_skipped=1", (unsigned)type);
+        if(report)LOG("RETAINED_PROCESS_APPLET_EXIT type=%u guest_teardown_skipped=1", (unsigned)type);
         appletExit();
         LoaderReturnFn continuation = envGetExitFuncPtr();
         if (continuation && continuation != previous) continuation(0);
@@ -97,6 +102,8 @@ static void NORETURN exit_retained_process(void)
     svcExitProcess();
     __builtin_unreachable();
 }
+static void NORETURN exit_retained_process(void) {exit_native_process(true);}
+static void NORETURN remote_stop_process(void) {exit_native_process(false);}
 
 static int launch(LoadProcess *process)
 {
@@ -249,6 +256,7 @@ int main(int argc, char *argv[])
     now = time(NULL);
     strftime(timestr, sizeof(timestr), "%c", localtime(&now));
     LOG("Starting at %s", timestr);
+    LOG("HOST_CONTROL status=%d",SceNet_host_ready()?host_control_start(remote_stop_process):-1);
 
     bool dependencies_only=false;
     if(launch_mode_file(VITA2HOS_LAUNCH_MODE_FILE,&dependencies_only)<0)
@@ -269,7 +277,7 @@ int main(int argc, char *argv[])
                 next.attempts, LOAD_LAYOUT_RETRY_LIMIT);
             result = appletRestartProgram(&next, sizeof(next));
             LOG("Address-layout restart request returned: 0x%x", result);
-            if (R_SUCCEEDED(result)) return 0;
+            if (R_SUCCEEDED(result)) {if(host_control_finish()<0)remote_stop_process();return 0;}
         }
         LOG("Fixed-address layout unavailable; restart count %u, request result 0x%x",
             load_retry_count(&previous_retry, process.source_tag), result);
@@ -297,6 +305,7 @@ int main(int argc, char *argv[])
                     "Make sure to place it to '" VITA2HOS_EXE_FILE "'");
     }
 
+    if(host_control_finish()<0)remote_stop_process();
     return 0;
 }
 
