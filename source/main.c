@@ -25,6 +25,8 @@
 #include "module.h"
 #include "netlog.h"
 #include "host_control.h"
+#include "thread_probe.h"
+#include "media_probe.h"
 
 #include "modules/SceCtrl.h"
 #include "modules/SceNet.h"
@@ -106,6 +108,16 @@ static void NORETURN exit_native_process(bool report)
 }
 static void NORETURN exit_retained_process(void) {exit_native_process(true);}
 static void NORETURN remote_stop_process(void) {exit_native_process(false);}
+static void focus_probe_current(void)
+{
+    VitaThreadInfo *thread=SceKernelThreadMgr_get_thread_info();
+    if(thread)thread_probe_focus((uint32_t)thread->uid);
+}
+static void stop_thread_probe(void)
+{
+    media_probe_set_focus_callback(NULL);
+    if(thread_probe_finish()!=0)remote_stop_process();
+}
 
 static int launch(LoadProcess *process)
 {
@@ -141,6 +153,9 @@ static int launch(LoadProcess *process)
     ret = SceKernelThreadMgr_init(&process->images[0].tls, process->guest_tp_retargeted);
     if (ret != 0)
         goto done;
+    int probe_status=thread_probe_start(SceKernelThreadMgr_probe_context,remote_stop_process);
+    if(probe_status==1)media_probe_set_focus_callback(focus_probe_current);
+    if(probe_status)LOG("THREAD_CONTEXT_PROBE start=%d",probe_status);
     ret = SceDisplay_init(dk_device);
     if (ret != 0)
         goto done;
@@ -159,6 +174,7 @@ static int launch(LoadProcess *process)
     ret = SceKernelThreadMgr_main_entry_configured(guest_process_entry, sizeof(process), &process,
                                                    &process->images[0].parameters);
 
+    stop_thread_probe();
     LOG("SceKernelThreadMgr returned...");
 
     if(SceKernelThreadMgr_quiesce()!=0) {
@@ -193,6 +209,7 @@ static int launch(LoadProcess *process)
     LOG("Process finished! Returned: %d", ret);
 
 done:
+    stop_thread_probe();
     if(SceCtrl_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_CTRL_SAMPLER status=0x%x launch_rollback=1 native_process_exit=1 teardown_skipped=1",ret);
         exit_retained_process();

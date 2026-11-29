@@ -26,6 +26,25 @@ static SceAvcdecCtrl decoder;
 static SceAvcdecPicture picture;
 static SceAvcdecArrayPicture pictures;
 static SceAvcdecPicture *picture_pointer;
+#ifdef MP4_THREAD_SPIN
+/* Owned ABI fixture: keep execution in an audited guest function while the
+ * native observer samples it. No extra MP4 report rows or game addresses. */
+static __attribute__((noinline,used)) void thread_probe_chunk(void)
+{
+    __asm__ volatile("movw r0,#0x4240\nmovt r0,#0xf\n1: subs r0,r0,#1\nbne 1b" ::: "r0","cc");
+}
+static void hold_for_thread_sampling(void)
+{
+    char text[]="thread-probe-fixture-v1\nspin_pc 0x00000000\n";
+    uint32_t pc=(uint32_t)(uintptr_t)thread_probe_chunk;
+    const unsigned digits=sizeof("thread-probe-fixture-v1\nspin_pc 0x")-1;
+    for(unsigned i=0;i<8;++i)text[digits+i]="0123456789abcdef"[(pc>>(28-i*4))&15];
+    int fd=sceIoOpen("app0:/thread-probe-fixture-v1.txt",SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);
+    if(fd>=0) {sceIoWrite(fd,text,sizeof(text)-1);sceIoClose(fd);}
+    uint64_t start=sceKernelGetProcessTimeWide();
+    do {thread_probe_chunk();}while(sceKernelGetProcessTimeWide()-start<UINT64_C(4000000));
+}
+#endif
 #ifndef VITA2HOS_PROBE_HOST
 void *memcpy(void *p,const void *q,size_t n){unsigned char *d=p;const unsigned char *s=q;for(size_t i=0;i<n;++i)d[i]=s[i];return p;}
 void *memset(void *p,int v,size_t n){unsigned char *d=p;for(size_t i=0;i<n;++i)d[i]=(unsigned char)v;return p;}
@@ -128,6 +147,9 @@ int module_start(unsigned argc,const void *argv)
     rc=sceMp4GetStreamInfo(handle,0,named.words);
     REQUIRE("metadata_named",!rc && named.words[0]==0 && named.words[1]==1 && named.words[2]==32 && named.words[3]==32 &&
         named.before[0]==CANARY && named.before[1]==CANARY && named.after[0]==CANARY && named.after[1]==CANARY,0);
+#ifdef MP4_THREAD_SPIN
+    hold_for_thread_sampling();
+#endif
 #endif
     unsigned warm_reads=reads;REQUIRE("enable",!sceMp4EnableStream(handle,0,1),0);
     SceAvcdecQueryDecoderInfo query={32,32,4};SceAvcdecDecoderInfo memory={0};

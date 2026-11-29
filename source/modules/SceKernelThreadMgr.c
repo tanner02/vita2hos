@@ -82,6 +82,34 @@ static VitaThreadInfo *get_thread_info_for_uid(SceUID thid)
     return ti;
 }
 
+#ifdef __SWITCH__
+static uint32_t probe_pause(void *handle)
+{return svcSetThreadActivity((Handle)(uintptr_t)handle,ThreadActivity_Paused);}
+extern Result v2h_get_native_thread_context(void *context,Handle thread);
+static uint32_t probe_read(void *handle,void *context)
+{return v2h_get_native_thread_context(context,(Handle)(uintptr_t)handle);}
+static uint32_t probe_resume(void *handle)
+{return svcSetThreadActivity((Handle)(uintptr_t)handle,ThreadActivity_Runnable);}
+#endif
+int SceKernelThreadMgr_probe_context(uint32_t uid,NativeThreadSample *out)
+{
+    *out=(NativeThreadSample){0};
+#ifdef __SWITCH__
+    int result=-1;
+    rwlockReadLock(&g_vita_thread_infos_lock);
+    VitaThreadInfo **entry=vita_thread_info_dict_get(g_vita_thread_infos,(SceUID)uid);
+    if(entry && atomic_load(&(*entry)->started) && !atomic_load(&(*entry)->completed)) {
+        /* Keep the UID record and its owned native handle alive through resume.
+         * No guest memory/code dereference, file IO or logging under this lock. */
+        NativeThreadContextOps ops={probe_pause,probe_read,probe_resume,(void *)(uintptr_t)(*entry)->thread.handle,true};
+        native_thread_capture(&ops,out);result=0;
+    }
+    rwlockReadUnlock(&g_vita_thread_infos_lock);return result;
+#else
+    (void)uid;return -1;
+#endif
+}
+
 static void NORETURN thread_entry_wrapper(void *arg)
 {
     VitaThreadInfo *ti = arg;

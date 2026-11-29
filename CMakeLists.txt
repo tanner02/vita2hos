@@ -13,7 +13,7 @@ execute_process(COMMAND
 project(
     vita2hos
     VERSION ${VITA2HOS_MAJOR}.${VITA2HOS_MINOR}.${VITA2HOS_PATCH}
-    LANGUAGES C CXX
+    LANGUAGES C CXX ASM
 )
 
 # Overwrite libnx location
@@ -148,6 +148,9 @@ add_executable(vita2hos
     source/load_retry.c
     source/load_preflight.c
     source/host_control.c
+    source/native_thread_context.c
+    source/native_context_svc.s
+    source/thread_probe.c
     source/load_layout.c
     source/load_format.c
     source/load_relocate.c

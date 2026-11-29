@@ -131,3 +131,10 @@ python3 tests/host/test_gxp_cache_revision.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/byte_equal.c -o "$build_dir/byte_equal"
 "$build_dir/byte_equal"
+
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude tests/host/native_thread_context.c -o "$build_dir/native_thread_context"
+"$build_dir/native_thread_context"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Itests/host/stubs -Iinclude tests/host/thread_probe.c -pthread -o "$build_dir/thread_probe"
+"$build_dir/thread_probe"
