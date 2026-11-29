@@ -6,6 +6,7 @@
 #include "config.h"
 #include "module.h"
 #include "modules/SceCtrl.h"
+#include "native_pad.h"
 #define CTRL_HISTORY 64
 #define CTRL_SAMPLE_PERIOD_NS UINT64_C(16666667)
 #define CTRL_TIMEOUT_RESULT 0xEA01u
@@ -213,7 +214,10 @@ int SceCtrl_init(void)
     memset(&g_ctrl_trace,0,sizeof(g_ctrl_trace));
     FILE *trace_file=fopen(CTRL_TRACE_FLAG,"rb");
     if(trace_file){g_ctrl_trace.enabled=true;fclose(trace_file);}
-    padConfigureInput(1,HidNpadStyleSet_NpadStandard);padInitializeAny(&g_pad);
+    Result configured=native_pad_configure_single_player();
+    LOG("NATIVE_PAD_CONFIG result=0x%08x id_bytes=8",(unsigned)configured);
+    if(R_FAILED(configured)) {g_ctrl_ready=false;mutexUnlock(&g_ctrl_lock);return (int)SCE_CTRL_ERROR_FATAL;}
+    padInitializeAny(&g_pad);
     g_ctrl_ready=true;g_ctrl_started=false;ctrl_capture_locked();
     Result result=threadCreate(&g_ctrl_sampler,ctrl_sampler,NULL,NULL,0x4000,28,-2);
     if(R_FAILED(result)) {

@@ -31,7 +31,9 @@ static FILE *trace_fopen(const char *path,const char *mode)
 }
 static HidAnalogStickState sticks[2];
 static unsigned updates;
-static void padConfigureInput(int count,int style){assert(count==1 && style==1);}
+#define VITA2HOS_NATIVE_PAD_H
+static Result native_config_result;
+static Result native_pad_configure_single_player(void){return native_config_result;}
 static void padInitializeAny(PadState *pad){(void)pad;}
 static void padUpdate(PadState *pad){(void)pad;updates++;}
 static uint64_t padGetButtons(PadState *pad){(void)pad;return native_buttons;}
@@ -119,7 +121,9 @@ static pthread_t start_reader(Reader *reader,int count)
 }
 int main(void)
 {
-    assert(!SceCtrl_finish());assert(!SceCtrl_init());
+    assert(!SceCtrl_finish());native_config_result=0x1c24ca;
+    assert(SceCtrl_init()==(int)SCE_CTRL_ERROR_FATAL && !g_ctrl_created && !g_ctrl_ready && !create_calls && !updates);
+    native_config_result=0;assert(!SceCtrl_init());
     SceCtrlPadInputMode mode=99;assert(!sceCtrlGetSamplingMode(&mode) && mode==SCE_CTRL_MODE_DIGITAL);
     SceCtrlData samples[65];memset(samples,0xa5,sizeof(samples));SceCtrlData sentinel=samples[64];
     sticks[0]=(HidAnalogStickState){-32768,32767};sticks[1]=(HidAnalogStickState){32767,-32768};
