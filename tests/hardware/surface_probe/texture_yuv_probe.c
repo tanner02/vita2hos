@@ -54,7 +54,8 @@ int probe_texture_yuv(SceGxmContext *context,SceGxmRenderTarget *target,
         memset(data,0xa5,4096);
         for(unsigned y=0;y<7;++y)memset(data+y*pitch,color?145:81,9);
         for(unsigned y=0;y<4;++y)for(unsigned x=0;x<5;++x) {
-            unsigned u=color?54:90,v=color?34:240,vu=mode&1;
+            static const unsigned vu_bytes[2][4]={{1,0,1,0},{0,1,0,1}};
+            unsigned u=color?54:90,v=color?34:240,vu=vu_bytes[planar][mode];
             if(planar) {data[chroma+(vu?cp*4:0)+y*cp+x]=(unsigned char)u;data[chroma+(vu?0:cp*4)+y*cp+x]=(unsigned char)v;}
             else {data[chroma+y*pitch+x*2+vu]=(unsigned char)u;data[chroma+y*pitch+x*2+!vu]=(unsigned char)v;}
         }

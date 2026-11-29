@@ -6,7 +6,12 @@ These bounded records precede layout rejection and mip-filter normalization.
 
 Linear and linear-strided YUV420P2/P3 textures convert into owned RGBA8 staging
 storage before GPU sampling. P2 uses interleaved chroma; P3 uses separate planes.
-The UV/VU format bit selects their order. Luma rows use the declared stride
+For P2, `YVU420P2` uses NV12 (UV bytes), and `YUV420P2` uses NV21 (VU bytes).
+For P3, `YUV420P3` uses I420 (Y/U/V planes), and `YVU420P3` uses YV12 (Y/V/U).
+These format names do not describe the same byte-order convention across P2/P3.
+The mappings are explicit in
+[vitaGL's native format table](https://github.com/Rinnegatamante/vitaGL/blob/86a0c90141a6b8d68fa458470e41aa297b0abcab/source/textures.c#L1478).
+Luma rows use the declared stride
 (eight-pixel alignment for ordinary linear textures); chroma height rounds up
 for odd heights. P3 chroma rows use half the luma stride. Plane padding is part
 of the checked source allocation, and output row padding is zeroed.

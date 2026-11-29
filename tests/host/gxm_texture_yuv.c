@@ -20,7 +20,10 @@ static void check(unsigned w,unsigned h,unsigned pitch,bool planar,unsigned mode
     unsigned char *src=mapping+mapped-page-size;
     memset(src,0xde,size);
     for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)src[y*pitch+x]=(unsigned char)(x*13+y*71);
-    bool vu=(mode&1)!=0;
+    /* vitaGL native mappings: P2 YUV=NV21, YVU=NV12; P3 YUV=I420, YVU=YV12.
+     * Explicit fixture order stays independent of the converter's bit logic. */
+    static const unsigned vu_bytes[2][4]={{1,0,1,0},{0,1,0,1}};
+    bool vu=vu_bytes[planar][mode]!=0;
     for(unsigned y=0;y<ch;++y)for(unsigned x=0;x<(w+1)/2;++x) {
         unsigned char u=(unsigned char)(x*89+y*17+23),v=(unsigned char)(x*37+y*113+91);
         if(planar) {src[pitch*h+(vu?cp*ch:0)+y*cp+x]=u;src[pitch*h+(vu?0:cp*ch)+y*cp+x]=v;}

@@ -348,7 +348,9 @@ static int pack_yuv(const GxmTextureLayout *layout,const unsigned char *src,unsi
     if(layout->yuv_profile>3)return SCE_GXM_ERROR_INVALID_VALUE;
     bool full=layout->yuv_profile>=2,bt709=(layout->yuv_profile&1)!=0;
     bool planar=(layout->yuv_format&0xff000000)==SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3;
-    bool vu=(layout->yuv_format&0x1000)!=0;
+    /* Native mapping: P2 YVU is NV12 (UV bytes), whereas P3 YVU selects
+     * V then U planes. Do not infer a shared byte order from these names. */
+    bool vu=planar?(layout->yuv_format&0x1000)!=0:(layout->yuv_format&0x1000)==0;
     const uint32_t pitch=layout->source_pitch,ch=(layout->height+1)/2;
     const unsigned char *chroma=src+(size_t)pitch*layout->height;
     const unsigned char *u=chroma+(planar?(vu?(size_t)(pitch/2)*ch:0):(unsigned)vu);
