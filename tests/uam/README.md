@@ -83,3 +83,25 @@ byte equality, buffer guards, cleanup and alternating file/RAM emission timings.
 The flag is absent by default. File timings include creation, write, read and
 deletion; RAM timings cover bounded emission and validation. These measurements
 do not establish game FPS or total shader-compilation speed.
+
+Validate a downloaded native report with
+`python3 tests/uam/verify-output-probe.py /private/uam-output-probe-v1.txt`.
+The report records the native comparison result; SD cleanup and title closure
+must also be checked independently on the console.
+
+Runtime `48e416f` passed six native byte comparisons with intact guards and
+short-buffer rejection. All six reserved temporary paths were independently
+confirmed absent afterward. Median RAM emission/validation was 1 microsecond;
+median file creation/write/read/deletion was 42,097 microseconds (512/1024-byte
+outputs, alternating order). This isolates the removed output roundtrip, not
+cache persistence, full compilation, loading time or game FPS.
+
+The same native runtime passed the existing framebuffer-read guest's 18 cases
+(16 render cases and two expected unsupported-mode refusals), with 72 exact
+pixel checks and clean native process/launch closure. The report SHA-256 was
+`2e126b3e75c55976e7832ddf39475d4f2fe222a7be95b08c9099e369a343792f`.
+Host byte comparisons passed 14 inputs: the seven owned cases plus seven private
+captured fragment shaders. Host ASan/UBSan and emulated ARM UBSan wrapper tests
+passed allocation/capacity/cache failure contracts. Real-backend leak detection
+still reports 7,089 bytes in 70 allocations in the file-only baseline as well;
+the explicitly leak-disabled bounds result does not resolve those upstream leaks.
