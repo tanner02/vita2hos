@@ -7,16 +7,16 @@ import re
 
 def verify(raw):
     lines = raw.decode("ascii").splitlines()
-    if not lines or lines[0] != "draw_probe v18":
-        raise ValueError("Expected gamma draw probe v18")
+    if not lines or lines[0] != "draw_probe v19":
+        raise ValueError("Expected gamma draw probe v19")
     if any("FAIL" in line for line in lines) or lines[-1] != "PASS draw_probe":
         raise ValueError("Draw suite failed or did not complete")
     cases = re.findall(r"^texture_gamma_case 0x([0-9a-f]{8})$", "\n".join(lines), re.M)
-    if [int(value, 16) for value in cases] != list(range(22)):
+    if [int(value, 16) for value in cases] != list(range(26)):
         raise ValueError("Missing, repeated or unordered gamma cases")
-    if lines.count("PASS texture_gamma_pixels") != 22:
+    if lines.count("PASS texture_gamma_pixels") != 26:
         raise ValueError("Missing or repeated gamma pixel passes")
-    return {"status": "PASS", "gamma_cases": 22, "pixel_samples": 198,
+    return {"status": "PASS", "gamma_cases": 26, "pixel_samples": 234,
             "scope": "R8/RG8 sampled gamma, layouts and swizzles; report contents only"}
 
 

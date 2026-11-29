@@ -23,16 +23,21 @@ int probe_texture_gamma(SceGxmContext *context,SceGxmRenderTarget *target,
     sceGxmSetFrontFragmentProgramEnable(context,SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
     int ret=-1,active=0;
 #define CHECK(call) do {int error=(call);if(error) {hooks->record("FAIL texture_gamma_api " #call "\n");hooks->result("error",error);goto done;}}while(0)
-    for(unsigned test=0;test<22;++test) {
-        unsigned channels=test<20?1+test/10:1;
+    for(unsigned test=0;test<26;++test) {
+        unsigned channels=test<20?1+test/10:(test>=23?2:1);
         unsigned kind=test<20?(test%10)/2:0;
-        unsigned gamma=test<20?((test&1)?3:1):1;
+        unsigned gamma=test<20?((test&1)?3:1):(test==23?3:1);
         SceGxmTextureFormat format=channels==1?SCE_GXM_TEXTURE_FORMAT_L8:SCE_GXM_TEXTURE_FORMAT_U8U8_00GR;
         if(test==20)format=SCE_GXM_TEXTURE_FORMAT_U8_RRRR;
         if(test==21)format=SCE_GXM_TEXTURE_FORMAT_U8_R000;
+        if(test==25)format=SCE_GXM_TEXTURE_FORMAT_U8U8_GR;
         /* Uniform encoded R=128, G=64. IEC sRGB decoding gives UNORM8 55,
          * 13 respectively. R-only gamma must leave the G byte at 64. */
         for(unsigned i=0;i<4096;++i)data[i]=(channels==2 && (i&1))?64:128;
+        if(test>=22 && test<=24)for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x) {
+            data[(y*8+x)*channels]=x<4?0:255;
+            if(channels==2)data[(y*8+x)*2+1]=x<4?64:128;
+        }
         SceGxmTexture texture;
         if(kind==0)CHECK(sceGxmTextureInitLinear(&texture,data,format,8,8,1));
         else if(kind==1)CHECK(sceGxmTextureInitLinearStrided(&texture,data,format,8,8,32));
@@ -40,8 +45,9 @@ int probe_texture_gamma(SceGxmContext *context,SceGxmRenderTarget *target,
         else if(kind==3)CHECK(sceGxmTextureInitSwizzledArbitrary(&texture,data,format,7,5,1));
         else CHECK(sceGxmTextureInitTiled(&texture,data,format,8,8,1));
         CHECK(sceGxmTextureSetGammaMode(&texture,(SceGxmTextureGammaMode)(gamma<<27)));
-        if(kind!=1)CHECK(sceGxmTextureSetMinFilter(&texture,SCE_GXM_TEXTURE_FILTER_POINT));
-        CHECK(sceGxmTextureSetMagFilter(&texture,SCE_GXM_TEXTURE_FILTER_POINT));
+        SceGxmTextureFilter filter=test>=22 && test<=24?SCE_GXM_TEXTURE_FILTER_LINEAR:SCE_GXM_TEXTURE_FILTER_POINT;
+        if(kind!=1)CHECK(sceGxmTextureSetMinFilter(&texture,filter));
+        CHECK(sceGxmTextureSetMagFilter(&texture,filter));
         CHECK(sceGxmTextureSetUAddrMode(&texture,SCE_GXM_TEXTURE_ADDR_CLAMP));
         CHECK(sceGxmTextureSetVAddrMode(&texture,SCE_GXM_TEXTURE_ADDR_CLAMP));
         for(unsigned i=0;i<64*64;++i)pixels[i]=0xff332211;
@@ -56,9 +62,17 @@ int probe_texture_gamma(SceGxmContext *context,SceGxmRenderTarget *target,
         CHECK(sceGxmSetUniformDataF(uniform,matrix,0,16,identity));
         CHECK(sceGxmDraw(context,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,indices,3));
         CHECK(sceGxmEndScene(context,NULL,NULL));active=0;sceGxmFinish(context);
-        uint32_t expected=channels==1?0xff373737:0xff000037|((gamma==1?64U:13U)<<8);
+        /* 00GR explicitly supplies zero alpha; GR supplies one alpha. */
+        uint32_t expected=channels==1?0xff373737:0x00000037|((gamma==1?64U:13U)<<8);
         if(test==20)expected=0x37373737;
         if(test==21)expected=0x37000000;
+        /* At the center boundary, filtering decoded black/white gives 128;
+         * gamma applied after filtering would give 55. For G, decoded
+         * 64/128 averages to 34, while an unchanged G averages to 96. */
+        if(test==22)expected=0xff808080;
+        if(test==23)expected=0x00002280;
+        if(test==24)expected=0x00006080;
+        if(test==25)expected=0xff004037;
         for(unsigned y=16;y<=48;y+=16)for(unsigned x=16;x<=48;x+=16) {
             uint32_t actual=pixels[y*64+x];
             for(unsigned c=0;c<4;++c) {
