@@ -41,6 +41,13 @@ RG8 red-only gamma, green must remain 64. `verify-gamma.py` checks the report;
 native exit and fresh report provenance must be verified separately. This
 does not prove exact Vita gamma transfer curves, mip selection or gameplay.
 
+On Switch runtime `27cbec7`, draw v19 from `51ecb27` passed all 71 base/gamma
+tags, including 26 gamma draws and 234 pixel samples, with native exit zero.
+Report SHA256: `9da2cc2153e7e7bc54bfe87199379c12f7d0818f3669707cbd6764eef2088e19`.
+The initial v18 report failed because its expected RG8 `00GR` alpha was one;
+v19 corrects that expectation to zero and separately verifies the opaque `GR`
+variant. Both reports are retained in local hardware evidence.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not
