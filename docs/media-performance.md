@@ -2,7 +2,7 @@
 
 The opt-in `media-probe.enabled` flag enables native wall-clock samples:
 
-- `GXM_YUV_STAGE`: block acquisition, CPU mapping, conversion and flush.
+- `GXM_YUV_STAGE`: block acquisition, CPU mapping, optional YUV source allocation/copy, conversion/free and flush. `snapshot=0` reports the direct fallback. Compare `copy_us + convert_us` against earlier conversion-only samples.
 - `GXM_YUV_CACHE`: allocation, source snapshot copy and cache publication.
 - `AVC_PERF`: decoder lock/lookup, picture validation, packet send and frame emission, plus per-decoder call/output counts and elapsed time.
 - `MP4_UNIT_PERF`: complete unit operation after its entry trace, including validation, locks, callbacks and existing diagnostics.

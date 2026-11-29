@@ -83,8 +83,18 @@ int gxm_texture_stage_pooled(DkDevice device, GxmTextureStaging **list,
 #ifdef __SWITCH__
     uint64_t t2=media_perf_tick(t0);
 #endif
-    int ret = gxm_texture_pack_linear(layout, source, source_size,
+    /* Guest texture memory can be CPU-uncached. Convert from one sequential
+     * snapshot instead of repeatedly loading small luma/chroma groups from it.
+     * This is optional: allocation pressure retains the direct conversion. */
+    void *snapshot=layout->yuv_format?malloc(layout->source_size):NULL;
+    if(snapshot)memcpy(snapshot,source,layout->source_size);
+#ifdef __SWITCH__
+    uint64_t copied=media_perf_tick(t0);bool snapshotted=snapshot!=NULL;
+#endif
+    int ret = gxm_texture_pack_linear(layout, snapshot?snapshot:source,
+                                      snapshot?layout->source_size:source_size,
                                       destination, size);
+    free(snapshot);
 #ifdef __SWITCH__
     uint64_t t3=media_perf_tick(t0);
 #endif
@@ -95,8 +105,8 @@ int gxm_texture_stage_pooled(DkDevice device, GxmTextureStaging **list,
 #ifdef __SWITCH__
     uint64_t t4=media_perf_tick(t0);unsigned call;
     if(media_perf_claim(&yuv_stage_perf,t0,t4,false,&call))media_perf_record(
-        "GXM_YUV_STAGE call=%u source=%u output=%u reused=%u acquire_us=%" PRIu64 " map_us=%" PRIu64 " convert_us=%" PRIu64 " flush_us=%" PRIu64 " result=0x%08x",
-        call,layout->source_size,size,(unsigned)reused,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,t3),media_perf_us(t3,t4),(unsigned)ret);
+        "GXM_YUV_STAGE call=%u source=%u output=%u reused=%u snapshot=%u acquire_us=%" PRIu64 " map_us=%" PRIu64 " copy_us=%" PRIu64 " convert_us=%" PRIu64 " flush_us=%" PRIu64 " result=0x%08x",
+        call,layout->source_size,size,(unsigned)reused,(unsigned)snapshotted,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,copied),media_perf_us(copied,t3),media_perf_us(t3,t4),(unsigned)ret);
 #endif
     if (ret != 0) {
         gxm_staging_block_destroy(entry);

@@ -5,7 +5,34 @@
 
 #include "../../source/gxm_texture.c"
 #include "../../source/gxm_texture_layout.c"
+#include "gxm/texture_staging.h"
+static bool scratch_fail,watch_pack;
+static unsigned scratch_allocs,scratch_frees;
+static size_t scratch_size,pack_size;
+static void *scratch_pointer;
+static bool pack_snapshot;
+static const void *original_source;
+static void *scratch_malloc(size_t size)
+{
+    ++scratch_allocs;scratch_size=size;
+    return scratch_pointer=scratch_fail?NULL:malloc(size);
+}
+static void scratch_free(void *p)
+{
+    if(p){assert(p==scratch_pointer);++scratch_frees;free(p);scratch_pointer=NULL;}
+}
+static int watched_pack(const GxmTextureLayout *layout,const void *source,size_t size,void *out,size_t capacity)
+{
+    if(watch_pack){pack_snapshot=source==scratch_pointer;pack_size=size;assert(pack_snapshot || source==original_source);}
+    return gxm_texture_pack_linear(layout,source,size,out,capacity);
+}
+#define malloc scratch_malloc
+#define free scratch_free
+#define gxm_texture_pack_linear watched_pack
 #include "../../source/gxm_texture_staging.c"
+#undef gxm_texture_pack_linear
+#undef free
+#undef malloc
 
 typedef struct { unsigned char *cpu, *gpu; uint32_t flags, size; } TestBlock;
 static unsigned int live_blocks, flush_calls, create_calls;
@@ -103,6 +130,37 @@ int main(void)
     unsigned char source[4096], destination[4096];
     GxmTextureStaging *list = NULL;
     DkMemBlock block;
+
+    /* Odd, strided YUV: snapshot ownership is separate from GPU storage, and
+     * allocation failure preserves the exact direct-pack result. */
+    assert(!sceGxmTextureInitLinearStrided(&texture,NULL,SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1,9,7,64));
+    assert(!gxm_texture_get_linear_layout(inner,&layout));
+    assert(layout.source_size<sizeof(source));
+    for(unsigned i=0;i<sizeof(source);++i)source[i]=(unsigned char)(i*37+19);
+    unsigned char original[sizeof(source)];memcpy(original,source,sizeof(source));
+    assert(!gxm_texture_pack_linear(&layout,source,sizeof(source),destination,sizeof(destination)));
+    for(unsigned failure=0;failure<2;failure++) {
+        scratch_fail=failure;unsigned a=scratch_allocs,f=scratch_frees,c=flush_calls;
+        watch_pack=true;original_source=source;
+        assert(!checked_stage(NULL,&list,&layout,source,sizeof(source),&block));watch_pack=false;
+        assert(scratch_allocs==a+1 && scratch_size==layout.source_size);
+        assert(scratch_frees==f+(failure?0:1) && !scratch_pointer);
+        assert(pack_snapshot==(failure==0));
+        assert(pack_size==(failure?sizeof(source):layout.source_size));
+        assert(flush_calls==c+1 && !memcmp(gpu_bytes(block),destination,layout.size));
+        assert(!memcmp(original,source,sizeof(source)));
+        gxm_texture_staging_release(&list);assert(!list && !live_blocks);
+    }
+    scratch_fail=false;
+    for(unsigned failure=0;failure<2;failure++) {
+        unsigned f=scratch_frees,c=flush_calls;
+        layout.yuv_profile=failure?0:4;fail_flush=failure;
+        assert(checked_stage(NULL,&list,&layout,source,sizeof(source),&block)!=0);
+        assert(scratch_frees==f+1 && !scratch_pointer && !live_blocks && !list);
+        assert(flush_calls==c+(failure?1:0));
+    }
+    fail_flush=false;
+    unsigned yuv_allocs=scratch_allocs;
 
     /* The fake cache is observably incoherent until a flush, independently
      * of the staging implementation and its packing code. */
@@ -336,6 +394,7 @@ int main(void)
     gxm_staging_retire(&pool,&list);
     assert(pool.count==3);
     gxm_staging_pool_release(&pool);
+    assert(scratch_allocs==yuv_allocs); /* Ordinary textures/data never snapshot. */
     assert(!live_blocks && !pool.bytes && !pool.count);
 
     assert(!sceGxmTextureInitLinear(&texture,NULL,SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,9,5,1));
