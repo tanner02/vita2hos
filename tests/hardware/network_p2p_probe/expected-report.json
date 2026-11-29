@@ -1,0 +1,434 @@
+{
+  "version": 1,
+  "header": "network-p2p-probe-v1",
+  "pass_count": 89,
+  "pass_order": [
+    "init",
+    "errno_location",
+    "udp_rx_socket",
+    "udp_tx_socket",
+    "udp_rx_nbio",
+    "udp_tx_nbio",
+    "udp_rx_bind_name",
+    "udp_tx_bind_name",
+    "nbio_empty_return",
+    "nbio_positive_errno",
+    "epoll_create",
+    "epoll_add",
+    "epoll_empty_zero_timeout",
+    "udp_send",
+    "epoll_ready",
+    "epoll_full_u64",
+    "udp_payload",
+    "udp_source",
+    "epoll_del",
+    "udp_send_after_del",
+    "epoll_del_suppresses",
+    "udp_drain_after_del",
+    "epoll_destroy",
+    "tcp_listener_socket",
+    "tcp_client_socket",
+    "tcp_listener_nbio",
+    "tcp_client_nbio",
+    "tcp_listener_bind_name",
+    "tcp_listen",
+    "tcp_connect_started",
+    "tcp_accept",
+    "tcp_peer_nbio",
+    "tcp_connected_so_error",
+    "tcp_send",
+    "tcp_payload",
+    "tcp_echo_send",
+    "tcp_echo_payload",
+    "p2p_left_socket",
+    "p2p_right_socket",
+    "p2p_compact_socket",
+    "p2p_reject_socket",
+    "p2p_auto_socket",
+    "p2p_left_nbio",
+    "p2p_right_nbio",
+    "p2p_compact_nbio",
+    "p2p_zero_physical_rejected",
+    "p2p_reserved_vport_rejected",
+    "p2p_left_bind_name",
+    "p2p_right_bind_name",
+    "p2p_compact_bind_name",
+    "p2p_duplicate_vport_rejected",
+    "close_p2p_reject",
+    "p2p_auto_bind",
+    "p2p_auto_vport_range",
+    "close_p2p_auto",
+    "p2p_epoll_create",
+    "p2p_epoll_add_left",
+    "p2p_epoll_add_right",
+    "p2p_wire_to_left",
+    "p2p_epoll_only_left_u64",
+    "p2p_right_empty",
+    "p2p_left_payload",
+    "p2p_left_source",
+    "p2p_wire_to_right",
+    "p2p_epoll_only_right_u64",
+    "p2p_right_payload",
+    "p2p_right_source",
+    "p2p_wide_send",
+    "p2p_wide_wire_bytes",
+    "p2p_compact_send",
+    "p2p_compact_wire_bytes",
+    "p2p_unknown_send",
+    "p2p_unknown_raw_udp",
+    "p2p_plain_udp_send",
+    "p2p_plain_udp_payload",
+    "close_p2p_left",
+    "p2p_right_after_left_close_send",
+    "p2p_right_after_left_close_ready",
+    "p2p_right_after_left_close_payload",
+    "p2p_epoll_destroy",
+    "close_udp_rx",
+    "close_udp_tx",
+    "close_tcp_listener",
+    "close_tcp_client",
+    "close_tcp_peer",
+    "close_p2p_right",
+    "close_p2p_compact",
+    "term",
+    "complete"
+  ],
+  "values": {
+    "init": {
+      "equal": "0000000000000000"
+    },
+    "errno_location": {
+      "equal": "0000000000000000"
+    },
+    "udp_rx_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "udp_tx_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "udp_rx_nbio": {
+      "equal": "0000000000000000"
+    },
+    "udp_tx_nbio": {
+      "equal": "0000000000000000"
+    },
+    "udp_rx_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "udp_tx_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "nbio_empty_return": {
+      "equal": "0000000080410123",
+      "tls_errno_equal": 35
+    },
+    "nbio_positive_errno": {
+      "equal": "0000000000000023"
+    },
+    "epoll_create": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "epoll_add": {
+      "equal": "0000000000000000"
+    },
+    "epoll_empty_zero_timeout": {
+      "equal": "0000000000000000"
+    },
+    "udp_send": {
+      "equal": "0000000000000008"
+    },
+    "epoll_ready": {
+      "equal": "0000000000000001"
+    },
+    "epoll_full_u64": {
+      "equal": "fedcba9876543210"
+    },
+    "udp_payload": {
+      "equal": "0000000000000008"
+    },
+    "udp_source": {
+      "equal": "0000000000000010"
+    },
+    "epoll_del": {
+      "equal": "0000000000000000"
+    },
+    "udp_send_after_del": {
+      "equal": "0000000000000008"
+    },
+    "epoll_del_suppresses": {
+      "equal": "0000000000000000"
+    },
+    "udp_drain_after_del": {
+      "equal": "0000000000000008"
+    },
+    "epoll_destroy": {
+      "equal": "0000000000000000"
+    },
+    "tcp_listener_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "tcp_client_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "tcp_listener_nbio": {
+      "equal": "0000000000000000"
+    },
+    "tcp_client_nbio": {
+      "equal": "0000000000000000"
+    },
+    "tcp_listener_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "tcp_listen": {
+      "equal": "0000000000000000"
+    },
+    "tcp_connect_started": {
+      "one_of": [
+        "0000000000000000",
+        "0000000080410124"
+      ],
+      "tls_errno_if_pending": 36
+    },
+    "tcp_accept": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "tcp_peer_nbio": {
+      "equal": "0000000000000000"
+    },
+    "tcp_connected_so_error": {
+      "equal": "0000000000000000"
+    },
+    "tcp_send": {
+      "equal": "0000000000000008"
+    },
+    "tcp_payload": {
+      "equal": "0000000000000008"
+    },
+    "tcp_echo_send": {
+      "equal": "0000000000000008"
+    },
+    "tcp_echo_payload": {
+      "equal": "0000000000000008"
+    },
+    "p2p_left_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_right_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_compact_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_reject_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_auto_socket": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_left_nbio": {
+      "equal": "0000000000000000"
+    },
+    "p2p_right_nbio": {
+      "equal": "0000000000000000"
+    },
+    "p2p_compact_nbio": {
+      "equal": "0000000000000000"
+    },
+    "p2p_zero_physical_rejected": {
+      "equal": "0000000080410116",
+      "tls_errno_equal": 22
+    },
+    "p2p_reserved_vport_rejected": {
+      "equal": "000000008041010d",
+      "tls_errno_equal": 13
+    },
+    "p2p_left_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "p2p_right_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "p2p_compact_bind_name": {
+      "equal": "0000000000000000"
+    },
+    "p2p_duplicate_vport_rejected": {
+      "equal": "0000000080410130",
+      "tls_errno_equal": 48
+    },
+    "close_p2p_reject": {
+      "equal": "0000000000000000"
+    },
+    "p2p_auto_bind": {
+      "equal": "0000000000000000"
+    },
+    "p2p_auto_vport_range": {
+      "integer_range": [
+        32768,
+        39999
+      ]
+    },
+    "close_p2p_auto": {
+      "equal": "0000000000000000"
+    },
+    "p2p_epoll_create": {
+      "integer_range": [
+        0,
+        2147483647
+      ]
+    },
+    "p2p_epoll_add_left": {
+      "equal": "0000000000000000"
+    },
+    "p2p_epoll_add_right": {
+      "equal": "0000000000000000"
+    },
+    "p2p_wire_to_left": {
+      "equal": "000000000000000e"
+    },
+    "p2p_epoll_only_left_u64": {
+      "equal": "8877665544332211"
+    },
+    "p2p_right_empty": {
+      "equal": "0000000080410123",
+      "tls_errno_equal": 35
+    },
+    "p2p_left_payload": {
+      "equal": "0000000000000008"
+    },
+    "p2p_left_source": {
+      "equal": "0000000000001234"
+    },
+    "p2p_wire_to_right": {
+      "equal": "000000000000000e"
+    },
+    "p2p_epoll_only_right_u64": {
+      "equal": "1122334455667788"
+    },
+    "p2p_right_payload": {
+      "equal": "0000000000000008"
+    },
+    "p2p_right_source": {
+      "equal": "0000000000001234"
+    },
+    "p2p_wide_send": {
+      "equal": "0000000000000008"
+    },
+    "p2p_wide_wire_bytes": {
+      "equal": "000000000000000e"
+    },
+    "p2p_compact_send": {
+      "equal": "0000000000000008"
+    },
+    "p2p_compact_wire_bytes": {
+      "equal": "000000000000000c"
+    },
+    "p2p_unknown_send": {
+      "equal": "000000000000000e"
+    },
+    "p2p_unknown_raw_udp": {
+      "equal": "000000000000000e"
+    },
+    "p2p_plain_udp_send": {
+      "equal": "0000000000000008"
+    },
+    "p2p_plain_udp_payload": {
+      "equal": "0000000000000008"
+    },
+    "close_p2p_left": {
+      "equal": "0000000000000000"
+    },
+    "p2p_right_after_left_close_send": {
+      "equal": "000000000000000e"
+    },
+    "p2p_right_after_left_close_ready": {
+      "equal": "1122334455667788"
+    },
+    "p2p_right_after_left_close_payload": {
+      "equal": "0000000000000008"
+    },
+    "p2p_epoll_destroy": {
+      "equal": "0000000000000000"
+    },
+    "close_udp_rx": {
+      "equal": "0000000000000000"
+    },
+    "close_udp_tx": {
+      "equal": "0000000000000000"
+    },
+    "close_tcp_listener": {
+      "equal": "0000000000000000"
+    },
+    "close_tcp_client": {
+      "equal": "0000000000000000"
+    },
+    "close_tcp_peer": {
+      "equal": "0000000000000000"
+    },
+    "close_p2p_right": {
+      "equal": "0000000000000000"
+    },
+    "close_p2p_compact": {
+      "equal": "0000000000000000"
+    },
+    "term": {
+      "equal": "0000000000000000"
+    },
+    "complete": {
+      "equal": "0000000000000059"
+    }
+  },
+  "progress": [
+    {
+      "line": "WAIT udp",
+      "after_pass": "errno_location"
+    },
+    {
+      "line": "WAIT tcp",
+      "after_pass": "epoll_destroy"
+    },
+    {
+      "line": "WAIT p2p",
+      "after_pass": "tcp_echo_payload"
+    }
+  ],
+  "wire_oracles": {
+    "to_left": "ff831234111100763268ff4e4554",
+    "to_right": "ff831234222200763268ff4e4554",
+    "unknown": "ff831234333300763268ff4e4554",
+    "sent_wide": "ff831111333300763268ff4e4554",
+    "sent_compact": "ffc3121100763268ff4e4554"
+  }
+}
