@@ -18,6 +18,13 @@ guest memory UID immediately hides that UID while internal leases keep its CPU
 memory and GPU mapping alive. The final lease releases that storage. Permission
 queries alone are snapshots and do not provide this ownership guarantee.
 
+Sysmem preserves natural block alignment from the least-significant set bit of
+the requested size, as in the pinned Vita3K provider, together with the memory
+type minimum and any explicit alignment. In particular, a three MiB allocation
+starts on a MiB boundary. Main physically contiguous memory uses a MiB minimum.
+This lets codec pools satisfy their callers' aligned suballocations within the
+declared pool capacity; allocation never extends past that capacity.
+
 Internal decoder leases pin individual allocations. Free and close reject an
 allocation or pool with a live lease; failed shutdown retains all pools. Decoder
 shutdown must release those leases before codec-engine shutdown, followed by

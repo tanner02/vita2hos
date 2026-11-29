@@ -79,6 +79,9 @@ EXPORT(SceSysmem, 0xB9D5EBDE, SceUID, sceKernelAllocMemBlock, const char *name,
 
     if (type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW)
         alignment = 256 * 1024;
+    else if (type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW ||
+             type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW)
+        alignment = 1024 * 1024;
     else
         alignment = 4 * 1024;
 
@@ -94,6 +97,12 @@ EXPORT(SceSysmem, 0xB9D5EBDE, SceUID, sceKernelAllocMemBlock, const char *name,
             alignment = MAX2(alignment, opt->alignment);
         }
     }
+
+    /* Pinned Vita3K Sysmem also preserves the size's least-significant set bit
+     * as natural alignment. For example, a 3 MiB block starts on a MiB
+     * boundary even without an explicit alignment option. Codec suballocators
+     * rely on this when budgeting workspace plus aligned frame storage. */
+    alignment = MAX2(alignment, size & (0u - size));
 
     const size_t padding = (size_t)alignment - 1;
     if (SIZE_MAX - (size_t)size < padding)

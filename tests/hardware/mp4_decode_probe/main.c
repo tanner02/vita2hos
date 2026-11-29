@@ -178,10 +178,10 @@ int module_start(unsigned argc,const void *argv)
     rc=sceVideodecQueryMemSize(CODEC,&config,&amount.size);
     REQUIRE("library_query",!rc && amount.size && amount.size<=65536 && !(amount.size&255) && amount.before==CANARY && amount.after==CANARY,0);
     workspace_bytes=amount.size;frame_bytes=memory.frameMemSize;
-    SceKernelAllocMemBlockOpt options={.size=sizeof(options),.attr=SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT,.alignment=1U<<20};
-    backing=sceKernelAllocMemBlock("owned legacy AVC",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,10U<<20,&options);
+    /* No explicit alignment: a 10 MiB size has 2 MiB natural alignment. */
+    backing=sceKernelAllocMemBlock("owned legacy AVC",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,10U<<20,NULL);
     REQUIRE("backing_alloc",backing>0,0);
-    void *base=NULL;rc=sceKernelGetMemBlockBase(backing,&base);REQUIRE("backing_base",!rc && base && !((uintptr_t)base&((1U<<20)-1)),0);
+    void *base=NULL;rc=sceKernelGetMemBlockBase(backing,&base);REQUIRE("backing_base",!rc && base && !((uintptr_t)base&((2U<<20)-1)),0);
     pool=sceCodecEngineOpenUnmapMemBlock(base,10U<<20);REQUIRE("pool_open",pool>0,0);
     workspace_raw=sceCodecEngineAllocMemoryFromUnmapMemBlock(pool,workspace_bytes+512,256);
     REQUIRE("workspace_alloc",workspace_raw && !((uintptr_t)workspace_raw&255),0);

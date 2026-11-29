@@ -58,10 +58,36 @@ static void span_lifetime(void)
     assert(!SceSysmem_finish());
 }
 
+static void natural_alignment(void)
+{
+    const SceKernelMemBlockType types[]={SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+        SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+        SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW,SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW};
+    for(unsigned i=0;i<sizeof(types)/sizeof(types[0]);++i) {
+        void *base=NULL;
+        SceUID uid=sceKernelAllocMemBlock("natural",types[i],3U<<20,NULL);
+        assert(uid>0 && !sceKernelGetMemBlockBase(uid,&base));
+        assert(!((uintptr_t)base&((1U<<20)-1)) && mapped_size==(3U<<20));
+        assert(!sceKernelFreeMemBlock(uid) && !live_mappings);
+    }
+    const uint32_t sizes[]={4096,3*4096,65536,3*65536,1U<<20,3U<<20};
+    for(unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);++i) {
+        SceKernelAllocMemBlockOpt opt={.size=sizeof(opt),.attr=SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT,.alignment=4096};
+        void *base=NULL;
+        SceUID uid=sceKernelAllocMemBlock("size alignment",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,sizes[i],&opt);
+        assert(uid>0 && !sceKernelGetMemBlockBase(uid,&base));
+        assert(!((uintptr_t)base&((sizes[i]&(0u-sizes[i]))-1)));
+        assert(mapped_size==sizes[i] && !sceKernelFreeMemBlock(uid) && !live_mappings);
+    }
+    assert((uint32_t)sceKernelAllocMemBlock("physical too small",SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW,4096,NULL)==SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+    assert((uint32_t)sceKernelAllocMemBlock("physical uncached too small",SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,4096,NULL)==SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+}
+
 int main(void)
 {
     void *base;
     assert(SceSysmem_init(NULL) == 0);
+    natural_alignment();
     assert((uint32_t)sceKernelFreeMemBlock(-1) == SCE_KERNEL_ERROR_INVALID_UID);
     assert((uint32_t)sceKernelGetMemBlockBase(-1, &base) == SCE_KERNEL_ERROR_INVALID_UID);
     assert((uint32_t)sceKernelAllocMemBlock("zero", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, 0, NULL) ==

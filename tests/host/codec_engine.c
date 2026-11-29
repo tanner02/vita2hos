@@ -31,8 +31,7 @@ void dkMemBlockDestroy(DkMemBlock p)
 {assert(p && atomic_fetch_sub(&mappings,1));free(p);}
 static SceUID backing(void **base)
 {
-    SceKernelAllocMemBlockOpt options={.size=sizeof(options),.attr=SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT,.alignment=1U<<20};
-    SceUID uid=sceKernelAllocMemBlock("codec test",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,3U<<20,&options);
+    SceUID uid=sceKernelAllocMemBlock("codec test",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,3U<<20,NULL);
     assert(uid>0 && !sceKernelGetMemBlockBase(uid,base));return uid;
 }
 static pthread_barrier_t ready,proceed;
@@ -58,6 +57,18 @@ static void *worker(void *opaque)
 int main(void)
 {
     assert(!SceSysmem_init(NULL) && !SceCodecEngine_init());
+    /* A caller budgets a 3 MiB pool for YUV conversion plus two references.
+     * No explicit Sysmem option: natural alignment must leave room for the
+     * subsequent MiB-aligned allocation inside the declared capacity. */
+    void *natural_base;SceUID natural_memory=backing(&natural_base);
+    SceUID natural_pool=sceCodecEngineOpenUnmapMemBlock(natural_base,3U<<20);assert(natural_pool>0);
+    void *workspace=sceCodecEngineAllocMemoryFromUnmapMemBlock(natural_pool,960*544*3/2,1U<<18);
+    void *pictures=sceCodecEngineAllocMemoryFromUnmapMemBlock(natural_pool,960*544*3,1U<<20);
+    assert(workspace==natural_base && pictures==(unsigned char *)natural_base+(1U<<20));
+    assert((uintptr_t)pictures+960*544*3<=(uintptr_t)natural_base+(3U<<20));
+    assert(!sceCodecEngineFreeMemoryFromUnmapMemBlock(natural_pool,workspace));
+    assert(!sceCodecEngineFreeMemoryFromUnmapMemBlock(natural_pool,pictures));
+    assert(!sceCodecEngineCloseUnmapMemBlock(natural_pool) && !sceKernelFreeMemBlock(natural_memory));
     assert(SceCodecEngine_init()==-1);
     assert(module_get_func_export(0x469ab062,0xf0b4c892)==(void *)sceCodecEngineOpenUnmapMemBlock);
     assert(module_get_func_export(0x469ab062,0x95ea3b3e)==(void *)sceCodecEngineCloseUnmapMemBlock);
