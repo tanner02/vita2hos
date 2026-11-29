@@ -102,6 +102,7 @@ add_executable(vita2hos
     source/codec_pool.c
     source/gxm_shader_identity.c
     source/gxm_shader_input_capture.c
+    source/gxm_draw_capture.c
     source/gxm_compiled_cache.c
     source/gxm_cache_async.c
     source/gxm_cache_async_probe.c

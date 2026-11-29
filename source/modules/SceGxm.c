@@ -27,6 +27,7 @@
 #include "gxm/fragment_control.h"
 #include "gxm/uniform_staging.h"
 #include "gxm/blend.h"
+#include "gxm/draw_capture.h"
 #include "gxm/shader_code.h"
 #include "gxm/program_registry.h"
 #include "gxm/program_ref.h"
@@ -159,6 +160,7 @@ typedef struct SceGxmVertexProgram {
     SceGxmVertexStream *streams;
     unsigned int streamCount;
     DkShader dk_shader;
+    char captured_identity[40];
 } SceGxmVertexProgram;
 
 typedef struct SceGxmFragmentProgram {
@@ -172,6 +174,7 @@ typedef struct SceGxmFragmentProgram {
     SceGxmBlendInfo blendInfo;
     GxmBlendState blend;
     DkShader dk_shader;
+    char captured_identity[40];
 } SceGxmFragmentProgram;
 
 typedef struct SceGxmRenderTarget {
@@ -576,8 +579,10 @@ EXPORT(SceGxm, 0xF103AF8A, int, sceGxmShaderPatcherUnregisterProgram,
 
 static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipeline_stage stage,
                             const char *prefix,
-                            const SceGxmVertexAttribute *attributes, unsigned int attributeCount)
+                            const SceGxmVertexAttribute *attributes, unsigned int attributeCount,
+                            char captured_identity[40])
 {
+    memset(captured_identity,0,40);
     bool ret;
     char *glsl = NULL;
     char *identity = NULL;
@@ -597,6 +602,7 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
                 identity=gxm_shader_identity(program,block->size-offset,prefix,attributes,attributeCount);
         }
     }
+    if(identity && gxm_draw_capture_active())gxm_draw_capture_hash_identity(identity,captured_identity);
     bool cache_hit=identity && gxm_compiled_cache_load(gxm_translation_cache_revision,
         (uint32_t)stage,identity,&compiled,&shader_size);
     uint64_t cache_ticks=armGetSystemTick()-cache_start;
@@ -760,7 +766,7 @@ EXPORT(SceGxm, 0xB7BBA6D5, int, sceGxmShaderPatcherCreateVertexProgram,
     failure_phase = "translation";
     ret = translate_shader(&vertex_program->dk_shader, programId->programHeader,
                            pipeline_stage_vertex, "vert",
-                           attributes, attributeCount);
+                           attributes, attributeCount,vertex_program->captured_identity);
     if (ret != 0)
         goto fail;
 
@@ -839,7 +845,7 @@ EXPORT(SceGxm, 0x4ED2E49D, int, sceGxmShaderPatcherCreateFragmentProgram,
     }
     ret = translate_shader(&fragment_program->dk_shader, programId->programHeader,
                            pipeline_stage_fragment, "frag",
-                           NULL, 0);
+                           NULL, 0,fragment_program->captured_identity);
     if (ret != 0) {
         free(fragment_program);
         return shader_creation_error("fragment", "translation", programId, ret);
@@ -2262,7 +2268,7 @@ EXPORT(SceGxm, 0xEA0FC310, int, sceGxmSetFragmentUniformBuffer, SceGxmContext *c
 
 static int stage_uniforms(SceGxmContext *context, DkStage stage,
                           const GxmUniformLayout *layout, const void *default_buffer,
-                          const void *const named_buffers[SCE_GXM_MAX_UNIFORM_BUFFERS])
+                          const void *const named_buffers[SCE_GXM_MAX_UNIFORM_BUFFERS],DkMemBlock *captured)
 {
     GxmUniformSource sources[GXM_UNIFORM_LAYOUT_SLOTS] = {0};
     for (unsigned i = 0; i < GXM_UNIFORM_LAYOUT_SLOTS; ++i) {
@@ -2284,10 +2290,11 @@ static int stage_uniforms(SceGxmContext *context, DkStage stage,
     if (ret) return ret;
     dkCmdBufBindStorageBuffer(context->cmdbuf, stage, stage == DkStage_Vertex ? 0 : 1,
                               snapshot ? dkMemBlockGetGpuAddr(snapshot) : 0, layout->size);
+    *captured=snapshot;
     return 0;
 }
 
-static int context_flush_dirty_state(SceGxmContext *context)
+static int context_flush_dirty_state(SceGxmContext *context,DkMemBlock snapshots[2])
 {
     if (context->state.dirty.bit.viewport)
         set_vita3k_gxm_uniform_blocks(context,
@@ -2428,11 +2435,11 @@ static int context_flush_dirty_state(SceGxmContext *context)
     uint64_t uniform_start=armGetSystemTick();
     int ret = stage_uniforms(context, DkStage_Vertex, &vertex_program->uniform_layout,
                              context->state.vertex_default_uniform.cpu_addr,
-                             context->state.vertex_uniform_buffers);
+                             context->state.vertex_uniform_buffers,&snapshots[0]);
     if (ret) return ret;
     ret = stage_uniforms(context, DkStage_Fragment, &fragment_program->uniform_layout,
                          context->state.fragment_default_uniform.cpu_addr,
-                         context->state.fragment_uniform_buffers);
+                         context->state.fragment_uniform_buffers,&snapshots[1]);
     context->timing.uniforms+=armGetSystemTick()-uniform_start;
     if (ret) return ret;
     context->state.vertex_default_uniform.allocated = false;
@@ -2443,6 +2450,57 @@ static int context_flush_dirty_state(SceGxmContext *context)
     return 0;
 }
 
+static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
+    const DkMemBlock snapshots[2],const DkScissor *scissors,unsigned scissor_count)
+{
+    if(!gxm_draw_capture_active() || scissor_count>4)return;
+    GxmDrawCaptureState s={0};
+    const SceGxmVertexProgram *vp=context->state.vertex_program;
+    const SceGxmFragmentProgram *fp=context->state.fragment_program;
+    s.context=(uintptr_t)context;s.target=(uintptr_t)context->state.render_target;
+    s.vertex_program=(uintptr_t)vp->program;s.fragment_program=(uintptr_t)fp->program;
+    memcpy(s.vertex_identity,vp->captured_identity,sizeof(s.vertex_identity));
+    memcpy(s.fragment_identity,fp->captured_identity,sizeof(s.fragment_identity));
+    const SceGxmBlendInfo *b=&fp->blendInfo;
+    uint32_t blend[]={b->colorMask,b->colorFunc,b->alphaFunc,b->colorSrc,b->colorDst,b->alphaSrc,b->alphaDst};
+    memcpy(s.blend,blend,sizeof(blend));s.blend_enabled=fp->blend.enabled;
+    const DkBlendState *n=&context->state.blend;
+    uint32_t native[]={n->colorBlendOp,n->alphaBlendOp,n->srcColorBlendFactor,n->dstColorBlendFactor,n->srcAlphaBlendFactor,n->dstAlphaBlendFactor};
+    memcpy(s.native_blend,native,sizeof(native));
+#define COPY_NATIVE(member,source,index) \
+    static_assert(sizeof(context->state.source)<=sizeof(s.member),"Capture SDK state buffer too small"); \
+    memcpy(s.member,&context->state.source,sizeof(context->state.source));s.native_sizes[index]=sizeof(context->state.source)
+    COPY_NATIVE(native_color,color,0);COPY_NATIVE(native_color_write,color_write,1);
+    COPY_NATIVE(native_depth,depth_stencil,2);COPY_NATIVE(native_rasterizer,rasterizer,3);
+#undef COPY_NATIVE
+    const GxmViewportState *v=&context->state.viewport;
+    float values[]={v->x_offset,v->x_scale,v->y_offset,v->y_scale,v->z_offset,v->z_scale};
+    memcpy(s.viewport,values,sizeof(values));
+    s.viewport_flags=(unsigned)v->configured|((unsigned)v->disabled<<1)|
+        ((unsigned)gxm_color_surface_enabled(context->state.color_surface)<<2);
+    s.width=context->state.color_surface?context->state.color_surface->width:context->state.render_target->params.width;
+    s.height=context->state.color_surface?context->state.color_surface->height:context->state.render_target->params.height;
+    s.front_disabled=context->state.fragment_control.front_disabled;s.back_disabled=context->state.fragment_control.back_disabled;
+    s.two_sided=context->state.two_sided_mode;s.used_textures=context->state.used_textures;
+    s.expected_textures=((uint32_t)vp->texture_mask<<16)|fp->texture_mask;
+    for(unsigned i=0;i<32;++i)if((s.used_textures|s.expected_textures)&(1U<<i)) {
+        memcpy(s.textures[i],&context->state.textures[i],sizeof(s.textures[i]));
+        GxmTextureMipChain chain={0};int status=gxm_texture_get_mip_chain(&context->state.textures[i],&chain);
+        s.texture_layouts[i][0]=(uint32_t)status;
+        if(!status && chain.count) {
+            const GxmTextureLayout *l=&chain.levels[0];
+            uint32_t layout[]={0,l->format,l->swizzle[0],l->swizzle[1],l->swizzle[2],l->swizzle[3],l->width,l->height,chain.source_size,chain.count};
+            memcpy(s.texture_layouts[i],layout,sizeof(layout));
+        }
+    }
+    memcpy(s.yuv_profiles,context->state.yuv_profiles,sizeof(s.yuv_profiles));s.stream_count=vp->streamCount;
+    for(unsigned i=0;i<vp->streamCount && i<16;++i){s.strides[i]=vp->streams[i].stride;s.index_sources[i]=vp->streams[i].indexSource;}
+    s.scissor_count=scissor_count;
+    for(unsigned i=0;i<scissor_count;++i){uint32_t rect[]={scissors[i].x,scissors[i].y,scissors[i].width,scissors[i].height};memcpy(s.scissors[i],rect,sizeof(rect));}
+    s.vertex_layout=vp->uniform_layout;s.fragment_layout=fp->uniform_layout;
+    gxm_draw_capture_record(&s,call,snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL,s.vertex_layout.size,
+        snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL,s.fragment_layout.size);
+}
 static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
                         SceGxmIndexFormat indexType, const void *indexData,
                         unsigned int indexCount, unsigned int instances)
@@ -2484,7 +2542,8 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
     if (ret != 0)
         return ret;
 
-    ret = context_flush_dirty_state(context);
+    DkMemBlock snapshots[2]={0};uint32_t dirty=context->state.dirty.raw;
+    ret = context_flush_dirty_state(context,snapshots);
     if (ret != 0)
         return ret;
 
@@ -2498,6 +2557,7 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
         dkCmdBufSetScissors(context->cmdbuf, 0, &scissors[i], 1);
         dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
     }
+    if(scissor_count){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count);}
     context->timing.draws++;
 
     return 0;

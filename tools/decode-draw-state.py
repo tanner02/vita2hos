@@ -1,0 +1,95 @@
+"""Decode a bounded V2GXD001 draw-state record; no shader/GPU execution."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import struct
+
+METADATA_SIZE, PREFIX_LIMIT = 2600, 65536
+MAX_SIZE = 60 + METADATA_SIZE + 2 * PREFIX_LIMIT
+
+
+def decode(raw):
+    if not 60 <= len(raw) <= MAX_SIZE:
+        raise ValueError("Invalid record size")
+    magic, epoch, index, size, vf, ff, vs, fs, *call = struct.unpack_from("<8sQ11I", raw)
+    if magic != b"V2GXD001" or index >= 128 or size != METADATA_SIZE:
+        raise ValueError("Invalid record header")
+    if vs != min(vf, PREFIX_LIMIT) or fs != min(ff, PREFIX_LIMIT) or len(raw) != 60 + size + vs + fs:
+        raise ValueError("Incomplete or inconsistent uniform prefixes")
+    metadata = raw[60:60 + size]
+    cursor = 0
+
+    def words(count):
+        nonlocal cursor
+        values = list(struct.unpack_from("<" + "I" * count, metadata, cursor))
+        cursor += count * 4
+        return values
+
+    result = dict(zip(["context", "target", "vertex_program", "fragment_program"], words(4)))
+    for name in ["vertex_identity", "fragment_identity"]:
+        text = metadata[cursor:cursor + 40]
+        cursor += 40
+        if text != bytes(40) and not re.fullmatch(rb"[0-9a-f]{40}", text):
+            raise ValueError("Invalid creation-time identity")
+        result[name] = text.decode("ascii") if text != bytes(40) else None
+    result["blend"] = dict(zip(["mask", "color_func", "alpha_func", "color_src", "color_dst", "alpha_src", "alpha_dst"], words(7)))
+    result["native_blend"] = words(6)
+    native = {name: words(8) for name in ["color", "color_write", "depth", "rasterizer"]}
+    sizes = words(4)
+    if any(n > 32 for n in sizes):
+        raise ValueError("Invalid opaque SDK state size")
+    result["native_state"] = {name: struct.pack("<8I", *values)[:n].hex()
+                              for (name, values), n in zip(native.items(), sizes)}
+    result["blend_enabled"] = words(1)[0]
+    result["viewport_words"] = words(6)
+    result["viewport"] = [x if math.isfinite(x) else None
+                          for x in struct.unpack("<6f", struct.pack("<6I", *result["viewport_words"]))]
+    result.update(zip(["viewport_flags", "width", "height", "front_disabled", "back_disabled", "two_sided"], words(6)))
+    result["used_textures"], result["expected_textures"] = words(2)
+    descriptors = [words(4) for _ in range(32)]
+    layouts = [words(10) for _ in range(32)]
+    result["textures"] = [{"slot": i, "descriptor": descriptors[i], "layout": layouts[i]}
+                          for i in range(32) if (result["used_textures"] | result["expected_textures"]) & (1 << i)]
+    result["yuv_profiles"] = words(2)
+    stream_count = words(1)[0]
+    strides, sources = words(16), words(16)
+    result["streams"] = [{"stride": a, "index_source": b} for a, b in zip(strides, sources)][:stream_count]
+    scissor_count = words(1)[0]
+    scissors = [words(4) for _ in range(4)]
+    if stream_count > 16 or scissor_count > 4:
+        raise ValueError("Invalid stream/scissor counts")
+    result["scissors"] = scissors[:scissor_count]
+    for stage, full, saved in [("vertex", vf, vs), ("fragment", ff, fs)]:
+        lengths, offsets, total = words(15), words(15), words(1)[0]
+        if total != full or any(n and offset + n > total for n, offset in zip(lengths, offsets)):
+            raise ValueError("Uniform layout exceeds its staged allocation")
+        result[stage + "_uniforms"] = {"size": total, "saved": saved, "truncated": saved < total,
+                                      "lengths": lengths, "offsets": offsets}
+    if cursor != METADATA_SIZE:
+        raise ValueError("Unknown metadata layout")
+    result.update(epoch=f"{epoch:016x}", index=index,
+                  call=dict(zip(["primitive", "index_format", "index_count", "instances", "dirty_before_flush"], call)),
+                  record_sha256=hashlib.sha256(raw).hexdigest(), metadata_sha256=hashlib.sha256(metadata).hexdigest(),
+                  scope="First occurrence of selected CPU pipeline state; no GPU-state readback or texture pixels")
+    return result, raw[60 + size:60 + size + vs], raw[60 + size + vs:]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("record", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    with args.record.open("rb") as source:
+        metadata, vertex, fragment = decode(source.read(MAX_SIZE + 1))
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / "state.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    (args.output / "vertex-uniforms.bin").write_bytes(vertex)
+    (args.output / "fragment-uniforms.bin").write_bytes(fragment)
+    print(json.dumps(metadata, indent=2))
+
+
+if __name__ == "__main__":
+    main()

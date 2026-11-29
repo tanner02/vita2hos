@@ -1,0 +1,28 @@
+#ifndef GXM_DRAW_CAPTURE_H
+#define GXM_DRAW_CAPTURE_H
+#include <stdbool.h>
+#include <stdint.h>
+#include "gxm/uniform_layout.h"
+
+#define GXM_DRAW_CAPTURE_METADATA_SIZE 2600U
+typedef struct {
+    uint32_t context,target,vertex_program,fragment_program;
+    char vertex_identity[40],fragment_identity[40]; /* Zero or exact lower-case SHA1. */
+    uint32_t blend[7],native_blend[6];
+    uint32_t native_color[8],native_color_write[8],native_depth[8],native_rasterizer[8];
+    uint32_t native_sizes[4],blend_enabled;
+    uint32_t viewport[6],viewport_flags,width,height,front_disabled,back_disabled,two_sided;
+    uint32_t used_textures,expected_textures,textures[32][4],texture_layouts[32][10],yuv_profiles[2];
+    uint32_t stream_count,strides[16],index_sources[16];
+    uint32_t scissor_count,scissors[4][4];
+    GxmUniformLayout vertex_layout,fragment_layout;
+} GxmDrawCaptureState;
+
+bool gxm_draw_capture_active(void);
+void gxm_draw_capture_hash_identity(const char *,char output[40]);
+/* First occurrence of each metadata state only. Uniform values and draw counts
+ * do not participate in deduplication. Captures are optional and never mutate
+ * the supplied state or GPU-owned staging buffers. Texture pixels are omitted. */
+void gxm_draw_capture_record(const GxmDrawCaptureState *,const uint32_t call[5],
+    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size);
+#endif
