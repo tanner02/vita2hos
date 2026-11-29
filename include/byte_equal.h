@@ -16,6 +16,13 @@ static inline bool v2h_bytes_equal(const void *left,const void *right,size_t siz
     const unsigned char *a=left,*b=right;
 #if defined(__ARM_NEON)
     while(size>=64) {
+        /* Hint only within the caller's readable span. Streaming comparisons
+         * exceed L2 for large texture snapshots; uncached mappings may ignore
+         * the hint. Equality still checks every byte below. */
+        if(size>1024) {
+            __builtin_prefetch(a+1024,0,0);
+            __builtin_prefetch(b+1024,0,0);
+        }
         uint8x16_t d0=veorq_u8(vld1q_u8(a),vld1q_u8(b));
         uint8x16_t d1=veorq_u8(vld1q_u8(a+16),vld1q_u8(b+16));
         uint8x16_t d2=veorq_u8(vld1q_u8(a+32),vld1q_u8(b+32));
