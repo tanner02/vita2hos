@@ -48,7 +48,7 @@ does not shrink another socket's backing buffer. Destination/source ancillary
 IP metadata allows wildcard and specific local addresses to share a port.
 When the native metadata option is unavailable, only identical local addresses
 share an endpoint. This fallback does not provide wildcard/specific address
-coexistence. Native capabilities still require an owned Switch P2P test.
+coexistence. The owned Switch test below verifies the native ancillary path.
 
 The ARM32 client explicitly marshals Horizon's ancillary IPv4 records with a
 16-byte padded header, 20-byte record length and 24-byte padded space. The SDK
@@ -59,7 +59,7 @@ copies control bytes unchanged, while its CMSG macros align using the client's
 and [header](https://github.com/switchbrew/libnx/blob/34f912a264724258699fe18b3751c26e62dec9bc/nx/external/bsd/include/sys/socket.h).
 Absent destination metadata remains unknown rather than inheriting another
 socket's specific local address. The first uncorrected Switch probe failed
-UDP send with EINVAL; the corrected boundary still needs native verification.
+UDP send with EINVAL; subsequent native verification is recorded below.
 
 The next owned attempt reached a successful message-service response but
 crashed in the SDK decoder: an ARM32 LDRD loaded an eight-byte packed length
@@ -68,8 +68,8 @@ and the raw BSD message service for owned endpoints, preserving the native
 socket device and its error translation. The serialized iovec length at byte25
 never becomes an aligned integer pointer. A reusable endpoint workspace avoids
 allocating a fresh message buffer for every poll or packet. Host codec/native
-client tests cover the exact records and errors; this replacement still needs
-the owned Switch test.
+client tests cover the exact records and errors; the owned Switch result below
+verifies the replacement against the real message service.
 
 The default user-game virtual-port allocation branch uses32768..39999; explicit
 virtual ports at or above32768 require privileged-provider behavior, which is
@@ -92,3 +92,14 @@ and Term. Its fresh report SHA256 was
 `569269ffe762f86f3ea7af31fe886b91a6e9988c72f965811640d6d33c5f087a`.
 The runtime reported normal exit0 and HOME showed the title closed. This does
 not establish P2P routing, external connectivity, callback support or gameplay.
+
+At runtime commit `ec9383a`, the expanded owned Switch probe passed all 89
+ordered checks. It retained the earlier UDP/TCP coverage and verified shared
+physical ports, separate wildcard/specific-address virtual sockets, per-socket
+readiness and full64-bit user data, source virtual ports, literal compact/wide
+wire bytes, ordinary UDP fallback, bind errors, automatic virtual ports and
+surviving-peer operation after close. Its fresh report SHA256 was
+`83f05e0f8a9c7f79d6e0dc9973fb08a814f22d7bc370abeb0bb9e897fa526e01`.
+The runtime returned0 and HOME showed the title closed. The SDK's unsafe message
+serializer/decoder were absent from the linked image. This is owned loopback
+evidence, with the unfinished protocols and connectivity limits listed above.
