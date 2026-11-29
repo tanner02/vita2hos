@@ -812,3 +812,16 @@ from best-effort UDP, not displayed or gameplay FPS. The old records prove
 Open success only, so preparation and decode need the added trace before
 attributing the black screen to a particular stage. Shader binary cache hits
 were observed without misses, while GLSL translation still ran during startup.
+
+
+Raw file-callback diagnostics now forward the original open/close/read/size
+functions and object unchanged through a retained owner proxy. The bounded
+records include source size, read offset, requested count, raw returned count,
+destination and callback/object addresses. No payload bytes are recorded and
+no callback result is reinterpreted or retried by the proxy. This distinguishes
+callback I/O errors from later container validation failures while preserving
+64-bit callback arguments/results, copied tables and exactly-once close.
+The d6ce52b game trace narrowed the failure to preparation: handle one reports
+MP4_SESSION_IO_ERROR, handle two MP4_SESSION_INVALID, with no AVC API records.
+Raw callback results are the next required evidence; Open success alone does
+not establish a playable source.

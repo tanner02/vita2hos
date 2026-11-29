@@ -17,7 +17,8 @@
 #define MP4_FILES 16
 #define MP4_PATH 1024
 #define MP4_UNIT_BYTES (16u<<20)
-enum {TRACE_START,TRACE_INFO,TRACE_ENABLE,TRACE_RESET,TRACE_JUMP,TRACE_UNIT,TRACE_REF2,TRACE_REF3,TRACE_DATA,TRACE_CLOSE,TRACE_OPS};
+enum {TRACE_START,TRACE_INFO,TRACE_ENABLE,TRACE_RESET,TRACE_JUMP,TRACE_UNIT,TRACE_REF2,TRACE_REF3,TRACE_DATA,TRACE_CLOSE,
+      TRACE_FILE_OPEN,TRACE_FILE_CLOSE,TRACE_FILE_READ,TRACE_FILE_SIZE,TRACE_OPS};
 typedef struct Mp4UnitBuffer {struct Mp4UnitBuffer *next;void *data;} Mp4UnitBuffer;
 typedef struct {
     uint32_t configuration[4];
@@ -91,6 +92,35 @@ static uint64_t default_size(void *object)
 {
     Mp4File *f=object;SceIoStat info;
     return sceIoGetstatByFd(f->fd,&info)<0 || info.st_size<0?0:(uint64_t)info.st_size;
+}
+/* Preserve the guest callback ABI and object unchanged. This boundary records
+ * raw I/O outcomes; it does not retry, reinterpret or suppress failures. */
+static int mp4_source_open(void *object,const char *path)
+{
+    Mp4File *f=object;int result=f->file.open(f->file.objectPointer,path);
+    if(trace_file(f,TRACE_FILE_OPEN,result<0?-1:0))media_probe_record("MP4_FILE_OPEN_RESULT path=%.192s result=%d",f->path,result);
+    return result;
+}
+static int mp4_source_close(void *object)
+{
+    Mp4File *f=object;int result=f->file.close(f->file.objectPointer);
+    if(trace_file(f,TRACE_FILE_CLOSE,result<0?-1:0))media_probe_record("MP4_FILE_CLOSE_RESULT result=%d",result);
+    return result;
+}
+static int mp4_source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
+{
+    Mp4File *f=object;int result=f->file.readOffset(f->file.objectPointer,data,offset,size);
+    int event=result<0 || (uint32_t)result>size?-1:result==0?1:0;
+    if(trace_file(f,TRACE_FILE_READ,event))media_probe_record("MP4_FILE_READ_RESULT offset=%" PRIu64 " requested=%" PRIu32
+        " result=%d destination=0x%08" PRIxPTR " callback=0x%08" PRIxPTR " object=0x%08" PRIxPTR,
+        offset,size,result,(uintptr_t)data,(uintptr_t)f->file.readOffset,(uintptr_t)f->file.objectPointer);
+    return result;
+}
+static uint64_t mp4_source_size(void *object)
+{
+    Mp4File *f=object;uint64_t result=f->file.size(f->file.objectPointer);
+    if(trace_file(f,TRACE_FILE_SIZE,0))media_probe_record("MP4_FILE_SIZE_RESULT bytes=%" PRIu64,result);
+    return result;
 }
 static void *guest_allocate(void *object,uint32_t alignment,uint32_t size)
 {
@@ -187,11 +217,13 @@ static uint32_t open_file(const char *path,const SceAvPlayerFileReplacement *fil
     /* OPENING is invisible to CloseFile. No registry lock is held across
      * file or allocation callbacks, including reentrant guest calls. */
     memcpy(f->path,copy,strlen(copy)+1);memcpy(f->configuration,configuration,sizeof(f->configuration));
-    f->file=io;f->allocator=allocator?a:(Mp4Allocator){NULL,native_allocate,native_deallocate};
+    f->allocator=allocator?a:(Mp4Allocator){NULL,native_allocate,native_deallocate};
     f->custom_allocator=allocator!=NULL;f->fd=-1;
     if(!file)io=(SceAvPlayerFileReplacement){f,default_open,default_close,default_read,default_size};
+    f->file=io;
+    SceAvPlayerFileReplacement observed={f,mp4_source_open,mp4_source_close,mp4_source_read,mp4_source_size};
     Mp4Allocator proxy={f,guest_allocate,guest_deallocate};
-    Mp4SessionResult result=mp4_session_connect_controlled(f->path,&io,&proxy,f->read_control,&f->session);
+    Mp4SessionResult result=mp4_session_connect_controlled(f->path,&observed,&proxy,f->read_control,&f->session);
     media_probe_record("MP4_CONNECT_RESULT handle=0x%08" PRIx32 " path=%.192s session_result=%u custom_io=%u custom_allocator=%u",
         slot->handle,f->path,(unsigned)result,(unsigned)(file!=NULL),(unsigned)f->custom_allocator);
     mutexLock(&files_guard);

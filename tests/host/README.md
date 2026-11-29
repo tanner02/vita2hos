@@ -829,7 +829,7 @@ it never installs or launches. Verify a retrieved report with its verify.py.
 
 Bounded media diagnostics have additional stress coverage: hundreds of MP4
 success/EOF/failure calls retain identical payload/output semantics while
-producing 18 trace records (five unit records, including first failure).
+producing 25 trace records (five unit records, including first failure).
 Two EOF records are permitted inside the initial four-call sample. Two hundred
 successful video memory queries followed by two hundred failures produce only
 five API records and preserve failed-call outputs. Host/ARM32 checks cover
