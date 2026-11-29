@@ -37,14 +37,31 @@ static void *writer(void *opaque)
     for(unsigned i=0;i<300;i++)media_probe_record("ROW thread=%u value=%u",id,i);
     return NULL;
 }
+static void normal_module_cycle(void)
+{
+    assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
+    assert(!sceSysmoduleLoadModule(SCE_SYSMODULE_MP4));
+    assert(!sceSysmoduleLoadModule(SCE_SYSMODULE_MP4));
+    assert(!sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4));
+    const uint32_t nids[]={0xcb91cebc,0xd2871f1c,0xc05dff01,0x05474af0,0x920623c8,
+        0x30e49e4d,0xd5b26179,0x8be0e3d3,0x609e57ad,0x40351e1a,0x96676ba0,
+        0x32a15788,0x40c64dc0,0x20a01112,0xd092a066,0x7b4832fe,0x94e1305d,
+        0xefe299c9,0xa870587f,0xa7c09746,0x6b69f900};
+    for(unsigned i=0;i<sizeof(nids)/sizeof(nids[0]);++i)
+        assert(module_get_func_export(0x8feacabd,nids[i]));
+    assert(!sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4));
+    assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
+    assert(sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
+    assert(!sceSysmoduleLoadModule(SCE_SYSMODULE_MP4));SceSysmodule_finish();
+    assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
+}
 int main(void)
 {
     char dir[]="/tmp/codex-media-probe-XXXXXX";assert(mkdtemp(dir));
     assert(snprintf(flag_path,sizeof(flag_path),"%s/enabled",dir)>0);
     assert(snprintf(report_path,sizeof(report_path),"%s/report.txt",dir)>0);
     assert(!media_probe_active());
-    assert(sceSysmoduleLoadModule(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_FATAL);
-    assert(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_UNLOADED);
+    normal_module_cycle();
     media_probe_record("disabled");assert(access(report_path,F_OK));
     FILE *flag=fopen(flag_path,"wb");assert(flag && !fclose(flag));
     assert(!media_probe_active()); /* sampled once per lifecycle */
@@ -69,7 +86,7 @@ int main(void)
     assert(records==before); /* first-use only, not one record per invocation */
     char output[65536];read_report(output,sizeof(output));
     assert(strstr(output,"SYSMODULE_LOAD id=0x002d result=0x00000000"));
-    assert(strstr(output,"module_presence_only=1 decoder_implemented=0"));
+    assert(strstr(output,"implementation=hle callback_io=1"));
     assert(strstr(output,"MP4_OPEN_RESULT result=0x00000000"));
     assert(strstr(output,"library=0x8feacabd nid=0x05474af0 stub=0x8177bad0"));
     assert(strstr(output,"return_address=0x8153470f r0=0x00000011 r1=0x00000022 r2=0x00000033 r3=0x00000044"));
@@ -84,7 +101,7 @@ int main(void)
     assert(!sceSysmoduleLoadModule(SCE_SYSMODULE_MP4)); /* report IO fails; result unchanged */
     assert(!sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4));
     assert(!rmdir(report_path));assert(!unlink(flag_path));SceSysmodule_finish();
-    assert(!media_probe_active());assert(sceSysmoduleLoadModule(SCE_SYSMODULE_MP4)==(int)SCE_SYSMODULE_ERROR_FATAL);
+    assert(!media_probe_active());normal_module_cycle();assert(access(report_path,F_OK));
     assert(!rmdir(dir));
-    puts("Media probe: opt-in module gate, first-use unsupported error/arguments, bounded concurrent records, IO failure and lifecycle reset passed.");
+    puts("Media probe: normal MP4 availability/all21 exports, opt-in logging, unsupported error/arguments, bounded concurrent records, IO failure and lifecycle reset passed.");
 }

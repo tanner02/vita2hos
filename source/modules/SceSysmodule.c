@@ -11,17 +11,16 @@
 #include "modules/SceSysmodule.h"
 static Mutex sysmodule_lock;
 static bool net_module_loaded,trophy_module_loaded,apputil_module_loaded;
-/* Modules that load as stubs: the guest sees a successful load, and its
- * imports resolve to HLE exports or missing-import stubs as usual.
- * LittleBigPlanet requests this set during boot. */
+/* Resident HLE module availability. Individual exports validate supported
+ * inputs; successful module loading does not promise every platform feature. */
 static bool stub_loaded[SCE_SYSMODULE_JSON + 1];
 static bool stub_loadable_module(SceSysmoduleModuleId id)
 {
     switch(id) {
     case SCE_SYSMODULE_MP4:
-        /* Diagnostic only: pass this gate to capture the first missing media
-         * calls. Import stubs still return NO_FUNC_NID and write no outputs. */
-        return media_probe_active();
+        /* Shared parsing/streaming exports are available independently of
+         * opt-in diagnostic logging. Unsupported inputs still fail in HLE. */
+        return true;
     case SCE_SYSMODULE_HTTPS:          /* 0x04 */
     case SCE_SYSMODULE_NGS:            /* 0x0B: LBP's Audio post-stage aborts
         * startup when this load fails (call chain audited by Codex:
@@ -68,7 +67,7 @@ EXPORT(SceSysmodule,0x79A0160A,int,sceSysmoduleLoadModule,SceSysmoduleModuleId i
     LOG("sceSysmoduleLoadModule id=0x%x result=0x%x",(unsigned)id,result);
     if(id==SCE_SYSMODULE_MP4)
         media_probe_record("SYSMODULE_LOAD id=0x002d result=0x%08x caller=0x%08" PRIxPTR
-            " module_presence_only=1 decoder_implemented=0",(unsigned)result,
+            " implementation=hle callback_io=1",(unsigned)result,
             (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
     return result;
 }

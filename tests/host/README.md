@@ -312,7 +312,7 @@ addresses and allocator returns; callback reentry; file/parse/close failures;
 16-owner limits; simultaneous callers; ID exhaustion; and the teardown guard.
 It also retains an internal packet across guest CloseFile to verify that the
 retired allocator owner survives. Private constructor options and exact Sony
-error codes remain unverified, and normal MP4 module loading stays unavailable.
+error codes remain incompletely verified. MP4 module loading is available in normal mode; unsupported inputs retain their errors.
 
 mp4_box.c tests the allocation-free positional MP4/QuickTime box reader with
 owned byte fixtures, nested bounds, extended and UUID headers, skipped media
@@ -726,15 +726,15 @@ actual delivery, heartbeat counters, the budget, continued input after the budge
 and reset on shutdown/reinitialization. Missing hardware records remain unknown;
 these diagnostics do not prove input reached any specific game state.
 
-The media gate probe is explicit: `/vita2hos/media-probe.enabled` is sampled
-once per sysmodule lifecycle. Only this diagnostic permits MP4 module presence
-to reach missing media calls; it supplies no decoder. The original unsupported
-import result and output/register contracts remain intact. At most 256 first-use
-call/module records per sysmodule lifecycle (512 bytes each) are appended to `media-probe.txt`; report
-IO is best effort and must not change API results. Fresh reports are staged
-before a probe run. The host fixture covers absent/default behavior, loaded and
-unloaded state, raw unsupported arguments/results, first-use suppression,
-concurrent record budgeting, report IO failure and lifecycle reset.
+The media probe is explicit: `/vita2hos/media-probe.enabled` is sampled once
+per sysmodule lifecycle and enables logging only. MP4 loads normally with the
+flag absent, with all 21 implemented exports resolving. Tests cover repeated
+load, loaded/unloaded state, second unload and lifecycle reset, and verify that
+the default path creates no report. Missing-import diagnostics retain their
+unsupported result and raw argument contracts. At most 256 call/module records
+per lifecycle (512 bytes each) are appended to `media-probe.txt`; report I/O is
+best effort and cannot change API results. The fixture also covers first-use
+suppression, concurrent record budgeting and failed report I/O.
 
 Controller trace guest-poll counts cover valid positive read/peek requests;
 invalid arguments are rejected before this counter. A frozen counter alone

@@ -22,27 +22,32 @@ python3 verify.py missing-import-probe.txt log.txt --runtime COMMIT
 Before a future deployment, preserve the active executable and its module/TLS
 sidecars. This is a standalone guest: modules.txt and executable.tlsplan must
 be absent, and launch-mode.txt must be absent or normal. Use the dedicated HOME
-title and preserve global hbmenu configuration. No probe has been deployed yet;
-the private LittleBigPlanet library diagnostic remains active on the Switch.
+title and preserve global hbmenu configuration. Hardware execution requires a fresh versioned report and complete runtime log.
 
 This does not verify floating/aggregate unsupported return conventions, actual
 missing API implementations, trace-pool exhaustion on hardware, or a game boot.
 It contains no proprietary code or assets.
 
-With `--media-probe`, the builder emits an optional v2 media-gate variant with
-a distinct `missing-import-media-probe-v2.txt` report. It checks that MP4 load
-returns the normal fatal/unloaded results without `media-probe.enabled`, or
-that the explicit presence-only probe permits load/unload when the flag exists.
-Both modes still require the original ARM/Thumb missing calls to return
-NO_FUNC_NID with R1 preserved. With the flag enabled, also verify the runtime
-media-probe report has one module record and two first-use owned-import records.
-This exercises diagnostic plumbing, not MP4 parsing, decoding, video playback
-or a game-specific failure path. Preserve reports and remove the diagnostic flag
-after the requested experiment.
+With `--media-probe`, the builder emits v4 and writes the distinct
+`missing-import-media-probe-v4.txt` report. MP4 load, loaded state and unload
+must succeed with the diagnostic flag both absent and present. The report
+records which mode was observed. The seven-word OpenFile rejection must return
+a zero handle and preserve all guarded words. Both ARM/Thumb missing imports
+still return NO_FUNC_NID with R1 preserved. Verify each mode's report and full
+single-run log using:
 
-The current `--media-probe` variant is v3, with a distinct v3 report. It also
-imports SceMp4 OpenFile and checks a NULL result with untouched guarded words
-for rejected arguments using the seven-word signature. The enabled persistent
-report therefore adds one MP4_OPEN_RESULT record to the module and two owned
-missing-call records.
-Its seven checks verify rejection and diagnostic ABI contracts only.
+```
+python3 verify.py missing-import-media-probe-v4.txt log.txt --runtime COMMIT --media-probe
+```
+
+With logging enabled, separately retain `media-probe.txt`: it should contain
+one module record, one MP4_OPEN_RESULT and two first-use owned-import records.
+With logging disabled, clear stale reports before launch and verify no media
+report was created. The generic runtime log still contains the two missing
+import observations required by the verifier. v2/v3 reports described an older
+diagnostic module gate and are rejected as evidence for v4.
+
+These checks establish module availability and rejection/diagnostic ABI
+contracts. They do not exercise MP4 parsing, decoding, audio or display playback.
+Preserve reports and restore the original payload, sidecars and diagnostic mode
+after a requested experiment.

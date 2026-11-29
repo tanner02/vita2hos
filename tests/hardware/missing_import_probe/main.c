@@ -5,7 +5,7 @@
 #ifdef MEDIA_PROBE
 #include <psp2/sysmodule.h>
 extern uint32_t owned_mp4_open(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-#define PROBE_REPORT "app0:/missing-import-media-probe-v3.txt"
+#define PROBE_REPORT "app0:/missing-import-media-probe-v4.txt"
 #else
 #define PROBE_REPORT "app0:/missing-import-probe.txt"
 #endif
@@ -22,18 +22,17 @@ int module_start(unsigned args,void *argp)
     int fd=sceIoOpen(PROBE_REPORT,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0600);
     if(fd<0){sceKernelExitProcess(20);return 20;}
 #ifdef MEDIA_PROBE
-    int status=record(fd,"missing_import_media_probe v3\n");
+    int status=record(fd,"missing_import_media_probe v4\n");
     int flag=sceIoOpen("app0:/media-probe.enabled",SCE_O_RDONLY,0);
     int enabled=flag>=0;
     if(enabled && sceIoClose(flag)<0)status=24;
+    status|=record(fd,enabled ? "PASS diagnostics_enabled\n" : "PASS diagnostics_disabled\n");
     int result=sceSysmoduleLoadModule(SCE_SYSMODULE_MP4);
-    int expected_load=enabled ? 0 : (int)SCE_SYSMODULE_ERROR_FATAL;
-    if(result!=expected_load){record(fd,"FAIL module_gate\n");status=25;}
-    else status|=record(fd,"PASS module_gate\n");
-    int expected_state=enabled ? 0 : (int)SCE_SYSMODULE_ERROR_UNLOADED;
-    if(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)!=expected_state){record(fd,"FAIL module_state\n");status=26;}
+    if(result){record(fd,"FAIL normal_module_load\n");status=25;}
+    else status|=record(fd,"PASS normal_module_load\n");
+    if(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)){record(fd,"FAIL module_state\n");status=26;}
     else status|=record(fd,"PASS module_state\n");
-    if(sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4)!=expected_state){record(fd,"FAIL module_unload\n");status=27;}
+    if(sceSysmoduleUnloadModule(SCE_SYSMODULE_MP4)){record(fd,"FAIL module_unload\n");status=27;}
     else status|=record(fd,"PASS module_unload\n");
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_MP4)!=(int)SCE_SYSMODULE_ERROR_UNLOADED){record(fd,"FAIL final_unloaded\n");status=28;}
     else status|=record(fd,"PASS final_unloaded\n");

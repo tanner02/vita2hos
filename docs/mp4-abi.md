@@ -4,6 +4,14 @@ This is an implementation ledger, not a complete Sony ABI specification.
 The streaming box/movie/sample/AVC readers and native video decoder already
 exist. The remaining guest-facing MP4 interface needs independent verification.
 
+Current module availability is independent of `/vita2hos/media-probe.enabled`.
+`SCE_SYSMODULE_MP4` loads through the shared HLE implementation in normal mode;
+the flag enables bounded diagnostics only. The chronological checkpoints below
+retain earlier gate decisions as historical evidence. They do not describe the
+current loading policy. A successful load does not establish complete private
+worker/workspace conformance, audio playback, display integration or support
+for every media format; unsupported operations and inputs retain their errors.
+
 ## Evidence and limits
 
 Read-only Thumb disassembly of the available statically linked SDK caller was
