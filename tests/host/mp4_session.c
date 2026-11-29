@@ -40,6 +40,7 @@ static void recurse(File *f)
     assert(mp4_session_close(f->owner)==MP4_SESSION_BUSY);
     assert(mp4_session_prepare(*f->owner)==MP4_SESSION_BUSY);
     assert(mp4_session_reset(*f->owner,0)==MP4_SESSION_BUSY);
+    Mp4Sample next;assert(mp4_session_peek(*f->owner,0,&next)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
     assert(!mp4_session_movie(*f->owner));
     Mp4Timeline timeline;assert(mp4_session_timeline(*f->owner,0,&timeline)==MP4_SESSION_BUSY);
@@ -93,6 +94,7 @@ static void deferred_tests(void)
     Mp4Packet *p=NULL;Mp4Sample sample;Mp4Timeline timeline;Mp4CodecConfig *config=NULL;
     assert(mp4_session_read(s,0,&p)==MP4_SESSION_INVALID && !p);
     assert(mp4_session_reset(s,0)==MP4_SESSION_INVALID);
+    assert(mp4_session_peek(s,0,&sample)==MP4_SESSION_INVALID);
     assert(mp4_session_seek_dts(s,0,0,false,&sample)==MP4_SESSION_INVALID);
     assert(mp4_session_timeline(s,0,&timeline)==MP4_SESSION_INVALID);
     assert(mp4_session_codec_config(s,0,1,&config)==MP4_SESSION_INVALID && !config && !f.reads);
@@ -101,6 +103,8 @@ static void deferred_tests(void)
     f.fail_all=false;f.recursive=true;f.owner=&s;
     assert(mp4_session_prepare(s)==MP4_SESSION_OK && mp4_session_movie(s)->track_count==1);
     f.recursive=false;
+    Mp4Sample again;assert(mp4_session_peek(s,0,&sample)==MP4_SESSION_OK && mp4_session_peek(s,0,&again)==MP4_SESSION_OK);
+    assert(sample.offset==again.offset && sample.dts==0);
     assert(mp4_session_read(s,0,&p)==MP4_SESSION_OK);view(p,0);mp4_packet_release(&p);
     unsigned reads=f.reads;
     assert(mp4_session_prepare(s)==MP4_SESSION_OK && f.reads==reads);
@@ -108,6 +112,22 @@ static void deferred_tests(void)
     assert(mp4_session_close(&s)==MP4_SESSION_OK && f.closes==1);view(p,1);mp4_packet_release(&p);balance(&m);
     init(&f);assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
     assert(mp4_session_close(&s)==MP4_SESSION_OK && !s && !f.reads && f.closes==1);balance(&m);
+}
+static void preview_cache_tests(void)
+{
+    File f;init(&f);Memory m={0};Mp4Session *s=NULL;assert(open_file(&f,&m,&s)==MP4_SESSION_OK);
+    Mp4Sample first,again;assert(mp4_session_peek(s,0,&first)==MP4_SESSION_OK);unsigned reads=f.reads;
+    assert(mp4_session_peek(s,0,&again)==MP4_SESSION_OK && f.reads==reads && !f.payload_reads && first.offset==again.offset);
+    f.owner=&s;f.recursive=f.fail_payload=true;Mp4Packet *packet=NULL;
+    assert(mp4_session_read(s,0,&packet)==MP4_SESSION_IO_ERROR && !packet && f.reads==reads+1);
+    f.fail_payload=f.recursive=false;reads=f.reads;
+    assert(mp4_session_peek(s,0,&again)==MP4_SESSION_OK && f.reads==reads && again.offset==first.offset);
+    assert(mp4_session_read(s,0,&packet)==MP4_SESSION_OK && f.reads==reads+1);view(packet,0);
+    assert(mp4_session_peek(s,0,&again)==MP4_SESSION_OK && again.dts==10);
+    assert(mp4_session_reset(s,0)==MP4_SESSION_OK && mp4_session_peek(s,0,&again)==MP4_SESSION_OK && again.dts==0);
+    assert(mp4_session_seek_dts(s,0,10,false,&again)==MP4_SESSION_OK && again.dts==10);
+    assert(mp4_session_peek(s,0,&again)==MP4_SESSION_OK && again.dts==10);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK);view(packet,0);mp4_packet_release(&packet);balance(&m);
 }
 static void failure_tests(void)
 {
@@ -304,7 +324,7 @@ static int real_configs(const char *path)
 int main(int argc,char **argv)
 {
     if(argc==2)return real_configs(argv[1]);
-    assert(argc==1);deferred_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();
+    assert(argc==1);deferred_tests();preview_cache_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();
     File f;init(&f);Memory m={0};Mp4Session *s=NULL;
     store32(f.data+FIXTURE_SIZES,(16u<<20)+1);
     f.size=FIXTURE_PAYLOAD+(16u<<20)+1+5;store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));

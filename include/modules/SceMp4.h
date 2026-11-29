@@ -11,6 +11,13 @@ int sceMp4CloseFile(uint32_t handle);
 /* Parses metadata/sample tables after Open; duration uses 1/10000-second ticks.
  * This is container preparation, not codec playback or module availability. */
 int sceMp4StartFileStreaming(uint32_t handle,uint32_t *stream_count,uint64_t *duration);
+/* Stream enable consumes its low byte. Reset restarts enabled streams only.
+ * Unit is the fixed 52-byte guest record; its 32-bit data/capacity prefix may
+ * supply writable storage. HLE-allocated unit storage expires at Close. */
+int sceMp4EnableStream(uint32_t handle,int32_t index,uint32_t enable);
+int sceMp4Reset(uint32_t handle);
+int sceMp4GetNextUnit(uint32_t handle,void *unit);
+int sceMp4GetNextUnitData(uint32_t handle,void *destination);
 /* Observed provider operation: clear the first 12 record bytes. The handle
  * is ignored, including after CloseFile; no allocation is freed here. */
 void sceMp4ReleaseBuffer(uint32_t handle,void *unit);

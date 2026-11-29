@@ -22,4 +22,10 @@ Mp4SampleResult mp4_avc_config(const Mp4Reader *reader,const Mp4Box *description
  * output and written remain unchanged. No allocation or parameter injection. */
 Mp4SampleResult mp4_avc_annexb(const void *input,size_t input_size,unsigned length_size,
                               void *output,size_t capacity,size_t *written);
+/* Serialize validated avcC SPS/PPS records for the provider's first unit:
+ * three-byte start code for the first parameter NAL, four for the rest.
+ * Size query and failure atomicity match mp4_avc_annexb. SPS extensions with
+ * payload require a separate policy and return UNSUPPORTED. No allocation. */
+Mp4SampleResult mp4_avc_parameter_prefix(const void *avcc,size_t size,void *output,
+                                        size_t capacity,size_t *written);
 #endif

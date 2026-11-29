@@ -104,3 +104,42 @@ Mp4SampleResult mp4_avc_annexb(const void *input,size_t input_size,unsigned leng
     }
     *written=needed; return MP4_SAMPLE_OK;
 }
+
+Mp4SampleResult mp4_avc_parameter_prefix(const void *avcc,size_t size,void *output,size_t capacity,size_t *written)
+{
+    if(!avcc || !written || size<7 || size>(1u<<20))return MP4_SAMPLE_INVALID;
+    const uint8_t *src=avcc;
+    if(src[0]!=1)return MP4_SAMPLE_UNSUPPORTED;
+    if((src[4]&0xfc)!=0xfc || (src[4]&3)==2 || (src[5]&0xe0)!=0xe0)return MP4_SAMPLE_INVALID;
+    size_t p=6,needed=0;unsigned count=src[5]&31,sets=0;
+    for(unsigned group=0;group<2;++group) {
+        for(unsigned i=0;i<count;++i) {
+            if(size-p<2)return MP4_SAMPLE_INVALID;
+            unsigned n=avc16(src+p);p+=2;
+            if(!n || n>size-p || (src[p]&0x80) || (src[p]&31)!=(group?8u:7u))return MP4_SAMPLE_INVALID;
+            needed+=n+(sets?4:3);++sets;p+=n;
+        }
+        if(!group) {if(p==size)return MP4_SAMPLE_INVALID;count=src[p++];}
+    }
+    if(p<size) {
+        if(!extended_profile(src[1]) || size-p<4)return MP4_SAMPLE_INVALID;
+        if((src[p]&0xfc)!=0xfc || (src[p+1]&0xf8)!=0xf8 || (src[p+2]&0xf8)!=0xf8)return MP4_SAMPLE_INVALID;
+        if(src[p+3])return MP4_SAMPLE_UNSUPPORTED;
+        p+=4;
+    }
+    if(p!=size)return MP4_SAMPLE_INVALID;
+    if(!output) {*written=needed;return MP4_SAMPLE_OK;}
+    if(needed>capacity)return MP4_SAMPLE_LIMIT;
+    uintptr_t a=(uintptr_t)avcc,b=(uintptr_t)output;
+    if(size>UINTPTR_MAX-a || needed>UINTPTR_MAX-b || (needed && a<b+needed && b<a+size))return MP4_SAMPLE_INVALID;
+    uint8_t *dst=output;size_t q=0;p=6;count=src[5]&31;sets=0;
+    for(unsigned group=0;group<2;++group) {
+        for(unsigned i=0;i<count;++i) {
+            unsigned n=avc16(src+p);p+=2;
+            dst[q++]=0;dst[q++]=0;if(sets++)dst[q++]=0;dst[q++]=1;
+            memcpy(dst+q,src+p,n);q+=n;p+=n;
+        }
+        if(!group)count=src[p++];
+    }
+    *written=q;return MP4_SAMPLE_OK;
+}

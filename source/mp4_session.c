@@ -11,7 +11,9 @@ struct Mp4Session {
     Mp4Input input;
     Mp4Movie movie;
     Mp4Samples samples[MP4_MAX_TRACKS];
-    Mp4SampleCursor cursors[MP4_MAX_TRACKS];
+    Mp4SampleCursor cursors[MP4_MAX_TRACKS],preview_cursors[MP4_MAX_TRACKS];
+    Mp4Sample previews[MP4_MAX_TRACKS];
+    uint32_t preview_mask;
     atomic_uint references,packets,bytes;
     bool busy,closed,prepared;
 };
@@ -119,14 +121,30 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *s)
 {
     return s && !s->busy && !s->closed && s->prepared?&s->movie:NULL;
 }
+Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    uint32_t bit=UINT32_C(1)<<track;
+    if(s->preview_mask&bit) {*out=s->previews[track];return MP4_SESSION_OK;}
+    s->busy=true;Mp4SampleCursor cursor=s->cursors[track];Mp4Sample sample;
+    Mp4SessionResult result=sample_result(mp4_sample_next(&s->samples[track],&cursor,&sample));
+    if(result==MP4_SESSION_OK) {
+        s->preview_cursors[track]=cursor;s->previews[track]=sample;s->preview_mask|=bit;*out=sample;
+    }
+    s->busy=false;return result;
+}
 Mp4SessionResult mp4_session_read(Mp4Session *s,uint32_t track,Mp4Packet **out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
     if(s->busy)return MP4_SESSION_BUSY;
     if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
     s->busy=true;
-    Mp4SampleCursor cursor=s->cursors[track];Mp4Sample sample;
-    Mp4SessionResult result=sample_result(mp4_sample_next(&s->samples[track],&cursor,&sample));
+    Mp4SampleCursor cursor;Mp4Sample sample;Mp4SessionResult result;
+    uint32_t bit=UINT32_C(1)<<track;
+    if(s->preview_mask&bit) {cursor=s->preview_cursors[track];sample=s->previews[track];result=MP4_SESSION_OK;}
+    else {cursor=s->cursors[track];result=sample_result(mp4_sample_next(&s->samples[track],&cursor,&sample));}
     if(result!=MP4_SESSION_OK)goto done;
     if(sample.size>BYTE_LIMIT || atomic_load(&s->bytes)>BYTE_LIMIT-sample.size || atomic_load(&s->packets)>=PACKET_LIMIT) {
         result=MP4_SESSION_LIMIT;goto done;
@@ -138,7 +156,7 @@ Mp4SessionResult mp4_session_read(Mp4Session *s,uint32_t track,Mp4Packet **out)
     }
     packet->owner=s;packet->sample=sample;packet->track=track;
     atomic_fetch_add(&s->bytes,sample.size);atomic_fetch_add(&s->packets,1);atomic_fetch_add(&s->references,1);
-    s->cursors[track]=cursor;*out=packet;
+    s->cursors[track]=cursor;s->preview_mask&=~bit;*out=packet;
 done:
     s->busy=false;return result;
 }
@@ -147,7 +165,7 @@ Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)
     if(!s)return MP4_SESSION_INVALID;
     if(s->busy)return MP4_SESSION_BUSY;
     if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
-    memset(&s->cursors[track],0,sizeof(s->cursors[track]));return MP4_SESSION_OK;
+    memset(&s->cursors[track],0,sizeof(s->cursors[track]));s->preview_mask&=~(UINT32_C(1)<<track);return MP4_SESSION_OK;
 }
 Mp4SessionResult mp4_session_timeline(Mp4Session *s,uint32_t track,Mp4Timeline *out)
 {
@@ -173,7 +191,7 @@ Mp4SessionResult mp4_session_seek_dts(Mp4Session *s,uint32_t track,uint64_t dts,
     s->busy=true;
     Mp4SampleCursor cursor;Mp4Sample sample;
     Mp4SessionResult result=sample_result(mp4_sample_seek_dts(&s->samples[track],dts,sync,&cursor,&sample));
-    if(result==MP4_SESSION_OK) {s->cursors[track]=cursor;*out=sample;}
+    if(result==MP4_SESSION_OK) {s->cursors[track]=cursor;s->preview_mask&=~(UINT32_C(1)<<track);*out=sample;}
     s->busy=false;return result;
 }
 Mp4SessionResult mp4_session_codec_config(Mp4Session *s,uint32_t track,uint32_t index,Mp4CodecConfig **out)

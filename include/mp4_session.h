@@ -50,6 +50,9 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until 
  * edit-list application, timestamp rescaling or codec support is implied.
  * At most 64 held packets/configs / 16 MiB payload per session. Cursor unchanged on
  * failure/END; ownership of a returned packet must be moved, never copied. */
+/* Preview next raw sample without payload reads/cursor advancement. Successful
+ * previews cache their table work through retries, until read/reset/seek. */
+Mp4SessionResult mp4_session_peek(Mp4Session *session,uint32_t track,Mp4Sample *out);
 Mp4SessionResult mp4_session_read(Mp4Session *session,uint32_t track,Mp4Packet **out);
 Mp4SessionResult mp4_session_reset(Mp4Session *session,uint32_t track);
 /* Copy the track's ISO edit map. Does not consume samples or enable playback;

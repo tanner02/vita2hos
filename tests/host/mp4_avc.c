@@ -89,8 +89,29 @@ static void write_parameters(FILE *output,const uint8_t *data,size_t size)
         }
     }
 }
+static void prefix_tests(void)
+{
+    const unsigned char config[]={1,66,0,30,255,226,0,2,0x67,0x80,0,2,0x67,0x81,2,0,2,0x68,0x80,0,1,0x68};
+    const unsigned char expected[]={0,0,1,0x67,0x80,0,0,0,1,0x67,0x81,0,0,0,1,0x68,0x80,0,0,0,1,0x68};
+    unsigned char output[64];size_t needed=0;
+    assert(mp4_avc_parameter_prefix(config,sizeof(config),NULL,0,&needed)==MP4_SAMPLE_OK && needed==sizeof(expected));
+    memset(output,0xa5,sizeof(output));size_t written=123;
+    assert(mp4_avc_parameter_prefix(config,sizeof(config),output,needed-1,&written)==MP4_SAMPLE_LIMIT && written==123);
+    for(unsigned i=0;i<sizeof(output);++i)assert(output[i]==0xa5);
+    assert(mp4_avc_parameter_prefix(config,sizeof(config),output,sizeof(output),&written)==MP4_SAMPLE_OK);
+    assert(written==sizeof(expected) && !memcmp(output,expected,written) && output[written]==0xa5);
+    for(size_t n=0;n<sizeof(config);++n) {
+        memset(output,0xa5,sizeof(output));written=123;
+        assert(mp4_avc_parameter_prefix(config,n,output,sizeof(output),&written)!=MP4_SAMPLE_OK && written==123);
+        for(unsigned i=0;i<sizeof(output);++i)assert(output[i]==0xa5);
+    }
+    unsigned char overlap[64];memcpy(overlap,config,sizeof(config));written=123;
+    assert(mp4_avc_parameter_prefix(overlap,sizeof(config),overlap+1,sizeof(overlap)-1,&written)==MP4_SAMPLE_INVALID && written==123);
+    assert(!memcmp(overlap,config,sizeof(config)));
+}
 int main(int argc,char **argv)
 {
+    prefix_tests();
     framing();
     for(unsigned length=1;length<=4;length*=2)for(unsigned high=0;high<2;++high)for(unsigned band=0;band<2;++band) {
         make(length,high,band,false); Mp4AvcConfig out; assert(parse(&out)==MP4_SAMPLE_OK);

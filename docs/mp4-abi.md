@@ -71,8 +71,9 @@ The consumer of unnamed stream-info `d5b26179` uses:
 The retained unit begins at SDK object +0x28. At `8153bb32..bb5a` its consumer
 loads +8 as size, +0x10/+0x18 as 64-bit timestamps, +0x28 as a boolean-tested
 word, +0x2c as the stream/index word (low byte copied), and +0x30 as a flag byte.
-The meanings of the +0x28 boolean and every flag bit remain unproven. In
-particular, placing stream type at +0x30 contradicts this caller's use.
+These caller-only observations did not establish the boolean/flag meanings;
+the provider-backed unit section below resolves the supported-path fields.
+Placing the stream-type enum at +0x30 contradicts this caller's use.
 
 ## Implemented input boundary
 
@@ -277,8 +278,8 @@ owned packet/config leases are not evidence that Sony ReleaseBuffer frees or
 extends guest unit-data lifetime.
 
 Stream-info, read/ref variants, Reset and other helper dossiers are available
-privately for the remaining lifecycle/structure work. Their state
-transitions and ownership need integration with the shared core; the existing
+privately for the remaining lifecycle/structure work. Stream-info/reference/seek state
+and ownership still need integration with the shared core; the existing
 Open/Close tests establish current HLE behavior, not complete Sony conformance.
 Normal MP4 availability and playback remain gated. This batch has no new
 Switch execution or gameplay/performance claim.
@@ -333,9 +334,8 @@ clears each enabled stream's sample index. Packet selection in
 uses that index for end-of-stream and sample lookup, so this restarts enabled
 streams through positional reads without an explicit parser seek. Disabled
 indices remain unchanged. Enable consumes the low byte of its boolean argument and performs additional
-stream state work on a disabled-to-enabled transition. Neither export is implemented yet; Reset integration must select enabled
-tracks and preserve retained buffers rather than resetting every track or
-returning an unconditional success.
+stream state work on a disabled-to-enabled transition. Both exports are now implemented with enabled-track selection and real sample
+state, as described below; neither returns an unconditional success.
 
 Focused tests cover unprepared operations, failed preparation/retry, callback
 reentry, close before preparation, retained packets after close, repeated
@@ -345,3 +345,111 @@ Start count/duration for ordinary and sparse sources, plus deferred fragmented
 rejection and cleanup. The unchanged three-record leak probe still validates
 an unprepared live owner. Host source-model and ARM/Linux checks are separate
 from Switch execution. No new native gameplay or performance result is implied.
+
+
+## Shared enabled streams and unit delivery
+
+Four additional NIDs now use the shared callback-backed session:
+EnableStream `609e57ad`, Reset `40351e1a`, GetNextUnit `20a01112` and
+GetNextUnitData `d092a066`. They acquire the same OPERATING reservation as
+Start, so a callback cannot recursively consume or close its active owner.
+Enable uses the low byte of its third argument, validates the indexed stream
+and loads its actual codec configuration. Initial streams are disabled;
+GetNextUnit returns 1 if no enabled stream has a sample, including EOF, 0 for
+a unit and -1 for failure. Reset restarts enabled cursors and pending reads,
+preserving disabled positions. Reset with no enabled streams is a no-op.
+
+The observed little-endian guest unit record occupies 52 bytes:
+
+| Offset | Meaning |
+| --- | --- |
+| `00`, `04`, `08` | 32-bit data address, writable capacity, payload length |
+| `0c` | Preserved caller bytes |
+| `10`, `18`, `20` | 64-bit PTS, DTS and duration in the provider's 90 kHz packet convention |
+| `28` | 32-bit sync-sample boolean |
+| `2c` | 32-bit indexed stream |
+| `30` | One-byte video flag (AVC=1, MPEG4 audio=0 in the supported path) |
+| `31..33` | Preserved caller bytes |
+
+Evidence includes unit-fill helper
+`ev_b9ada19e82c3738c2d944e54744083f16095fe348248f964b979762d76090df5`,
+selection helper
+`ev_2bc531ff142aa386c742d8c810c842f7420b073744efbcd52c39d41fa62b47dd`,
+and direct inspection of the Data copy call's three argument registers.
+GetNextUnitData takes a handle and destination: it copies the data/length from
+the last successful caller record. That record must remain mapped. It does
+not consume another sample. After Release clears its prefix, Data fails.
+All record/data/destination spans are checked before writes; invalid output
+records, partial mappings and read-only destinations fail without partial
+record/copy writes. Inputs must remain stable during the operation.
+
+Selection uses the earliest source offset among enabled next samples, as in
+the provider's ordinary on-demand path. AAC/MPEG4 audio payloads are raw sample
+bytes. AVC samples are converted from length prefixes to Annex B; the first
+unit and reset-to-first unit receive parameter sets from the real avcC record.
+The first injected NAL has a three-byte start code, subsequent NALs have four.
+Later ordinary keyframes do not automatically repeat the parameter prefix.
+The no-allocation parameter serializer checks all array lengths, output size
+and overlap before writing; SPS-extension payload injection is explicitly
+unsupported. Codec changes refresh the retained configuration; identical
+AVC configuration bytes/dimensions do not force a new prefix.
+
+Packet timing is a separate compatibility operation from the exact ISO
+rescaling API. The inspected provider converts the media integer through
+double/single precision, multiplies by the single-precision `90000 / scale`,
+and truncates. DTS and composition offset are converted separately and added
+for PTS. Duration uses the same float scale. This matters: a 166666666-tick
+sample at scale 1000000000 yields 15000 packet ticks, whereas exact floor is
+14999. A composition offset of -1 at scale 12288 yields -7, not floor -8.
+The HLE preserves these normal-domain results, requires a positive signed-32-bit
+private time scale, and rejects conversions outside signed 64-bit range rather
+than invoking undefined integer casts. The
+internal checked ISO timeline functions and raw PTSToTime/TimeToPTS exports
+retain their separate contracts. Timing Evidence: `ev_7fcac3c4ad2b4d8c690594198f65a930b752bd0fc1bae0faeeb94e7409da14a3`,
+`ev_8e78b2577c6fa62a2b5edddda2b98334862d64e4b9d1ef71b6520ab69d27b587`,
+`ev_fd14d0ffcb5f4c12813c17049f596db00bb304df7e6b3189405a92e97f14a23f`.
+Bounded actual-provider execution independently checks these observations.
+
+Sufficient caller buffers are reused. If storage is needed, the HLE allocates
+through the retained file allocator, adds 64 zeroed padding bytes, and owns
+that buffer until Close. The default allocator honors requested alignment,
+including 16-byte unit buffers on 32-bit builds. ARM tests exercise both default
+and custom allocation paths with identical packet output. The combined size of those allocations is limited
+to 16 MiB per file; there is no 64-frame allocation limit. Caller-provided
+storage is never freed. Release only clears the record prefix and does not
+free either kind of buffer. Close frees every HLE-owned unit buffer, pending
+raw packet and retained codec configuration on the guest thread. Guest unit
+storage therefore expires at Close, unlike independently owned internal
+Mp4Packet leases. Supplied buffers that are too small can be replaced; the
+caller remains responsible for its original storage.
+
+A failed output allocation/range check retains the raw pending packet, so a
+retry returns that sample rather than silently skipping it. Disabled pending
+streams stay paused. Successful previews cache both the table result and next
+cursor. The selected read consumes that cache only after successful payload
+I/O; reset/seek invalidate it. A focused callback-count check proves that a
+second peek and payload retry reread no metadata. This reduces repeated table
+work during interleaving; it is not a measured Switch FPS improvement.
+
+The private reference harness now executes the actual Start wrapper, box and
+sample-table parsers, stream configuration, Enable, unit converter, Data copy,
+Release and Reset against nine original/generated fixtures. Synthetic demux
+size/read virtual methods supply owned bytes; bounded allocation and
+single-thread mutex services are modeled. Every other import/interrupt is
+rejected. The provider's Open worker and actual kernel/device services do not
+run. On the initial read pass, all 709 units match the HLE on both host and
+ARM/Linux: full payload, interleaving order, length, PTS/DTS/duration, sync and
+video/index fields. Cases include mono 44.1 kHz, stereo 48 kHz, AVC+AAC,
+repeated keyframes, faststart, signed ctts, a -1 composition offset and v1/high
+media time scales. These are container/transport checks, not codec playback.
+
+Reset-to-first payloads also match in the modeled provider run. One observed
+post-EOF difference remains: the modeled provider reports zero duration for
+the first reset AAC unit in three fixtures; the HLE uses the sample-table
+duration and resets its cached table state. This has not been attributed to
+real-worker or hardware behavior and is not claimed as full Reset conformance.
+Extreme/malformed timing, stream filtering, edit semantics, reader scheduling,
+metadata variants, reference reads, JumpPTS and private options still require
+integration/verification. Both stream-info exports remain unimplemented;
+normal MP4 module availability stays gated. No new Switch run or gameplay
+performance claim follows from these host/ARM comparisons.
