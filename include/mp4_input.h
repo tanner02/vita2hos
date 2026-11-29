@@ -15,12 +15,17 @@ void mp4_read_control_stop(Mp4ReadControl *control);
  * ABI, also constructed by the observed SDK MP4 caller. No guest handle ABI or
  * private MP4 error codes are implied by this internal adapter. */
 typedef struct {
+    unsigned char *data;
+    uint64_t begin;
+    uint32_t size;
+} Mp4ReadWindow;
+#define MP4_READ_WINDOWS 4
+typedef struct {
     SceAvPlayerFileReplacement callbacks;
     Mp4Reader reader;
     Mp4ReadControl *control;
-    unsigned char *cache;
-    uint64_t cache_begin;
-    uint32_t cache_size,cache_epoch;
+    Mp4ReadWindow windows[MP4_READ_WINDOWS]; /* Most recently used first. */
+    uint32_t cache_epoch;
     bool direct_source;
     bool opened,in_callback;
 } Mp4Input;
@@ -34,7 +39,8 @@ typedef enum { MP4_INPUT_OK, MP4_INPUT_INVALID, MP4_INPUT_BUSY,
  * exact read can have partially modified its destination. No payload buffering. */
 Mp4InputResult mp4_input_open(Mp4Input *input,const char *path,
                               const SceAvPlayerFileReplacement *callbacks);
-/* Optional 64-KiB owner-thread read-ahead. Small reads reuse a window; reads
+/* Optional owner-thread read-ahead, up to four lazy 64-KiB LRU windows. Small
+ * metadata/payload reads can reuse different windows without thrashing. Reads
  * of 64 KiB or more and HTTP(S) callback sources use direct I/O. Pause drains
  * the logical cache and bypasses read-ahead. Stop prevents future fills but
  * retains ready bytes; resume does not restart a stopped reader. Stop during

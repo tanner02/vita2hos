@@ -7,7 +7,11 @@ The opt-in `media-probe.enabled` flag enables native wall-clock samples:
 - `AVC_PERF`: decoder lock/lookup, picture validation, packet send and frame emission, plus per-decoder call/output counts and elapsed time.
 - `MP4_UNIT_PERF`: complete unit operation after its entry trace, including validation, locks, callbacks and existing diagnostics.
 - `MP4_READ_PERF`: the actual read callback during unit operations; metadata-only reads do not consume this budget.
+- `AVC_CADENCE`: decoder lifetime call/output counts, elapsed time and cumulative decode/send/emission time. Samples at 32, 64, 128, ... calls use a separate 16-record budget so early slow calls cannot consume the later samples.
+- `MP4_IO_CADENCE`: per-file unit calls/delivered bytes and callback reads/bytes/time during unit operations, sampled at 32, 64, 128, ... unit completions with its own 16-record budget. Metadata preparation outside unit requests is excluded; failed unit operations count as calls, and reference operations can deliver repeated bytes.
 
 Each category shares a process-wide atomic limit of 16 records. It samples the first four calls, calls taking at least 10 ms and every 128th call; AVC can also request a progress sample after one second. Counters continue after the record limit. Restart the title to reset budgets. Diagnostics are disabled when the flag is absent.
 
 Times include scheduling and waits; they are not GPU execution times or game FPS. The first AVC emissions can include pre-existing frame diagnostics. A parent interval may include child diagnostic writes, while each record excludes its own write. Sampling is bounded but still affects an opted-in run. Decode output counts cover `sceAvcdecDecode`, not flush/stop outputs, and elapsed time starts at the first measured decode call. Compare matching scenes and use owned correctness probes before attributing a regression or optimizing a stage.
+
+Controlled MP4 input retains up to four lazy 64 KiB windows (256 KiB per source). This lets sample-table reads and interleaved payload reads share the cache. Pause invalidates all ready windows; stop permits ready bytes but prevents a missing window from being filled. Large reads and HTTP(S) sources keep their direct callback behavior. If additional window allocation fails, the reader reuses existing storage.

@@ -13,6 +13,7 @@
 #ifdef __SWITCH__
 #include "media_perf.h"
 static MediaPerfBudget avc_perf;
+static MediaPerfBudget avc_cadence;
 #endif
 
 _Static_assert(sizeof(SceAvcdecQueryDecoderInfo)==12,"decoder query ABI");
@@ -40,7 +41,7 @@ typedef struct {
     bool stopped;
     VideoMemoryLease lease;
 #ifdef __SWITCH__
-    uint64_t perf_started,perf_calls,perf_frames,perf_report;
+    uint64_t perf_started,perf_calls,perf_frames,perf_report,perf_send,perf_emit,perf_total,perf_errors;
 #endif
 } VideoDecoder;
 static Mutex video_guard;
@@ -394,11 +395,16 @@ EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *contr
     }
 #endif
 #ifdef __SWITCH__
-    uint64_t t4=media_perf_tick(t0),calls=0,frames=0,elapsed=0;uint32_t handle=0,output=0;bool force=false;
+    uint64_t t4=media_perf_tick(t0),calls=0,frames=0,elapsed=0,send_total=0,emit_total=0,total=0,errors=0;
+    uint32_t handle=0,output=0;bool force=false,cadence=false;unsigned cadence_call=0;
     if(t0 && decoder) {
         if(!decoder->perf_started)decoder->perf_started=t0;
         ++decoder->perf_calls;output=result?0:array->numOfOutput;decoder->perf_frames+=output;
         handle=decoder->handle;calls=decoder->perf_calls;frames=decoder->perf_frames;elapsed=media_perf_us(decoder->perf_started,t4);
+        decoder->perf_send+=media_perf_us(t2,t3);decoder->perf_emit+=media_perf_us(t3,t4);decoder->perf_total+=media_perf_us(t0,t4);
+        send_total=decoder->perf_send;emit_total=decoder->perf_emit;total=decoder->perf_total;
+        if(result)++decoder->perf_errors;errors=decoder->perf_errors;
+        if(calls>=32 && !(calls&(calls-1)))cadence=media_perf_claim(&avc_cadence,t0,t4,true,&cadence_call);
         force=media_perf_us(decoder->perf_report?decoder->perf_report:t0,t4)>=1000000;
     }
     unsigned call;bool record=media_perf_claim(&avc_perf,t0,t4,force,&call);
@@ -406,6 +412,9 @@ EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *contr
 #endif
     mutexUnlock(&video_guard);
 #ifdef __SWITCH__
+    if(cadence)media_perf_record("AVC_CADENCE sample=%u handle=%u calls=%" PRIu64 " frames=%" PRIu64 " errors=%" PRIu64 " elapsed_us=%" PRIu64
+        " send_total_us=%" PRIu64 " emit_total_us=%" PRIu64 " decode_total_us=%" PRIu64,
+        cadence_call,handle,calls,frames,errors,elapsed,send_total,emit_total,total);
     if(record)media_perf_record("AVC_PERF call=%u handle=%u calls=%" PRIu64 " bytes=%u output=%u frames=%" PRIu64 " elapsed_us=%" PRIu64
         " wait_validate_us=%" PRIu64 " pictures_us=%" PRIu64 " send_us=%" PRIu64 " emit_us=%" PRIu64 " total_us=%" PRIu64 " result=0x%08x",
         call,handle,calls,copy.es.size,output,frames,elapsed,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,t3),media_perf_us(t3,t4),media_perf_us(t0,t4),(unsigned)result);

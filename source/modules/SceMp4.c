@@ -14,6 +14,7 @@
 #ifdef __SWITCH__
 #include "media_perf.h"
 static MediaPerfBudget mp4_read_perf,mp4_unit_perf;
+static MediaPerfBudget mp4_io_cadence;
 static _Thread_local bool mp4_perf_unit;
 #endif
 #include "guest_memory.h"
@@ -61,6 +62,9 @@ typedef struct {
     Mp4CodecConfig *codec[MP4_MAX_TRACKS];
     Mp4UnitBuffer *buffers;
     void *last_unit;
+#ifdef __SWITCH__
+    uint64_t perf_units,perf_unit_bytes,perf_reads,perf_read_bytes,perf_read_us;
+#endif
 } Mp4File;
 
 /* Called only by the serialized owner operation; controls never touch it.
@@ -137,6 +141,10 @@ static int mp4_source_read(void *object,uint8_t *data,uint64_t offset,uint32_t s
     int result=f->file.readOffset(f->file.objectPointer,data,offset,size);
 #ifdef __SWITCH__
     uint64_t end=media_perf_tick(start);unsigned call;
+    if(start) {
+        ++f->perf_reads;f->perf_read_us+=media_perf_us(start,end);
+        if(result>0 && (uint32_t)result<=size)f->perf_read_bytes+=(uint32_t)result;
+    }
     if(media_perf_claim(&mp4_read_perf,start,end,false,&call))
         media_perf_record("MP4_READ_PERF call=%u offset=%" PRIu64 " requested=%u result=%d read_us=%" PRIu64,
             call,offset,size,result,media_perf_us(start,end));
@@ -619,6 +627,16 @@ static uint32_t unit_word(const unsigned char *p,unsigned offset)
 }
 static void trace_unit(Mp4File *f,uint32_t handle,unsigned op,int result,const unsigned char record[52])
 {
+#ifdef __SWITCH__
+    uint64_t tick=media_perf_begin();
+    if(tick) {
+        ++f->perf_units;if(!result)f->perf_unit_bytes+=unit_word(record,8);
+        unsigned sample;
+        if(f->perf_units>=32 && !(f->perf_units&(f->perf_units-1)) && media_perf_claim(&mp4_io_cadence,tick,tick,true,&sample))
+            media_perf_record("MP4_IO_CADENCE sample=%u handle=%u units=%" PRIu64 " unit_bytes=%" PRIu64 " reads=%" PRIu64 " read_bytes=%" PRIu64 " read_us=%" PRIu64,
+                sample,handle,f->perf_units,f->perf_unit_bytes,f->perf_reads,f->perf_read_bytes,f->perf_read_us);
+    }
+#endif
     if(!trace_file(f,op,result))return;
     int64_t pts=0,dts=0;
     if(!result) {memcpy(&pts,record+0x10,8);memcpy(&dts,record+0x18,8);}
