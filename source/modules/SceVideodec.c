@@ -10,6 +10,10 @@
 #include "guest_memory.h"
 #include "video_frame.h"
 #include "media_probe.h"
+#ifdef __SWITCH__
+#include "media_perf.h"
+static MediaPerfBudget avc_perf;
+#endif
 
 _Static_assert(sizeof(SceAvcdecQueryDecoderInfo)==12,"decoder query ABI");
 _Static_assert(sizeof(SceAvcdecInfo)==32,"picture info ABI");
@@ -35,6 +39,9 @@ typedef struct {
     uint32_t scratch_size;
     bool stopped;
     VideoMemoryLease lease;
+#ifdef __SWITCH__
+    uint64_t perf_started,perf_calls,perf_frames,perf_report;
+#endif
 } VideoDecoder;
 static Mutex video_guard;
 static bool initialized;
@@ -360,18 +367,50 @@ EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *contr
     SceAvcdecAu copy=*au;
     if(!copy.es.size || !guest_memory_range(copy.es.pBuf,copy.es.size,GUEST_MEMORY_READ))VIDEO_RETURN(5,AERR(INVALID_POINTER));
     if(copy.es.size>(16u<<20))VIDEO_RETURN(5,AERR(ES_BUFFER_FULL));
+#ifdef __SWITCH__
+    uint64_t t0=media_perf_begin();
+#endif
     mutexLock(&video_guard);VideoDecoder *decoder=NULL;int result=lookup(control,&decoder);
+#ifdef __SWITCH__
+    uint64_t t1=media_perf_tick(t0);
+#endif
     if(!result && (overlaps(au,sizeof(*au),decoder->storage.pBuf,decoder->storage.size) ||
         overlaps(au,sizeof(*au),library_scratch,library_scratch_size) ||
         overlaps(copy.es.pBuf,copy.es.size,library_scratch,library_scratch_size)))result=AERR(INVALID_PARAM);
     if(!result)result=validate_pictures(array,decoder);
+#ifdef __SWITCH__
+    uint64_t t2=media_perf_tick(t0),t3=t2;
+#endif
 #ifdef VITA2HOS_HAS_AVC_DECODER
     if(!result) {
         if(decoder->stopped)result=AERR(INVALID_STATE);
-        else {result=backend_error(v2h_avc_send(decoder->backend,copy.es.pBuf,copy.es.size,timestamp(copy.pts),timestamp(copy.dts)));if(!result)result=emit(array,decoder);}
+        else {
+            result=backend_error(v2h_avc_send(decoder->backend,copy.es.pBuf,copy.es.size,timestamp(copy.pts),timestamp(copy.dts)));
+#ifdef __SWITCH__
+            t3=media_perf_tick(t0);
+#endif
+            if(!result)result=emit(array,decoder);
+        }
     }
 #endif
-    mutexUnlock(&video_guard);VIDEO_RETURN(5,result);
+#ifdef __SWITCH__
+    uint64_t t4=media_perf_tick(t0),calls=0,frames=0,elapsed=0;uint32_t handle=0,output=0;bool force=false;
+    if(t0 && decoder) {
+        if(!decoder->perf_started)decoder->perf_started=t0;
+        ++decoder->perf_calls;output=result?0:array->numOfOutput;decoder->perf_frames+=output;
+        handle=decoder->handle;calls=decoder->perf_calls;frames=decoder->perf_frames;elapsed=media_perf_us(decoder->perf_started,t4);
+        force=media_perf_us(decoder->perf_report?decoder->perf_report:t0,t4)>=1000000;
+    }
+    unsigned call;bool record=media_perf_claim(&avc_perf,t0,t4,force,&call);
+    if(record && decoder)decoder->perf_report=t4;
+#endif
+    mutexUnlock(&video_guard);
+#ifdef __SWITCH__
+    if(record)media_perf_record("AVC_PERF call=%u handle=%u calls=%" PRIu64 " bytes=%u output=%u frames=%" PRIu64 " elapsed_us=%" PRIu64
+        " wait_validate_us=%" PRIu64 " pictures_us=%" PRIu64 " send_us=%" PRIu64 " emit_us=%" PRIu64 " total_us=%" PRIu64 " result=0x%08x",
+        call,handle,calls,copy.es.size,output,frames,elapsed,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,t3),media_perf_us(t3,t4),media_perf_us(t0,t4),(unsigned)result);
+#endif
+    VIDEO_RETURN(5,result);
 }
 EXPORT(SceVideodecUser,0x25F31020,int,sceAvcdecDecodeFlush,SceAvcdecCtrl *control)
 {

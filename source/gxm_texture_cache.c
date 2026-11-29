@@ -1,6 +1,10 @@
 #include <string.h>
 #include "gxm/texture_cache.h"
 #include "byte_equal.h"
+#ifdef __SWITCH__
+#include "media_perf.h"
+static MediaPerfBudget yuv_cache_perf;
+#endif
 
 /* Inspired by ZCode's texture-upload cache (bc4c041). Keep persistent ownership
  * separate from scene staging and compare owned bytes instead of a checksum. */
@@ -80,11 +84,20 @@ bool gxm_texture_cache_store(GxmTextureCache *cache, GxmStagingBlock **active,
     if ((*node)->size>SIZE_MAX-allocation) return false;
     size_t cost=allocation+(*node)->size;
     if (cost>cache->max_bytes) return false;
+#ifdef __SWITCH__
+    uint64_t t0=chain->levels[0].yuv_format?media_perf_begin():0;
+#endif
     GxmTextureCacheEntry *entry=malloc(allocation);
     if (!entry) return false;
     *entry=(GxmTextureCacheEntry){.storage=*node,.chain=*chain,.source=source,
         .image=*image,.cost=cost};
+#ifdef __SWITCH__
+    uint64_t t1=media_perf_tick(t0);
+#endif
     memcpy(entry->snapshot,source,chain->source_size);
+#ifdef __SWITCH__
+    uint64_t t2=media_perf_tick(t0);
+#endif
     /* Detach before eviction changes active-list links. No allocation is needed
      * to defer an eviction, even under memory pressure. */
     *node=entry->storage->next;entry->storage->next=NULL;
@@ -95,6 +108,12 @@ bool gxm_texture_cache_store(GxmTextureCache *cache, GxmStagingBlock **active,
     }
     entry->next=cache->head;cache->head=entry;
     cache->bytes+=cost;++cache->count;
+#ifdef __SWITCH__
+    uint64_t t3=media_perf_tick(t0);unsigned call;
+    if(media_perf_claim(&yuv_cache_perf,t0,t3,false,&call))media_perf_record(
+        "GXM_YUV_CACHE call=%u source=%u cost=%zu entries=%u retained=%zu alloc_us=%" PRIu64 " copy_us=%" PRIu64 " publish_us=%" PRIu64,
+        call,chain->source_size,cost,cache->count,cache->bytes,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,t3));
+#endif
     return true;
 }
 

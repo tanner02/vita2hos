@@ -2,6 +2,10 @@
 #include <string.h>
 
 #include "gxm/texture_staging.h"
+#ifdef __SWITCH__
+#include "media_perf.h"
+static MediaPerfBudget yuv_stage_perf;
+#endif
 
 int gxm_texture_allocate_image_pooled(DkDevice device, GxmTextureStaging **list,
     GxmStagingPool *pool, uint64_t size, DkMemBlock *block)
@@ -59,9 +63,16 @@ int gxm_texture_stage_pooled(DkDevice device, GxmTextureStaging **list,
         return SCE_GXM_ERROR_OUT_OF_MEMORY;
 
     const uint32_t size = (layout->size + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
+#ifdef __SWITCH__
+    uint64_t t0=layout->yuv_format?media_perf_begin():0;
+    unsigned available=pool?pool->count:0;
+#endif
     GxmTextureStaging *entry=gxm_staging_acquire(pool,device,size,
         DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (!entry) return SCE_GXM_ERROR_OUT_OF_MEMORY;
+#ifdef __SWITCH__
+    uint64_t t1=media_perf_tick(t0);bool reused=pool && pool->count<available;
+#endif
 
     void *destination=dkMemBlockGetCpuAddr(entry->block);
     if (!destination) {
@@ -69,12 +80,24 @@ int gxm_texture_stage_pooled(DkDevice device, GxmTextureStaging **list,
         return SCE_GXM_ERROR_INVALID_POINTER;
     }
 
+#ifdef __SWITCH__
+    uint64_t t2=media_perf_tick(t0);
+#endif
     int ret = gxm_texture_pack_linear(layout, source, source_size,
                                       destination, size);
+#ifdef __SWITCH__
+    uint64_t t3=media_perf_tick(t0);
+#endif
     /* Pack through the CPU cache, then make every write visible before the
      * block can be published to commands that read it on the GPU. */
     if (!ret && dkMemBlockFlushCpuCache(entry->block, 0, size) != DkResult_Success)
         ret = SCE_GXM_ERROR_INVALID_VALUE;
+#ifdef __SWITCH__
+    uint64_t t4=media_perf_tick(t0);unsigned call;
+    if(media_perf_claim(&yuv_stage_perf,t0,t4,false,&call))media_perf_record(
+        "GXM_YUV_STAGE call=%u source=%u output=%u reused=%u acquire_us=%" PRIu64 " map_us=%" PRIu64 " convert_us=%" PRIu64 " flush_us=%" PRIu64 " result=0x%08x",
+        call,layout->source_size,size,(unsigned)reused,media_perf_us(t0,t1),media_perf_us(t1,t2),media_perf_us(t2,t3),media_perf_us(t3,t4),(unsigned)ret);
+#endif
     if (ret != 0) {
         gxm_staging_block_destroy(entry);
         return ret;

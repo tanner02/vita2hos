@@ -11,6 +11,11 @@
 #include <psp2/io/stat.h>
 #include "module.h"
 #include "media_probe.h"
+#ifdef __SWITCH__
+#include "media_perf.h"
+static MediaPerfBudget mp4_read_perf,mp4_unit_perf;
+static _Thread_local bool mp4_perf_unit;
+#endif
 #include "guest_memory.h"
 #include "guest_stack_candidates.h"
 #include "mp4_bits.h"
@@ -125,7 +130,17 @@ static int mp4_source_close(void *object)
 }
 static int mp4_source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
-    Mp4File *f=object;int result=f->file.readOffset(f->file.objectPointer,data,offset,size);
+    Mp4File *f=object;
+#ifdef __SWITCH__
+    uint64_t start=mp4_perf_unit?media_perf_begin():0;
+#endif
+    int result=f->file.readOffset(f->file.objectPointer,data,offset,size);
+#ifdef __SWITCH__
+    uint64_t end=media_perf_tick(start);unsigned call;
+    if(media_perf_claim(&mp4_read_perf,start,end,false,&call))
+        media_perf_record("MP4_READ_PERF call=%u offset=%" PRIu64 " requested=%u result=%d read_us=%" PRIu64,
+            call,offset,size,result,media_perf_us(start,end));
+#endif
     int event=result<0 || (uint32_t)result>size?-1:result==0?1:0;
     if(trace_file(f,TRACE_FILE_READ,event))media_probe_record("MP4_FILE_READ_RESULT offset=%" PRIu64 " requested=%" PRIu32
         " result=%d destination=0x%08" PRIxPTR " callback=0x%08" PRIxPTR " object=0x%08" PRIxPTR,
@@ -936,13 +951,8 @@ EXPORT(SceMp4,0x96676BA0,int,sceMp4JumpPTS,uint32_t handle,uint64_t pts)
     if(trace_file(slot->file,TRACE_JUMP,result))media_probe_record("MP4_JUMP_RESULT handle=0x%08" PRIx32 " pts=%" PRIu64 " result=%d",handle,pts,result);
     end_operation(slot);return result;
 }
-EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit)
-{trace_unit_call(1,handle,unit,(uintptr_t)__builtin_return_address(0));return get_reference(handle,unit,true);}
-EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit)
-{trace_unit_call(2,handle,unit,(uintptr_t)__builtin_return_address(0));return get_reference(handle,unit,false);}
-EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
+static int get_unit(uint32_t handle,void *unit)
 {
-    trace_unit_call(0,handle,unit,(uintptr_t)__builtin_return_address(0));
     if(!guest_memory_range(unit,52,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
     Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
     unsigned char record[52];memcpy(record,unit,sizeof(record));
@@ -951,6 +961,28 @@ EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
     trace_unit(slot->file,handle,TRACE_UNIT,result,record);
     end_operation(slot);return result;
 }
+/* Restore the caller's scope even when validation fails or a guest callback
+ * reenters. Metadata reads outside unit requests do not consume the budget. */
+static int timed_unit(unsigned op,uint32_t handle,void *unit)
+{
+#ifdef __SWITCH__
+    bool previous=mp4_perf_unit;uint64_t start=media_perf_begin();mp4_perf_unit=true;
+#endif
+    int result=op?get_reference(handle,unit,op==1):get_unit(handle,unit);
+#ifdef __SWITCH__
+    uint64_t end=media_perf_tick(start);mp4_perf_unit=previous;unsigned call;
+    if(media_perf_claim(&mp4_unit_perf,start,end,false,&call))
+        media_perf_record("MP4_UNIT_PERF call=%u op=%u handle=%u result=%d total_us=%" PRIu64,
+            call,op,handle,result,media_perf_us(start,end));
+#endif
+    return result;
+}
+EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit)
+{trace_unit_call(1,handle,unit,(uintptr_t)__builtin_return_address(0));return timed_unit(1,handle,unit);}
+EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit)
+{trace_unit_call(2,handle,unit,(uintptr_t)__builtin_return_address(0));return timed_unit(2,handle,unit);}
+EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
+{trace_unit_call(0,handle,unit,(uintptr_t)__builtin_return_address(0));return timed_unit(0,handle,unit);}
 EXPORT(SceMp4,0xD092A066,int,sceMp4GetNextUnitData,uint32_t handle,void *destination)
 {
     Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
