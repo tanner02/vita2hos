@@ -1,5 +1,15 @@
 # Real shader integration checks
 
+Packed register inputs represented as native uvec4 arrays advance by the
+packed byte width: a chunk occupies one, two or four 32-bit guest registers
+for 8-, 16- or 32-bit elements. The generated source patch tracks register
+inputs separately from typed array columns/uniforms and masks the final chunk
+to preserve adjacent registers. `gxm/packed_input.h` supplies the shared chunk
+calculation; the host/ARM reconstruction test covers 192 shapes with tail and
+neighbor guards. The real translation/reflection suite checks that existing
+typed inputs and uniform layouts still convert. Actual pixel behavior is
+covered by the separate owned packed-fetch hardware probe.
+
 This native C++20 target runs the production GXP parser and shader translator,
 then compares SPIR-V reflection with `gxp_uniform_layout_c`. It checks member
 names/order, padded sizes, offsets and total storage-buffer size for the seven

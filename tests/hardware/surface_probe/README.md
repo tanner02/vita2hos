@@ -63,6 +63,16 @@ Vita compiler's production of these declarations. Require all six
 `PASS packed_fetch_*` tags and the final suite pass; `verify-packed-fetch.py`
 checks report contents. A successful build does not establish a hardware pass.
 
+The same guest executable (SHA256
+`413ddd20f0e7fff75a590f106415076052991b0ff6f56f8820ac3579317f9617`)
+reproduced a failure on runtime `27cbec7`: both F32 cases passed, then F16
+register input left the checked pixel at the untouched background, with native
+exit one. Runtime `59ffbb3` passed all six cases (24 pixels), all 51 suite tags,
+and native exit zero. Its report SHA256 is
+`804ccac9421511529c7a7e8e178021a977f94f767b6b60f18ac18e14b3bbed2f`.
+This establishes the packed-input regression and fix on Switch; the remaining
+commercial-game artifacts need a separate retest.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not
