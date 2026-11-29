@@ -32,6 +32,7 @@
 #include "gxm/program_ref.h"
 #include "gxm/texture_layout.h"
 #include "gxm/texture_staging.h"
+#include "gxm/texture_cache.h"
 #include "gxm/texture_usage.h"
 #include "gxm/depth_staging.h"
 #include "gxm/driver_memory.h"
@@ -55,9 +56,10 @@ typedef struct SceGxmContext {
     GxmDepthStaging *depth_staging;
     GxmUniformStaging *uniform_staging;
     GxmStagingPool staging_pool;
+    GxmTextureCache texture_cache;
     struct {
         uint64_t scene_start, retire_wait, retire_release, textures, uniforms;
-        unsigned draws, texture_batches;
+        unsigned draws, texture_batches, texture_cache_hits, texture_uploads;
     } timing;
     /* Dynamic state */
     struct {
@@ -366,6 +368,8 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
     memset(ctx,0,sizeof(*ctx)); ctx->params=snapshot;
     ctx->staging_pool.max_bytes=32U*1024U*1024U;
     ctx->staging_pool.max_count=256;
+    ctx->texture_cache.max_bytes=32U*1024U*1024U;
+    ctx->texture_cache.max_count=64;
     ctx->cmdbuf_memblock=blocks[0];
     dkCmdBufMakerDefaults(&cmdbuf_maker,g_dk_device);
     ctx->cmdbuf=dkCmdBufCreate(&cmdbuf_maker);
@@ -424,6 +428,7 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
 EXPORT(SceGxm, 0xEDDC5FB2, int, sceGxmDestroyContext, SceGxmContext *context)
 {
     dkQueueWaitIdle(g_render_queue);
+    gxm_texture_cache_clear(&context->texture_cache,&context->texture_staging);
     gxm_texture_staging_release(&context->texture_staging);
     gxm_depth_staging_release(&context->depth_staging,g_render_queue);
     gxm_uniform_staging_release(&context->uniform_staging);
@@ -1429,12 +1434,13 @@ EXPORT(SceGxm, 0xFE300E2F, int, sceGxmEndScene, SceGxmContext *context,
     context->state.in_scene = false;
 
     LOG("GXM_SCENE_TIMING context=%p target=%p width=%u height=%u wall_us=%" PRIu64 " retire_wait_us=%" PRIu64
-        " retire_release_us=%" PRIu64 " textures_us=%" PRIu64 " uniforms_us=%" PRIu64 " draws=%u texture_batches=%u core=%u",
+        " retire_release_us=%" PRIu64 " textures_us=%" PRIu64 " uniforms_us=%" PRIu64 " draws=%u texture_batches=%u core=%u texture_cache_hits=%u texture_uploads=%u",
         context,render_target,render_target->params.width,render_target->params.height,
         armTicksToNs(armGetSystemTick()-context->timing.scene_start)/1000,
         armTicksToNs(context->timing.retire_wait)/1000,armTicksToNs(context->timing.retire_release)/1000,
         armTicksToNs(context->timing.textures)/1000,armTicksToNs(context->timing.uniforms)/1000,
-        context->timing.draws,context->timing.texture_batches,svcGetCurrentProcessorNumber());
+        context->timing.draws,context->timing.texture_batches,svcGetCurrentProcessorNumber(),
+        context->timing.texture_cache_hits,context->timing.texture_uploads);
 
     return 0;
 }
@@ -1972,7 +1978,8 @@ EXPORT(SceGxm, 0x7B9023C3, SceGxmParameterType, sceGxmProgramParameterGetType,
 }
 
 static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipChain *chain,
-                                     const void *source, size_t source_size, DkImage *image)
+                                     const void *source, size_t source_size, DkImage *image,
+                                     DkMemBlock *image_block)
 {
     if (!chain->count || chain->count > GXM_TEXTURE_MAX_MIP_LEVELS ||
         source_size < chain->source_size) return SCE_GXM_ERROR_INVALID_VALUE;
@@ -2009,6 +2016,7 @@ static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipC
                                           dkImageLayoutGetSize(&layout), &destination);
     if (ret) return ret;
     dkImageInitialize(image, &layout, destination, 0);
+    *image_block=destination;
     dkCmdBufBarrier(context->cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
     for (unsigned i = 0; i < chain->count; ++i) {
         const GxmTextureLayout *level = &chain->levels[i];
@@ -2085,9 +2093,19 @@ static int upload_texture_descriptors(SceGxmContext *context)
         uint32_t offset = dk_memblock_cpu_addr_offset(tex_block->dk_memblock, tex_data);
         if (offset > tex_block->size || mip_chain.source_size > tex_block->size - offset)
             return SCE_GXM_ERROR_INVALID_VALUE;
-        if (mip_chain.count > 1 || texture_layout.block_bytes) {
-            ret = upload_texture_mip_chain(context, &mip_chain, tex_data, tex_block->size - offset, &image);
+        if (gxm_texture_cache_find(&context->texture_cache,&mip_chain,
+                tex_data,tex_block->size-offset,&image)) {
+            /* Immutable cached uploads may be referenced by many pending draws. */
+            context->timing.texture_cache_hits++;
+            staged = true;
+        } else if (mip_chain.count > 1 || texture_layout.block_bytes) {
+            DkMemBlock image_block;
+            ret = upload_texture_mip_chain(context, &mip_chain, tex_data,
+                tex_block->size - offset, &image, &image_block);
             if (ret) return ret;
+            context->timing.texture_uploads++;
+            gxm_texture_cache_store(&context->texture_cache,&context->texture_staging,
+                image_block,&mip_chain,tex_data,tex_block->size-offset,&image);
             staged = true;
         } else {
             dkImageLayoutMakerDefaults(&image_layout_maker, g_dk_device);
@@ -2100,6 +2118,8 @@ static int upload_texture_descriptors(SceGxmContext *context)
             dkImageLayoutInitialize(&image_layout, &image_layout_maker);
 
             DkMemBlock image_block = tex_block->dk_memblock;
+            bool uploaded=false;
+            const uint32_t source_available=tex_block->size-offset;
             const uint32_t type = gxm_texture_get_type(texture);
             if ((type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
                 texture_layout.pitch != texture_layout.source_pitch ||
@@ -2109,12 +2129,17 @@ static int upload_texture_descriptors(SceGxmContext *context)
                                          tex_data, tex_block->size - offset, &image_block);
                 if (ret != 0)
                     return ret;
+                context->timing.texture_uploads++;
                 offset = 0;
                 staged = true;
+                uploaded=true;
             } else if (dkImageLayoutGetSize(&image_layout) > tex_block->size - offset) {
                 return SCE_GXM_ERROR_INVALID_VALUE;
             }
             dkImageInitialize(&image, &image_layout, image_block, offset);
+            if (uploaded)
+                gxm_texture_cache_store(&context->texture_cache,&context->texture_staging,
+                    image_block,&mip_chain,tex_data,source_available,&image);
         }
         dkImageViewDefaults(&image_view, &image);
         memcpy(image_view.swizzle, texture_layout.swizzle, sizeof(image_view.swizzle));

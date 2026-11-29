@@ -835,3 +835,5 @@ successful video memory queries followed by two hundred failures produce only
 five API records and preserve failed-call outputs. Host/ARM32 checks cover
 these bounds; the independent pixel/PTS pipeline and four-fixture decoder
 checks also run with the instrumented providers.
+
+Texture upload cache: gxm_texture_cache checks exact contents of unaligned mutable sources, every mip layout/offset and source gap; per-context isolation; 1,000 unchanged lookups without new GPU storage; allocation-failure fallback; count/byte pressure; and transfer of evicted pending GPU blocks to scene retirement without premature destruction. The renderer caches only copied uploads, preserving direct guest-memory images. Cache accounting includes snapshots, metadata and GPU blocks (32 MiB / 64 entries per context). Inspired by ZCode bc4c041, with separate persistent ownership and exact byte comparison.
