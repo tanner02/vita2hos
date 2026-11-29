@@ -103,3 +103,27 @@ for every message. This motivated deferring persistence during shader bursts.
 The run was stopped through privately cached native UDP control metadata;
 fresh HOME confirmed closure even though SD HTTP reads were unreliable under
 load. No full-game performance or rendering success is established by that run.
+
+With quiet scheduling, Switch runtime
+`ed99aac0d25d0bfb145ff18f6acf9b6ef4c8cbd8` passed the same six-pair probe and
+all 49 validated readbacks/cleanup. Four-write median synchronous caller time
+was 1,634,129 microseconds, queued submission 3,709.5 microseconds (99.77%
+lower), and full asynchronous completion 2,092,939.5 microseconds. Completion
+includes the intentional quiet delay and probe activity/readback work. This
+is still an isolated persistence measurement. Report SHA-256:
+`60293d3bef0614c42a7554f22bda915f0e26a7f5b2988a31b862ee3a6c79c41f`.
+The unchanged packed-input GPU fixture also passed all 51 checks, including
+six representations and 24 pixel samples, followed by native exit zero and
+observed HOME. Both compiler cache revisions remain unchanged.
+
+The subsequent original-game capture recorded 631 shader timing rows: 584
+cold GXP entries and 47 GXP hits, with 583 observed UAM hit messages. The cold
+group medians were 37,585 microseconds for GLSL, 11,772 for UAM and 8,851.5 for
+GXP cache calls; the largest cache call was still 320,348 microseconds. These
+samples differ from the earlier run, so they do not establish a matched-scene
+or FPS speedup. Quiet scheduling relieves most median foreground delay while
+individual SD stalls remain. UDP logging is best effort; packet loss was not
+measured. No texture-reject or shader-failure records were observed. The
+autosave information screen still showed rendering corruption, and gameplay
+was not validated. This run used 13 layout retries, then closed through cached
+native UDP Stop with an acknowledgement and fresh observed HOME.
