@@ -18,6 +18,14 @@ Require all three `PASS index_fetch_*` tags and the complete base suite;
 not a hardware pass. These cases do not establish mixed index-source wrapping,
 packed shader inputs, instancing or guest buffer lifetime behavior.
 
+On Switch runtime `b7cc1a2`, the draw v17 guest from `5be4308` passed all 48
+base/index report tags, including all ten vertex formats and the three new
+indexed-fetch cases (12 expected pixel samples). Native exit was zero and
+HOME was observed before restoring the original guest/configuration. Report
+SHA256: `a927c15c5af2949053bf31430fc49f673bc4d123a93898af910831a2bf06fdcf`.
+These simple draws passed; the commercial-game rendering corruption remains
+unresolved and needs additional packed-input, shader and draw-state evidence.
+
 A successful hardware report must identify `visible_cube v9`, include
 `PASS cube_frames` and `PASS interior_ring_buffers_guards`, and end with
 `PASS visible_cube`. A built executable or successful import audit does not
