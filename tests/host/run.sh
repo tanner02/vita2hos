@@ -64,7 +64,7 @@ for source in "$atrac9_source"/*.c; do
 done
 ar rcs "$build_dir/libvita_atrac9.a" "$build_dir"/atrac9-*.o
 
-for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle net_control ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_shader_cache gxm_draw gxm_packed_input gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_gamma gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_compiled_cache gxm_cache_async libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
+for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle net_control ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_shader_cache gxm_draw gxm_packed_input gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_gamma gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_shader_input_capture gxm_compiled_cache gxm_cache_async libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
 extra_objects=
 test_cflags=
 if [ "$test" = mp4_session ] || [ "$test" = mp4_exports ]; then
@@ -107,6 +107,11 @@ esac
     -Itests/host/stubs -Iinclude -Iexternal/mlib -Iexternal/vita-headers/include \
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
+if [ "$test" = gxm_shader_input_capture ]; then
+    for mode in disabled bytes collision stream-fail write-fail concurrent; do
+        "$build_dir/$test" "$mode"
+    done
+fi
 if [ "$test" = gxm_cache_async ]; then
     for mode in create-fail start-fail close-fail wait-fail cold-finish quiet; do
         "$build_dir/$test" "$mode"
@@ -176,6 +181,7 @@ python3 tests/host/test_gxp_cache_revision.py
     -Itests/host/stubs -Iinclude tests/host/thread_probe_requests.c source/thread_probe_request.c -pthread -o "$build_dir/thread_probe_requests"
 "$build_dir/thread_probe_requests"
 python3 tests/host/test_thread_probe_request.py
+python3 tests/host/test_shader_input_decode.py
 
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"
