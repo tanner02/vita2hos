@@ -202,7 +202,10 @@ static int launch(LoadProcess *process)
 
     SceVideodec_finish();
     SceAudiodec_finish();
-    SceSysmem_finish();
+    if(SceSysmem_finish()!=0) {
+        LOG("PROCESS_EXIT_WITH_PINNED_MEMORY native_process_exit=1 device_retained=1");
+        exit_retained_process();
+    }
 
     dkDeviceDestroy(dk_device);
 

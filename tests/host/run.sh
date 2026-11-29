@@ -142,3 +142,7 @@ python3 tests/host/test_gxp_cache_revision.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude tests/host/avcodec_trace.c -pthread -o "$build_dir/avcodec_trace"
 "$build_dir/avcodec_trace"
+
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"
+"$build_dir/codec_pool"

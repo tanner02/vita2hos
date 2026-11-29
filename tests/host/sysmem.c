@@ -25,6 +25,39 @@ void dkMemBlockDestroy(DkMemBlock block)
     free(block);
 }
 
+static void span_lifetime(void)
+{
+    assert(!SceSysmem_init(NULL));
+    SceUID uid=sceKernelAllocMemBlock("leased",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,4096,NULL);
+    void *base;assert(uid>0 && !sceKernelGetMemBlockBase(uid,&base));
+    SceSysmemLease first={0},second={0};
+    assert(!SceSysmem_acquire_span(base,0,&first));
+    assert(!SceSysmem_acquire_span((unsigned char *)base+4095,2,&first));
+    assert(SceSysmem_acquire_span(base,4096,&first));
+    assert(!SceSysmem_acquire_span(base,1,&first));
+    assert(SceSysmem_acquire_span((unsigned char *)base+128,256,&second));
+    assert(!sceKernelFreeMemBlock(uid) && live_mappings==1);
+    void *sentinel=(void *)1;assert((uint32_t)sceKernelGetMemBlockBase(uid,&sentinel)==SCE_KERNEL_ERROR_INVALID_UID && sentinel==(void *)1);
+    assert((uint32_t)sceKernelFindMemBlockByAddr(base,1)==SCE_KERNEL_ERROR_BLOCK_ERROR);
+    SceSysmemLease stale={0};assert(!SceSysmem_acquire_span(base,1,&stale));
+    memset(base,0x5a,4096); /* Both memory and GPU mapping survive UID removal. */
+    assert(SceSysmem_finish()==-1 && live_mappings==1);
+    assert(SceSysmem_release_span(&first) && live_mappings==1);
+    assert(!SceSysmem_release_span(&first));
+    assert(SceSysmem_release_span(&second) && live_mappings==0);
+    assert(!SceSysmem_finish());
+    assert(!SceSysmem_init(NULL));
+    uid=sceKernelAllocMemBlock("registered lease",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,4096,NULL);
+    assert(uid>0 && !sceKernelGetMemBlockBase(uid,&base));
+    assert(SceSysmem_acquire_span(base,4096,&first));
+    assert(SceSysmem_finish()==-1 && live_mappings==1);
+    assert(SceSysmem_init(NULL)==-1);
+    assert(!sceKernelGetMemBlockBase(uid,&sentinel) && sentinel==base);
+    assert(SceSysmem_release_span(&first));
+    assert(!SceSysmem_finish() && !live_mappings);
+    assert(!SceSysmem_finish());
+}
+
 int main(void)
 {
     void *base;
@@ -111,6 +144,7 @@ int main(void)
     assert(SceSysmem_get_next_uid()==0xffff);
     assert(SceSysmem_get_next_uid()==0x10100);
     assert(SceSysmem_get_next_uid()==0x10101);
-    puts("SceSysmem regression checks passed.");
+    span_lifetime();
+    puts("SceSysmem regression checks and retained-span lifetime/checked teardown passed.");
     return 0;
 }

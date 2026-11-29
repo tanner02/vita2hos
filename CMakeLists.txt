@@ -88,6 +88,7 @@ add_executable(vita2hos
     source/gxm_texture_usage.c
     source/gxm_texture_staging.c
     source/gxm_texture_cache.c
+    source/codec_pool.c
     source/gxm_shader_identity.c
     source/gxm_compiled_cache.c
     source/deko_utils.c

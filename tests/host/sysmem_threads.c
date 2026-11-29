@@ -68,6 +68,12 @@ static void *free_block(void *argument)
 {
     Free *f=argument;pthread_barrier_wait(&start);f->result=sceKernelFreeMemBlock(f->uid);return NULL;
 }
+typedef struct { uintptr_t address;bool acquired;SceSysmemLease lease; } Pin;
+static void *pin_block(void *argument)
+{
+    Pin *p=argument;pthread_barrier_wait(&start);
+    p->acquired=SceSysmem_acquire_span((void *)p->address,4096,&p->lease);return NULL;
+}
 int main(void)
 {
     alarm(20);assert(!SceSysmem_init(NULL));
@@ -83,7 +89,22 @@ int main(void)
                (!b.result && (uint32_t)a.result==SCE_KERNEL_ERROR_INVALID_UID));
         assert(!atomic_load(&live));
     }
-    assert(!pthread_barrier_destroy(&start));SceSysmem_finish();
+    for(unsigned i=0;i<64;++i) {
+        SceUID uid=sceKernelAllocMemBlock("pin race",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,4096,NULL);
+        void *base;assert(uid>0 && !sceKernelGetMemBlockBase(uid,&base));
+        Pin pin={.address=(uintptr_t)base};Free released={.uid=uid};pthread_t tp,tf;
+        assert(!pthread_create(&tp,NULL,pin_block,&pin) && !pthread_create(&tf,NULL,free_block,&released));
+        pthread_barrier_wait(&start);
+        assert(!pthread_join(tp,NULL) && !pthread_join(tf,NULL) && !released.result);
+        if(pin.acquired) {
+            assert(atomic_load(&live)==1);
+            memset((void *)pin.address,0x5a,4096);
+            assert(SceSysmem_finish()==-1);
+            assert(SceSysmem_release_span(&pin.lease));
+        }
+        assert(!atomic_load(&live));
+    }
+    assert(!pthread_barrier_destroy(&start));assert(!SceSysmem_finish());
     pthread_rwlock_destroy(&g_vita_memblock_infos_lock);
-    puts("Sysmem query snapshots and concurrent free ownership checks passed.");
+    puts("Sysmem query snapshots, concurrent free ownership and acquire/free lifetime races passed.");
 }
