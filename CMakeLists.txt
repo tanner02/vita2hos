@@ -146,6 +146,7 @@ add_executable(vita2hos
     source/load_fixed_layout.c
     source/load_image.c
     source/load_retry.c
+    source/load_preflight.c
     source/host_control.c
     source/load_layout.c
     source/load_format.c

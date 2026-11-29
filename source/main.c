@@ -19,6 +19,8 @@
 #include "launch_mode.h"
 #include "load_module_paths.h"
 #include "load_retry.h"
+#include "load_preflight.h"
+#include <limits.h>
 #include "log.h"
 #include "module.h"
 #include "netlog.h"
@@ -229,6 +231,32 @@ static LoadRetryPacket read_layout_retry(void)
     return packet;
 }
 
+typedef struct {FILE *file;size_t bytes;} PreflightFile;
+static bool preflight_read(void *user,uint64_t offset,void *data,size_t size)
+{
+    PreflightFile *input=user;
+    if(offset>LONG_MAX || fseek(input->file,(long)offset,SEEK_SET))return false;
+    size_t got=fread(data,1,size,input->file);input->bytes+=got;return got==size;
+}
+static bool preflight_guest(uint64_t *tag)
+{
+    *tag=0;
+    const u32 ids[]={InfoType_AliasRegionAddress,InfoType_AliasRegionSize,
+                     InfoType_HeapRegionAddress,InfoType_HeapRegionSize};
+    u64 values[4];
+    for(unsigned i=0;i<4;++i)if(R_FAILED(svcGetInfo(&values[i],ids[i],CUR_PROCESS_HANDLE,0)))return false;
+    LoadPreflightRegion regions[]={{values[0],values[1]},{values[2],values[3]}};
+    FILE *file=fopen(VITA2HOS_EXE_FILE,"rb");if(!file)return false;
+    bool conflict=false;long size;
+    if(!fseek(file,0,SEEK_END) && (size=ftell(file))>=0) {
+        PreflightFile input={file,0};
+        conflict=load_preflight_conflict(preflight_read,&input,(uint64_t)size,regions,2,tag);
+        if(*tag)LOG("LOAD_LAYOUT_PREFLIGHT conflict=%u metadata_bytes=%zu file_bytes=%ld",
+                    (unsigned)conflict,input.bytes,size);
+    }
+    fclose(file);return conflict;
+}
+
 int main(int argc, char *argv[])
 {
     time_t now;
@@ -265,14 +293,19 @@ int main(int argc, char *argv[])
     if (load_module_paths_file(&modules, VITA2HOS_MODULES_FILE, VITA2HOS_APP0_PATH) < 0)
         fatal_error("Error reading guest module list.",
                     "Check /vita2hos/modules.txt and /vita2hos/log.txt.");
-    ret = load_process_load_app(&process, VITA2HOS_EXE_FILE, VITA2HOS_APP0_PATH, &modules);
+    uint64_t layout_tag=0;
+    if(preflight_guest(&layout_tag))ret=LOAD_LAYOUT_CONFLICT;
+    else ret = load_process_load_app(&process, VITA2HOS_EXE_FILE, VITA2HOS_APP0_PATH, &modules);
     if (ret == LOAD_LAYOUT_CONFLICT) {
+        /* A metadata tag is only a retry identity. Full content hashing,
+         * validation and mapping still run on every feasible layout. */
+        uint64_t retry_tag=layout_tag?layout_tag:process.source_tag;
         u64 program_id = 0;
         LoadRetryPacket next;
         Result result = svcGetInfo(&program_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
         LOG("Layout retry host program ID: 0x%016" PRIx64 ", query result 0x%x", program_id, result);
         if (R_SUCCEEDED(result) && appletGetAppletType() == AppletType_Application &&
-            load_retry_next(&previous_retry, process.source_tag, program_id, &next)) {
+            load_retry_next(&previous_retry, retry_tag, program_id, &next)) {
             LOG("Restarting vita2hos for a compatible address layout: attempt %u/%u",
                 next.attempts, LOAD_LAYOUT_RETRY_LIMIT);
             result = appletRestartProgram(&next, sizeof(next));
@@ -280,12 +313,12 @@ int main(int argc, char *argv[])
             if (R_SUCCEEDED(result)) {if(host_control_finish()<0)remote_stop_process();return 0;}
         }
         LOG("Fixed-address layout unavailable; restart count %u, request result 0x%x",
-            load_retry_count(&previous_retry, process.source_tag), result);
+            load_retry_count(&previous_retry, retry_tag), result);
         fatal_error("Could not reserve memory for the Vita program.",
                     "Relaunch vita2hos to try another layout. Details: /vita2hos/log.txt");
     }
     if (ret == 0) {
-        LOG("Compatible layout after %u restarts", load_retry_count(&previous_retry, process.source_tag));
+        LOG("Compatible layout after %u restarts", load_retry_count(&previous_retry, layout_tag?layout_tag:process.source_tag));
         LOG("Launching PlayStation Vita executable!");
 
         process.dependencies_only=dependencies_only;

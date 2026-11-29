@@ -123,3 +123,7 @@ python3 tests/host/test_remote_stop.py
 "$build_dir/lwmutex_trace"
 
 python3 tests/host/test_gxp_cache_revision.py
+
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Itests/host/stubs -Iinclude -Iexternal/vita-headers/include tests/host/load_preflight.c -o "$build_dir/load_preflight"
+"$build_dir/load_preflight"
