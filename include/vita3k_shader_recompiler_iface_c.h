@@ -8,6 +8,8 @@ extern "C" {
 #endif
 
 bool gxp_uniform_layout_c(const SceGxmProgram *program, GxmUniformLayout *layout);
+/* Read at program creation, before caller-owned GXP storage can be reused. */
+bool gxp_reads_fragment_color_c(const SceGxmProgram *program);
 /* Named inputs use shader declaration locations; stripped shaders use the
  * attribute hint index and float conversion. Failure preserves output. */
 bool gxp_vertex_input_c(const SceGxmProgram *program, uint32_t reg_index,

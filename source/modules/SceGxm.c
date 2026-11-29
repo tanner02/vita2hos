@@ -20,6 +20,7 @@
 #include "gxm/gxm_to_dk.h"
 #include "gxm/util.h"
 #include "gxm/draw.h"
+#include "gxm/ordered_draw.h"
 #include "gxm/ring.h"
 #include "gxm/viewport.h"
 #include "gxm/region_clip.h"
@@ -48,7 +49,9 @@
 typedef struct SceGxmContext {
     SceGxmContextParams params;
     DkMemBlock cmdbuf_memblock;
+    uint32_t cmdbuf_offset;
     DkCmdBuf cmdbuf;
+    GxmStagingBlock *command_staging;
     struct {
         DkMemBlock memblock;
         uint32_t size, offset;
@@ -64,6 +67,8 @@ typedef struct SceGxmContext {
         uint64_t scene_start, retire_wait, retire_release, textures, uniforms;
         uint64_t texture_lookup,texture_cache,texture_prepare,texture_descriptors;
         uint64_t texture_source_bytes;
+        uint64_t command_bytes, framebuffer_primitives;
+        unsigned command_blocks;
         unsigned draws, texture_batches, texture_cache_hits, texture_uploads;
     } timing;
     /* Dynamic state */
@@ -168,6 +173,7 @@ typedef struct SceGxmFragmentProgram {
     GxmProgramRef ref;
     uint32_t default_uniform_count;
     uint16_t texture_mask;
+    bool reads_fragment_color;
     GxmUniformLayout uniform_layout;
     SceGxmOutputRegisterFormat outputFormat;
     SceGxmMultisampleMode multisampleMode;
@@ -354,6 +360,28 @@ EXPORT(SceGxm, 0xB627DE66, int, sceGxmTerminate)
     return 0;
 }
 
+/* Extra commands (including ordered framebuffer reads) can exceed the guest
+ * VDM ring. Keep overflow blocks immutable until scene retirement. Deko's
+ * callback has no error return; allocation failure must terminate this native
+ * process rather than let its writer continue with insufficient storage. */
+static void context_add_command_memory(void *user, DkCmdBuf cmdbuf, size_t minimum)
+{
+    SceGxmContext *context = user;
+    if (!minimum || minimum > UINT32_MAX - (DK_MEMBLOCK_ALIGNMENT - 1U))
+        svcExitProcess();
+    uint32_t size = ((uint32_t)minimum + DK_MEMBLOCK_ALIGNMENT - 1U) &
+                    ~(DK_MEMBLOCK_ALIGNMENT - 1U);
+    if (size < 65536U) size = 65536U;
+    GxmStagingBlock *entry = gxm_staging_acquire(&context->staging_pool, g_dk_device, size,
+        DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (!entry) svcExitProcess();
+    entry->next = context->command_staging;
+    context->command_staging = entry;
+    context->timing.command_blocks++;
+    context->timing.command_bytes+=size;
+    dkCmdBufAddMemory(cmdbuf, entry->block, 0, size);
+}
+
 EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *params,
        SceGxmContext **context)
 {
@@ -379,7 +407,10 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
     ctx->texture_cache.max_bytes=32U*1024U*1024U;
     ctx->texture_cache.max_count=64;
     ctx->cmdbuf_memblock=blocks[0];
+    ctx->cmdbuf_offset=offsets[0];
     dkCmdBufMakerDefaults(&cmdbuf_maker,g_dk_device);
+    cmdbuf_maker.userData=ctx;
+    cmdbuf_maker.cbAddMem=context_add_command_memory;
     ctx->cmdbuf=dkCmdBufCreate(&cmdbuf_maker);
     assert(ctx->cmdbuf);
     dkCmdBufAddMemory(ctx->cmdbuf,blocks[0],offsets[0],sizes[0]);
@@ -442,10 +473,11 @@ EXPORT(SceGxm, 0xEDDC5FB2, int, sceGxmDestroyContext, SceGxmContext *context)
     gxm_texture_staging_release(&context->texture_staging);
     gxm_depth_staging_release(&context->depth_staging,g_render_queue);
     gxm_uniform_staging_release(&context->uniform_staging);
+    dkCmdBufDestroy(context->cmdbuf);
+    gxm_staging_retire(NULL,&context->command_staging);
     gxm_staging_pool_release(&context->staging_pool);
     dkMemBlockDestroy(context->gxm_vert_unif_block_memblock);
     dkMemBlockDestroy(context->gxm_frag_unif_block_memblock);
-    dkCmdBufDestroy(context->cmdbuf);
 
     if (context->state.background_ds.memblock)
         dkMemBlockDestroy(context->state.background_ds.memblock);
@@ -614,7 +646,7 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
         uint32_t *spirv;
         uint32_t num_instr;
 
-        ret = convert_gxp_to_spirv_c(&spirv, &num_instr, program, prefix, false, false, false, false,
+        ret = convert_gxp_to_spirv_c(&spirv, &num_instr, program, prefix, false, true, false, false,
                                      attributes, attributeCount, false, false, SHADER_DUMP_CB);
         if (ret) {
             dump_shader_spirv(prefix, spirv, num_instr);
@@ -624,7 +656,7 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
 
         LOG("Converting shader (%s) to GLSL...", prefix);
         uint64_t glsl_start=armGetSystemTick();
-        ret = convert_gxp_to_glsl_c(&glsl, program, prefix, false, false, false, false, attributes,
+        ret = convert_gxp_to_glsl_c(&glsl, program, prefix, false, true, false, false, attributes,
                                     attributeCount, false, false, SHADER_DUMP_CB);
         glsl_ticks=armGetSystemTick()-glsl_start;
         LOG("  ret: %d", ret);
@@ -821,6 +853,7 @@ EXPORT(SceGxm, 0x4ED2E49D, int, sceGxmShaderPatcherCreateFragmentProgram,
     atomic_init(&fragment_program->ref.count, 1);
     fragment_program->program = programId->programHeader;
     fragment_program->texture_mask = shader_texture_mask(programId->programHeader,"frag");
+    fragment_program->reads_fragment_color = gxp_reads_fragment_color_c(programId->programHeader);
     fragment_program->default_uniform_count = programId->programHeader->default_uniform_buffer_count;
     if (!gxp_uniform_layout_c(programId->programHeader, &fragment_program->uniform_layout)) {
         free(fragment_program);
@@ -1259,16 +1292,23 @@ EXPORT(SceGxm, 0x8734FF4E, int, sceGxmBeginScene, SceGxmContext *context, unsign
     sceGxmSetDefaultRegionClipAndViewport(context, validRegion ? validRegion->xMax : rt_width - 1U,
                                          validRegion ? validRegion->yMax : rt_height - 1U);
 
-    if (context->texture_staging || context->uniform_staging || context->depth_staging) {
+    if (context->texture_staging || context->uniform_staging || context->depth_staging ||
+        context->command_staging) {
         /* The previous scene was submitted by EndScene. Reuse its temporary
          * blocks only after the GPU is finished; every new draw still gets
          * its own snapshot. Idle storage is bounded per context. */
         uint64_t retire_start=armGetSystemTick();
         dkQueueWaitIdle(g_render_queue);
+        /* Reset the writer to the guest ring before releasing the most recent
+         * overflow block, which deko otherwise retains as its default slice. */
+        dkCmdBufClear(context->cmdbuf);
+        dkCmdBufAddMemory(context->cmdbuf,context->cmdbuf_memblock,context->cmdbuf_offset,
+                          context->params.vdmRingBufferMemSize);
         context->timing.retire_wait=armGetSystemTick()-retire_start;
         retire_start=armGetSystemTick();
         gxm_staging_retire(&context->staging_pool,&context->texture_staging);
         gxm_staging_retire(&context->staging_pool,&context->uniform_staging);
+        gxm_staging_retire(&context->staging_pool,&context->command_staging);
         gxm_depth_staging_release(&context->depth_staging,g_render_queue);
         context->timing.retire_release=armGetSystemTick()-retire_start;
     }
@@ -1477,7 +1517,8 @@ EXPORT(SceGxm, 0xFE300E2F, int, sceGxmEndScene, SceGxmContext *context,
     LOG("GXM_SCENE_TIMING context=%p target=%p width=%u height=%u wall_us=%" PRIu64 " retire_wait_us=%" PRIu64
         " retire_release_us=%" PRIu64 " textures_us=%" PRIu64 " uniforms_us=%" PRIu64 " draws=%u texture_batches=%u core=%u texture_cache_hits=%u texture_uploads=%u"
         " texture_lookup_us=%" PRIu64 " texture_cache_us=%" PRIu64 " texture_prepare_us=%" PRIu64
-        " texture_descriptors_us=%" PRIu64 " texture_source_bytes=%" PRIu64,
+        " texture_descriptors_us=%" PRIu64 " texture_source_bytes=%" PRIu64
+        " command_blocks=%u command_bytes=%" PRIu64 " framebuffer_primitives=%" PRIu64,
         context,render_target,render_target->params.width,render_target->params.height,
         armTicksToNs(armGetSystemTick()-context->timing.scene_start)/1000,
         armTicksToNs(context->timing.retire_wait)/1000,armTicksToNs(context->timing.retire_release)/1000,
@@ -1486,7 +1527,8 @@ EXPORT(SceGxm, 0xFE300E2F, int, sceGxmEndScene, SceGxmContext *context,
         context->timing.texture_cache_hits,context->timing.texture_uploads,
         armTicksToNs(context->timing.texture_lookup)/1000,armTicksToNs(context->timing.texture_cache)/1000,
         armTicksToNs(context->timing.texture_prepare)/1000,armTicksToNs(context->timing.texture_descriptors)/1000,
-        context->timing.texture_source_bytes);
+        context->timing.texture_source_bytes,context->timing.command_blocks,
+        context->timing.command_bytes,context->timing.framebuffer_primitives);
 
     return 0;
 }
@@ -1634,6 +1676,9 @@ EXPORT(SceGxm, 0xAD2F48D9, void, sceGxmSetFragmentProgram, SceGxmContext *contex
     context->state.dirty.bit.blend = true;
 
     if (gxm_texture_usage_select(&context->state.used_textures,false,fragmentProgram->texture_mask))
+        context->state.dirty.bit.textures = true;
+    if (!context->state.fragment_program ||
+        context->state.fragment_program->reads_fragment_color != fragmentProgram->reads_fragment_color)
         context->state.dirty.bit.textures = true;
     context->state.fragment_program = fragmentProgram;
     context->state.dirty.bit.fragment_shader = true;
@@ -2107,9 +2152,16 @@ static int upload_texture_descriptors(SceGxmContext *context)
     int ret;
     bool staged = false;
     struct {
-        DkImageDescriptor images[GXM_TEXTURE_BINDING_COUNT];
+        /* Storage images have a separate shader binding namespace, but share
+         * deko's image descriptor table with sampled textures. */
+        DkImageDescriptor images[GXM_TEXTURE_BINDING_COUNT + 1];
         DkSamplerDescriptor samplers[GXM_TEXTURE_BINDING_COUNT];
     } descriptors = {0};
+
+    if (context->state.fragment_program->reads_fragment_color) {
+        dkImageDescriptorInitialize(&descriptors.images[GXM_TEXTURE_BINDING_COUNT],
+            &context->state.render_target->shadow_color_surface.view,true,false);
+    }
 
     for (int i = 0; i < GXM_TEXTURE_BINDING_COUNT; i++) {
         /* Skip inactive slots before reading even their address/format. Bound
@@ -2240,10 +2292,13 @@ static int upload_texture_descriptors(SceGxmContext *context)
                       DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache |
                       (staged ? DkInvalidateFlags_Image : 0));
     desc_addr = dkMemBlockGetGpuAddr(descriptor_block);
-    dkCmdBufBindImageDescriptorSet(context->cmdbuf, desc_addr, GXM_TEXTURE_BINDING_COUNT);
+    dkCmdBufBindImageDescriptorSet(context->cmdbuf, desc_addr, GXM_TEXTURE_BINDING_COUNT + 1);
     dkCmdBufBindSamplerDescriptorSet(
-        context->cmdbuf, desc_addr + GXM_TEXTURE_BINDING_COUNT * sizeof(DkImageDescriptor),
+        context->cmdbuf, desc_addr + (GXM_TEXTURE_BINDING_COUNT + 1) * sizeof(DkImageDescriptor),
         GXM_TEXTURE_BINDING_COUNT);
+    if (context->state.fragment_program->reads_fragment_color)
+        dkCmdBufBindImage(context->cmdbuf,DkStage_Fragment,0,
+                          dkMakeImageHandle(GXM_TEXTURE_BINDING_COUNT));
     context->timing.texture_descriptors+=armGetSystemTick()-descriptor_start;
     return 0;
 }
@@ -2542,22 +2597,72 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
     if (ret != 0)
         return ret;
 
+    const bool framebuffer_read = context->state.fragment_program->reads_fragment_color;
+    GxmOrderedDrawPlan ordered = {0};
+    DkGpuAddr index_address = dkMemBlockGetGpuAddr(index_block->dk_memblock) + index_offset;
+    DkIdxFormat native_index_type = gxm_to_dk_idx_format(indexType);
+    if (framebuffer_read) {
+        /* Multisample fetch needs sample-aware shader variants and storage;
+         * an image2D view of a multisample attachment is not equivalent. */
+        if (context->state.render_target->shadow_color_surface.ms_mode != DkMsMode_1x)
+            return SCE_GXM_ERROR_UNSUPPORTED;
+        ret = gxm_ordered_draw_plan(primType,indexCount,&ordered);
+        if (ret) return ret;
+        if (ordered.expand && ordered.primitives && instances) {
+            uint64_t bytes = (uint64_t)ordered.expanded_indices * sizeof(uint32_t);
+            if (bytes > UINT32_MAX) return SCE_GXM_ERROR_OUT_OF_MEMORY;
+            uint32_t *expanded = malloc((size_t)bytes);
+            if (!expanded) return SCE_GXM_ERROR_OUT_OF_MEMORY;
+            ret = gxm_ordered_draw_expand(&ordered,primType,indexType,indexData,indexCount,
+                                           expanded,(size_t)bytes);
+            DkMemBlock block = NULL;
+            if (!ret) ret = gxm_texture_stage_data_pooled(g_dk_device,&context->texture_staging,
+                &context->staging_pool,expanded,(uint32_t)bytes,&block);
+            free(expanded);
+            if (ret) return ret;
+            index_address = dkMemBlockGetGpuAddr(block);
+            native_index_type = DkIdxFormat_Uint32;
+            primitive = DkPrimitive_Triangles;
+        }
+    }
+
     DkMemBlock snapshots[2]={0};uint32_t dirty=context->state.dirty.raw;
     ret = context_flush_dirty_state(context,snapshots);
     if (ret != 0)
         return ret;
 
-    dkCmdBufBindIdxBuffer(context->cmdbuf, gxm_to_dk_idx_format(indexType),
-                          dkMemBlockGetGpuAddr(index_block->dk_memblock) + index_offset);
+    dkCmdBufBindIdxBuffer(context->cmdbuf,native_index_type,index_address);
     DkScissor scissors[4];
     unsigned scissor_count = gxm_region_clip_scissors(&context->state.region_clip,
         context->state.render_target->params.width, context->state.render_target->params.height,
         scissors);
-    for (unsigned i = 0; i < scissor_count; ++i) {
-        dkCmdBufSetScissors(context->cmdbuf, 0, &scissors[i], 1);
-        dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
+    if (framebuffer_read) {
+        /* No interlock exists in the pinned compiler. Finish preceding work
+         * before reading the attachment, then serialize each primitive and
+         * instance, including overlap within one guest draw. Scissors are
+         * disjoint, so their pieces can share one completion barrier. */
+        dkCmdBufBarrier(context->cmdbuf,DkBarrier_Primitives,
+                        DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+        for (uint32_t instance = 0; instance < instances; ++instance) {
+            for (uint32_t p = 0; p < ordered.primitives; ++p) {
+                for (unsigned i = 0; i < scissor_count; ++i) {
+                    dkCmdBufSetScissors(context->cmdbuf,0,&scissors[i],1);
+                    dkCmdBufDrawIndexed(context->cmdbuf,primitive,ordered.vertices,1,
+                                         p * ordered.vertices,0,instance);
+                }
+                if (scissor_count) {
+                    dkCmdBufBarrier(context->cmdbuf,DkBarrier_Primitives,DkInvalidateFlags_Image);
+                    context->timing.framebuffer_primitives++;
+                }
+            }
+        }
+    } else {
+        for (unsigned i = 0; i < scissor_count; ++i) {
+            dkCmdBufSetScissors(context->cmdbuf, 0, &scissors[i], 1);
+            dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
+        }
     }
-    if(scissor_count){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count);}
+    if(scissor_count && (!framebuffer_read || (ordered.primitives && instances))){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count);}
     context->timing.draws++;
 
     return 0;

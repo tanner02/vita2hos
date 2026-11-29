@@ -76,6 +76,8 @@ int main(void)
         assert(live==expected && layout_count==expected && allocation_calls==expected);
         assert(layouts[0].msMode==mode && layouts[1].msMode==mode &&
             layouts[0].format==DkImageFormat_RGBA8_Unorm && layouts[1].format==DkImageFormat_ZF32_X24S8);
+        assert(layouts[0].flags == (DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
+            (mode==DkMsMode_1x ? DkImageFlags_UsageLoadStore : DkImageFlags_HwCompression)));
         assert(color.view.pImage==&color.image && depth.view.pImage==&depth.image);
         if (expected==3)
             assert(layouts[2].msMode==DkMsMode_1x && layouts[2].type==DkImageType_2D &&

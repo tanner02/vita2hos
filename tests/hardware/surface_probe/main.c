@@ -6,11 +6,16 @@
 #include <psp2/kernel/processmgr.h>
 #include <stdint.h>
 #include <stddef.h>
+#if defined(VITA2HOS_VISIBLE_CUBE) || defined(VITA2HOS_FRAMEBUFFER_READ_PROBE)
+#define VITA2HOS_GUARDED_RINGS
+#endif
 #ifdef VITA2HOS_DRAW_PROBE
 #include "draw_probe.h"
 #ifdef VITA2HOS_VISIBLE_CUBE
 #define PROBE_NAME "visible_cube"
-#ifdef VITA2HOS_PACKED_FETCH_PROBE
+#ifdef VITA2HOS_FRAMEBUFFER_READ_PROBE
+#define PROBE_VERSION "18"
+#elif defined(VITA2HOS_PACKED_FETCH_PROBE)
 #define PROBE_VERSION "17"
 #elif defined(VITA2HOS_TEXTURE_GAMMA_PROBE)
 #define PROBE_VERSION "16"
@@ -30,7 +35,9 @@
 #define PROBE_REPORT "app0:/visible-cube.txt"
 #else
 #define PROBE_NAME "draw_probe"
-#ifdef VITA2HOS_PACKED_FETCH_PROBE
+#ifdef VITA2HOS_FRAMEBUFFER_READ_PROBE
+#define PROBE_VERSION "21"
+#elif defined(VITA2HOS_PACKED_FETCH_PROBE)
 #define PROBE_VERSION "20"
 #elif defined(VITA2HOS_TEXTURE_GAMMA_PROBE)
 #define PROBE_VERSION "19"
@@ -63,7 +70,7 @@ static SceUID allocations[32];
 #endif
 static unsigned allocation_count;
 static SceUID report = -1;
-#ifdef VITA2HOS_VISIBLE_CUBE
+#ifdef VITA2HOS_GUARDED_RINGS
 static unsigned char *ring_guards[4];
 enum { RING_GUARD_SIZE = 4096 };
 #endif
@@ -145,21 +152,24 @@ int module_start(SceSize args, void *argp)
     params.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
     params.hostMem = allocate(params.hostMemSize);
     params.vdmRingBufferMemSize = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
-#ifndef VITA2HOS_VISIBLE_CUBE
+#ifdef VITA2HOS_FRAMEBUFFER_READ_PROBE
+    params.vdmRingBufferMemSize = 4096;
+#endif
+#ifndef VITA2HOS_GUARDED_RINGS
     params.vdmRingBufferMem = allocate(params.vdmRingBufferMemSize);
 #endif
     params.vertexRingBufferMemSize = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
-#ifndef VITA2HOS_VISIBLE_CUBE
+#ifndef VITA2HOS_GUARDED_RINGS
     params.vertexRingBufferMem = allocate(params.vertexRingBufferMemSize);
 #endif
     params.fragmentRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
-#ifndef VITA2HOS_VISIBLE_CUBE
+#ifndef VITA2HOS_GUARDED_RINGS
     params.fragmentRingBufferMem = allocate(params.fragmentRingBufferMemSize);
 #endif
     params.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
     void *usse = allocate(params.fragmentUsseRingBufferMemSize);
     uint32_t *buffers[2] = {allocate(PIXELS * 4), allocate(PIXELS * 4)};
-#ifdef VITA2HOS_VISIBLE_CUBE
+#ifdef VITA2HOS_GUARDED_RINGS
     /* Put all three rings in one allocation, each behind a page-sized guard.
      * Correct GPU and CPU addressing must retain their distinct offsets. */
     unsigned slab_size = params.vdmRingBufferMemSize + params.vertexRingBufferMemSize +
@@ -317,10 +327,10 @@ done:
     if (context) sceGxmDestroyContext(context);
     if (target) sceGxmDestroyRenderTarget(target);
     if (initialized) sceGxmTerminate();
-#ifndef VITA2HOS_VISIBLE_CUBE
+#ifndef VITA2HOS_GUARDED_RINGS
     while (allocation_count) sceKernelFreeMemBlock(allocations[--allocation_count]);
 #endif
-#ifdef VITA2HOS_VISIBLE_CUBE
+#ifdef VITA2HOS_GUARDED_RINGS
     if (!status) {
         for (unsigned i=0;i<4;++i) for (unsigned j=0;j<RING_GUARD_SIZE;++j) {
             if (ring_guards[i][j]!=0xa5) {

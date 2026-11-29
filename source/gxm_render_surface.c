@@ -51,7 +51,8 @@ bool dk_render_surfaces_create(DkDevice device,dk_surface_t *color,dk_surface_t 
         return false;
     *color=(dk_surface_t){0};*depth=(dk_surface_t){0};*resolve=(dk_surface_t){0};
     if (dk_surface_create_ms(device,color,width,height,DkImageFormat_RGBA8_Unorm,
-            DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine|DkImageFlags_HwCompression,mode) &&
+            DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine|
+                (mode==DkMsMode_1x ? DkImageFlags_UsageLoadStore : DkImageFlags_HwCompression),mode) &&
         dk_surface_create_ms(device,depth,width,height,DkImageFormat_ZF32_X24S8,
             DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine,mode) &&
         (mode==DkMsMode_1x || dk_surface_create(device,resolve,width,height,

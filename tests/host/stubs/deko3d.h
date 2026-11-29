@@ -98,7 +98,8 @@ typedef void *DkQueue;
 typedef struct { unsigned unused; } DkImage;
 typedef struct { const DkImage *pImage;DkImageFormat format; } DkImageView;
 typedef enum { DkMsMode_1x,DkMsMode_2x,DkMsMode_4x,DkMsMode_8x } DkMsMode;
-enum { DkImageFlags_UsageRender=1,DkImageFlags_Usage2DEngine=2,DkImageFlags_HwCompression=4 };
+enum { DkImageFlags_UsageRender=1,DkImageFlags_Usage2DEngine=2,DkImageFlags_HwCompression=4,
+       DkImageFlags_UsageLoadStore=8 };
 typedef enum { DkImageType_2D,DkImageType_2DMS } DkImageType;
 typedef struct { DkDevice device;DkImageFormat format;uint32_t flags,dimensions[3];
     DkMsMode msMode;DkImageType type; } DkImageLayoutMaker;

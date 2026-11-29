@@ -10,6 +10,11 @@
 
 extern "C" {
 
+bool gxp_reads_fragment_color_c(const SceGxmProgram *program)
+{
+    return program && program->is_fragment() && program->is_frag_color_used();
+}
+
 bool gxp_vertex_input_c(const SceGxmProgram *program, uint32_t reg_index,
                         uint32_t hint_index, GxmVertexInput *input)
 {

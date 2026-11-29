@@ -446,6 +446,9 @@ static GxmUniformLayout check_layout(const SceGxmProgram *program, const std::st
 int main(int argc, char **argv)
 {
     try {
+        const bool framebuffer_read = argc > 1 &&
+            std::string_view(argv[argc-1]) == "--framebuffer-read";
+        if (framebuffer_read) --argc;
         const bool captured_hints=argc==6 && std::string_view(argv[4])=="--hints";
         if ((argc == 3 || argc == 4 || captured_hints) && std::string_view(argv[1]) == "--single") {
             const auto size = std::filesystem::file_size(argv[2]);
@@ -500,7 +503,7 @@ int main(int argc, char **argv)
             char *glsl = nullptr;
             // Captured mode preserves hint order and the runtime stage name.
             const char *name=captured_hints?(program->is_fragment()?"frag":"vert"):"corpus";
-            require(convert_gxp_to_glsl_c(&glsl, program, name, false, false, false,
+            require(convert_gxp_to_glsl_c(&glsl, program, name, false, framebuffer_read, false,
                         false, hints.empty()?nullptr:hints.data(), hints.size(), false, false, nullptr), "runtime GLSL translation failed");
             require(glsl && *glsl, "empty GLSL translation");
             if (argc == 4 || captured_hints) {
@@ -512,6 +515,7 @@ int main(int argc, char **argv)
             std::cout << "TRANSLATED stage=" << (program->is_fragment() ? "fragment" : "vertex")
                       << " uniform_bytes=" << layout.size << " glsl_bytes=" << std::strlen(glsl) << '\n';
             if(captured_hints)std::cout<<"CAPTURE_HINTS count="<<hints.size()<<'\n';
+            if(framebuffer_read)std::cout<<"FRAMEBUFFER_READ texture_barrier=1 interlock=0\n";
             free(glsl);
             return 0;
         }

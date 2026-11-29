@@ -52,3 +52,6 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME captured_input_hints COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_capture_hints.py" "$<TARGET_FILE:shader_integration>"
     "${REPO}/external/Vita3K/tools/native-tool/src/shaders/texture_v.gxp")
+add_test(NAME framebuffer_read_translation COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_framebuffer_read.py" "$<TARGET_FILE:shader_integration>"
+    "${REPO}/external/Vita3K/tools/native-tool/src/shaders/clear_f.gxp")
