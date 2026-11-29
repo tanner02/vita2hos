@@ -61,6 +61,8 @@ typedef struct SceGxmContext {
     GxmTextureCache texture_cache;
     struct {
         uint64_t scene_start, retire_wait, retire_release, textures, uniforms;
+        uint64_t texture_lookup,texture_cache,texture_prepare,texture_descriptors;
+        uint64_t texture_source_bytes;
         unsigned draws, texture_batches, texture_cache_hits, texture_uploads;
     } timing;
     /* Dynamic state */
@@ -1464,13 +1466,18 @@ EXPORT(SceGxm, 0xFE300E2F, int, sceGxmEndScene, SceGxmContext *context,
     context->state.in_scene = false;
 
     LOG("GXM_SCENE_TIMING context=%p target=%p width=%u height=%u wall_us=%" PRIu64 " retire_wait_us=%" PRIu64
-        " retire_release_us=%" PRIu64 " textures_us=%" PRIu64 " uniforms_us=%" PRIu64 " draws=%u texture_batches=%u core=%u texture_cache_hits=%u texture_uploads=%u",
+        " retire_release_us=%" PRIu64 " textures_us=%" PRIu64 " uniforms_us=%" PRIu64 " draws=%u texture_batches=%u core=%u texture_cache_hits=%u texture_uploads=%u"
+        " texture_lookup_us=%" PRIu64 " texture_cache_us=%" PRIu64 " texture_prepare_us=%" PRIu64
+        " texture_descriptors_us=%" PRIu64 " texture_source_bytes=%" PRIu64,
         context,render_target,render_target->params.width,render_target->params.height,
         armTicksToNs(armGetSystemTick()-context->timing.scene_start)/1000,
         armTicksToNs(context->timing.retire_wait)/1000,armTicksToNs(context->timing.retire_release)/1000,
         armTicksToNs(context->timing.textures)/1000,armTicksToNs(context->timing.uniforms)/1000,
         context->timing.draws,context->timing.texture_batches,svcGetCurrentProcessorNumber(),
-        context->timing.texture_cache_hits,context->timing.texture_uploads);
+        context->timing.texture_cache_hits,context->timing.texture_uploads,
+        armTicksToNs(context->timing.texture_lookup)/1000,armTicksToNs(context->timing.texture_cache)/1000,
+        armTicksToNs(context->timing.texture_prepare)/1000,armTicksToNs(context->timing.texture_descriptors)/1000,
+        context->timing.texture_source_bytes);
 
     return 0;
 }
@@ -2090,6 +2097,7 @@ static int upload_texture_descriptors(SceGxmContext *context)
         if (!texture->data_addr)
             continue;
 
+        uint64_t phase_start=armGetSystemTick();
         tex_data = gxm_texture_get_data(texture);
         tex_block = SceSysmem_get_vita_memblock_info_for_addr(tex_data);
         if (!tex_block)
@@ -2102,6 +2110,8 @@ static int upload_texture_descriptors(SceGxmContext *context)
             return ret;
         }
         texture_layout = mip_chain.levels[0];
+        context->timing.texture_lookup+=armGetSystemTick()-phase_start;
+        phase_start=armGetSystemTick();
 
         dkSamplerDefaults(&sampler);
         sampler.wrapMode[0] = gxm_texture_addr_mode_to_dk_wrap_mode(texture->uaddr_mode);
@@ -2123,8 +2133,16 @@ static int upload_texture_descriptors(SceGxmContext *context)
         uint32_t offset = dk_memblock_cpu_addr_offset(tex_block->dk_memblock, tex_data);
         if (offset > tex_block->size || mip_chain.source_size > tex_block->size - offset)
             return SCE_GXM_ERROR_INVALID_VALUE;
-        if (gxm_texture_cache_find(&context->texture_cache,&mip_chain,
-                tex_data,tex_block->size-offset,&image)) {
+        context->timing.texture_prepare+=armGetSystemTick()-phase_start;
+        phase_start=armGetSystemTick();
+        bool cache_hit=gxm_texture_cache_find(&context->texture_cache,&mip_chain,
+                tex_data,tex_block->size-offset,&image);
+        context->timing.texture_cache+=armGetSystemTick()-phase_start;
+        /* Logical source span considered, not measured memory traffic: misses
+         * can reject identity before comparing any bytes. */
+        context->timing.texture_source_bytes+=mip_chain.source_size;
+        phase_start=armGetSystemTick();
+        if (cache_hit) {
             /* Immutable cached uploads may be referenced by many pending draws. */
             context->timing.texture_cache_hits++;
             staged = true;
@@ -2180,11 +2198,13 @@ static int upload_texture_descriptors(SceGxmContext *context)
             vertex ? DkStage_Vertex : DkStage_Fragment,
             gxm_texture_binding_index(vertex, i % SCE_GXM_MAX_TEXTURE_UNITS),
             dkMakeTextureHandle(i, i));
+        context->timing.texture_prepare+=armGetSystemTick()-phase_start;
     }
 
     /* Each recorded update owns immutable descriptor storage until scene
      * retirement. Reusing one table could change pending draws' textures. */
     DkMemBlock descriptor_block;
+    uint64_t descriptor_start=armGetSystemTick();
     ret = gxm_texture_stage_data_pooled(g_dk_device, &context->texture_staging,
                                   &context->staging_pool,
                                   &descriptors, sizeof(descriptors), &descriptor_block);
@@ -2197,6 +2217,7 @@ static int upload_texture_descriptors(SceGxmContext *context)
     dkCmdBufBindSamplerDescriptorSet(
         context->cmdbuf, desc_addr + GXM_TEXTURE_BINDING_COUNT * sizeof(DkImageDescriptor),
         GXM_TEXTURE_BINDING_COUNT);
+    context->timing.texture_descriptors+=armGetSystemTick()-descriptor_start;
     return 0;
 }
 

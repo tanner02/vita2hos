@@ -11,6 +11,7 @@
 #include "module.h"
 #include "util.h"
 #include "guest_tp_plan.h"
+#include "media_probe.h"
 
 #include "modules/SceKernelThreadMgr.h"
 #include "modules/SceLibKernel.h"
@@ -497,6 +498,11 @@ int SceKernelThreadMgr_main_entry_configured(SceKernelThreadEntry entry, int arg
 
 EXPORT(SceThreadmgr, 0x4B675D05, int, sceKernelDelayThread, SceUInt delay)
 {
+#ifdef __SWITCH__
+    if(media_probe_claim_delay_event())
+        media_probe_record("KERNEL_DELAY delay_us=%u caller=0x%08lx",(unsigned)delay,
+            (unsigned long)(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
+#endif
     svcSleepThread((s64)delay * 1000);
     return 0;
 }

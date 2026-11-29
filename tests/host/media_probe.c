@@ -46,27 +46,34 @@ static void focus_callback_mock(void)
 }
 static void *focus_worker(void *unused)
 {
-    (void)unused;assert(!media_probe_claim_kernel_event());
+    (void)unused;assert(!media_probe_claim_kernel_event());assert(!media_probe_claim_delay_event());
     media_probe_focus_current_thread();assert(media_probe_claim_kernel_event());
+    assert(media_probe_claim_delay_event());
     (void)pthread_barrier_wait(&focus_gate);
     (void)pthread_barrier_wait(&focus_gate);
     assert(!media_probe_claim_kernel_event()); /* another thread finished this lifecycle */
+    assert(!media_probe_claim_delay_event());
     return NULL;
 }
 static void focus_tests(void)
 {
     media_probe_set_focus_callback(focus_callback_mock);
     assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
+    for(unsigned i=0;i<4;++i)assert(media_probe_claim_delay_event());
+    assert(!media_probe_claim_delay_event());
     for(unsigned i=0;i<32;++i)assert(media_probe_claim_kernel_event());
     assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
     assert(!media_probe_claim_kernel_event()); /* repeated queries do not reset the budget */
+    assert(!media_probe_claim_delay_event());
     assert(atomic_load(&callback_count)==1);
     assert(!pthread_barrier_init(&focus_gate,NULL,2));pthread_t thread;
     assert(!pthread_create(&thread,NULL,focus_worker,NULL));
     (void)pthread_barrier_wait(&focus_gate);media_probe_finish();
     assert(!media_probe_claim_kernel_event());(void)pthread_barrier_wait(&focus_gate);
+    assert(!media_probe_claim_delay_event());
     assert(!pthread_join(thread,NULL) && !pthread_barrier_destroy(&focus_gate));
     media_probe_focus_current_thread();assert(media_probe_claim_kernel_event());
+    assert(media_probe_claim_delay_event());
     assert(atomic_load(&callback_count)==3);media_probe_set_focus_callback(NULL);
 }
 static void normal_module_cycle(void)
@@ -93,7 +100,7 @@ int main(void)
     assert(snprintf(flag_path,sizeof(flag_path),"%s/enabled",dir)>0);
     assert(snprintf(report_path,sizeof(report_path),"%s/report.txt",dir)>0);
     assert(!media_probe_active());
-    media_probe_focus_current_thread();assert(!media_probe_claim_kernel_event());
+    media_probe_focus_current_thread();assert(!media_probe_claim_kernel_event());assert(!media_probe_claim_delay_event());
     normal_module_cycle();
     media_probe_record("disabled");assert(access(report_path,F_OK));
     FILE *flag=fopen(flag_path,"wb");assert(flag && !fclose(flag));

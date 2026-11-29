@@ -55,3 +55,23 @@ Primary sources:
 - [Kernel context structure](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/libraries/libvapours/include/vapours/svc/svc_types_common.hpp)
 - [Pause state validation and context capture](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/libraries/libmesosphere/source/kern_k_thread.cpp)
 - [Process ISA selection and PSTATE masking](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/libraries/libmesosphere/source/arch/arm64/kern_k_thread_context.cpp)
+
+## Focused sleep requests and legacy codec calls
+
+With `media-probe.enabled`, metadata-focused native threads record their first
+four `sceKernelDelayThread` requests as `KERNEL_DELAY`, including the requested
+microseconds and immediate caller. This has a separate budget from mutex events;
+repeated metadata queries do not replenish it. Finishing the media lifecycle
+invalidates every thread's focus. Sleep duration and return behavior are unchanged.
+
+The two unavailable legacy video exports (NIDs `230A78FF` and `6731BB2D`)
+record at most four `AVC_LEGACY_RESULT` rows each per process. The four raw
+register values do not establish parameter types. No guest pointers are read or
+written, and both exports continue returning `8062080c`. These records establish
+invocation only; missing records do not prove that no other codec route ran.
+
+Scene texture timing also reports lookup (memory ownership and mip layout), cache
+lookup/comparison, preparation (samplers, uploads, image and binding commands),
+and descriptor staging/barrier/binding microseconds. These are CPU tick intervals,
+including scheduling delays, not GPU execution time. `texture_source_bytes` is
+the summed logical source span considered, not measured bytes read or compared.

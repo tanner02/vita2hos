@@ -16,7 +16,7 @@ static Mutex media_probe_lock;
 static bool checked,enabled;
 static unsigned records;
 static atomic_uint focus_generation=1;
-static _Thread_local unsigned focused_generation,focused_events;
+static _Thread_local unsigned focused_generation,focused_events,focused_delays;
 static _Atomic(void (*)(void)) focus_callback;
 void media_probe_set_focus_callback(void (*callback)(void))
 {atomic_store_explicit(&focus_callback,callback,memory_order_release);}
@@ -65,7 +65,7 @@ void media_probe_focus_current_thread(void)
     if(enabled) {
         generation=atomic_load_explicit(&focus_generation,memory_order_acquire);
         if(generation && focused_generation!=generation) {
-            focused_generation=generation;focused_events=0;newly_focused=true;
+            focused_generation=generation;focused_events=focused_delays=0;newly_focused=true;
             callback=atomic_load_explicit(&focus_callback,memory_order_acquire);
         }
     }
@@ -78,4 +78,10 @@ bool media_probe_claim_kernel_event(void)
     unsigned generation=atomic_load_explicit(&focus_generation,memory_order_acquire);
     if(!generation || focused_generation!=generation || focused_events>=32)return false;
     ++focused_events;return true;
+}
+bool media_probe_claim_delay_event(void)
+{
+    unsigned generation=atomic_load_explicit(&focus_generation,memory_order_acquire);
+    if(!generation || focused_generation!=generation || focused_delays>=4)return false;
+    ++focused_delays;return true;
 }
