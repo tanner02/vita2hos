@@ -99,9 +99,13 @@ int v2h_gxp_cache_start(void)
     mutexLock(&queue_lock);
     if(attempted){int ret=accepting?0:-1;mutexUnlock(&queue_lock);return ret;}
     attempted=true;condvarInit(&changed);
-    Result result=threadCreate(&writer,write_main,NULL,NULL,0x10000,0x3e,-2);
+    /* The runtime NPDM permits priorities 28..59. Keep this background writer
+     * at the lowest permitted priority rather than outside that range. */
+    Result result=threadCreate(&writer,write_main,NULL,NULL,0x10000,0x3b,-2);
+    stats.start_result=result;
     if(R_FAILED(result)){mutexUnlock(&queue_lock);return -1;}
     created=true;result=threadStart(&writer);
+    stats.start_result=result;
     if(R_FAILED(result)) {
         result=threadClose(&writer);if(!R_FAILED(result))created=false;
         mutexUnlock(&queue_lock);return -1;

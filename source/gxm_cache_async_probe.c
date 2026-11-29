@@ -108,7 +108,11 @@ int gxp_cache_async_probe(void)
     owned=0;readbacks=0;memset(paths,0,sizeof(paths));
     bool okay=false,worker=false;
     if(access(VITA2HOS_ROOT_PATH "/uam-pending.enabled",F_OK)==0)goto done;
-    if(v2h_gxp_cache_start()!=0)goto done;
+    if(v2h_gxp_cache_start()!=0) {
+        V2hGxpCacheStats failed;v2h_gxp_cache_stats(&failed);
+        (void)report(false,"START_FAIL result=%08" PRIx32 "\n",failed.start_result);
+        goto done;
+    }
     worker=true;uint64_t epoch=armGetSystemTick();
     if(!report(false,"EPOCH %016" PRIx64 "\n",epoch) || !prepare(epoch,99,0,0))goto done;
     /* Warm the original writer's directory budget outside the timed pairs. */

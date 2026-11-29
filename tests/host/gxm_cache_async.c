@@ -30,7 +30,7 @@ static void *native_entry(void *p)
 }
 Result threadCreate(Thread *t,void (*entry)(void *),void *arg,void *stack,size_t size,int priority,int cpu)
 {
-    (void)stack;assert(size==0x10000 && priority==0x3e && cpu==-2);
+    (void)stack;assert(size==0x10000 && priority==0x3b && cpu==-2);
     if(fail_create)return 1;
     *t=(Thread){.entry=entry,.argument=arg};return 0;
 }
@@ -179,6 +179,7 @@ int main(int argc,char **argv)
         if(!strcmp(argv[1],"cold-finish")){assert(!v2h_gxp_cache_finish());assert(v2h_gxp_cache_start()<0);}
         else if(fail_create || fail_start) {
             assert(v2h_gxp_cache_start()<0);v2h_gxp_cache_store("r",0,"disabled",b,64);
+            assert(snapshot().start_result==1);
             assert(!snapshot().jobs && snapshot().discarded==1);miss("r",0,"disabled");
         } else if(fail_close) {
             assert(!v2h_gxp_cache_start());assert(v2h_gxp_cache_finish()<0);

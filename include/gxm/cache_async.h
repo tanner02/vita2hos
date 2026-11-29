@@ -14,6 +14,7 @@ bool v2h_gxp_cache_load(const char *,uint32_t,const char *,void **,uint32_t *);
 typedef struct {
     uint64_t enqueued,completed,discarded,deduplicated,pending_hits,disk_reads;
     uint64_t bytes,peak_bytes,jobs;
+    uint32_t start_result;
     bool active,accepting;
 } V2hGxpCacheStats;
 /* Completed counts writer attempts, not successful durable file writes. */
