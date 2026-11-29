@@ -16,7 +16,7 @@ EXPORT(SceLiveAreaUtil,0x7FE5B83F,int,sceLiveAreaGetStatus,void)
     return 0;
 }
 
-EXPORT(SceLiveAreaUtil,0xCFCDE95,int,sceLiveAreaUpdateFrameSync,void)
+EXPORT(SceLiveAreaUtil,0xCFCEDE95,int,sceLiveAreaUpdateFrameSync,void)
 {
     return 0;
 }
