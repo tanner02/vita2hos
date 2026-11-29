@@ -48,3 +48,7 @@ endforeach()
 add_dependencies(shader_integration vita3k_logging_debug vita3k_logging_release)
 add_test(NAME real_gxp_layouts COMMAND shader_integration
     "${REPO}/external/Vita3K/tools/native-tool/src/shaders")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME captured_input_hints COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_capture_hints.py" "$<TARGET_FILE:shader_integration>"
+    "${REPO}/external/Vita3K/tools/native-tool/src/shaders/texture_v.gxp")

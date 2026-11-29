@@ -57,6 +57,7 @@ class DecodeTests(unittest.TestCase):
             command = [sys.executable, str(Path(decoder.__file__)), str(source), "--output", str(output)]
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
             before = (output / "shader.gxp").read_bytes()
+            self.assertEqual((output / "attributes.tsv").read_text(), "1\t4\t1\t4\t3\n" * 2)
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
             self.assertEqual((output / "shader.gxp").read_bytes(), before)
             source.write_bytes(identity() + b"\n")

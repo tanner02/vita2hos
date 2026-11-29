@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 #include "vita3k_shader_recompiler_iface_c.h"
@@ -445,7 +446,8 @@ static GxmUniformLayout check_layout(const SceGxmProgram *program, const std::st
 int main(int argc, char **argv)
 {
     try {
-        if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--single") {
+        const bool captured_hints=argc==6 && std::string_view(argv[4])=="--hints";
+        if ((argc == 3 || argc == 4 || captured_hints) && std::string_view(argv[1]) == "--single") {
             const auto size = std::filesystem::file_size(argv[2]);
             require(size >= sizeof(SceGxmProgram) && size <= 64 * 1024 * 1024,
                     "invalid corpus program size");
@@ -475,12 +477,33 @@ int main(int argc, char **argv)
             }
             GxmUniformLayout layout;
             require(gxp_uniform_layout_c(program, &layout), "uniform layout extraction failed");
+            std::vector<SceGxmVertexAttribute> hints;
+            if(captured_hints) {
+                std::ifstream hint_file(argv[5]);require(bool(hint_file), "hint file open failed");
+                uint64_t values[5];
+                while(hint_file>>values[0]) {
+                    for(unsigned i=1;i<5;++i)require(bool(hint_file>>values[i]), "truncated hint row");
+                    require(hints.size()<16, "too many attribute hints");
+                    for(auto value:values)require(value<=std::numeric_limits<uint32_t>::max(), "hint integer overflow");
+                    SceGxmVertexAttribute hint{};
+                    hint.streamIndex=static_cast<decltype(hint.streamIndex)>(values[0]);
+                    hint.offset=static_cast<decltype(hint.offset)>(values[1]);
+                    hint.format=static_cast<decltype(hint.format)>(values[2]);
+                    hint.componentCount=static_cast<decltype(hint.componentCount)>(values[3]);
+                    hint.regIndex=static_cast<decltype(hint.regIndex)>(values[4]);
+                    require(hint.streamIndex==values[0] && hint.offset==values[1] && hint.format==values[2] &&
+                            hint.componentCount==values[3] && hint.regIndex==values[4], "hint field truncation");
+                    hints.push_back(hint);
+                }
+                require(hint_file.eof(), "malformed hint text");
+            }
             char *glsl = nullptr;
-            // Match runtime flags; vertex input hints are intentionally absent.
-            require(convert_gxp_to_glsl_c(&glsl, program, "corpus", false, false, false,
-                        false, nullptr, 0, false, false, nullptr), "runtime GLSL translation failed");
+            // Captured mode preserves hint order and the runtime stage name.
+            const char *name=captured_hints?(program->is_fragment()?"frag":"vert"):"corpus";
+            require(convert_gxp_to_glsl_c(&glsl, program, name, false, false, false,
+                        false, hints.empty()?nullptr:hints.data(), hints.size(), false, false, nullptr), "runtime GLSL translation failed");
             require(glsl && *glsl, "empty GLSL translation");
-            if (argc == 4) {
+            if (argc == 4 || captured_hints) {
                 std::ofstream output(argv[3], std::ios::binary | std::ios::trunc);
                 output.write(glsl, std::strlen(glsl));
                 output.close();
@@ -488,6 +511,7 @@ int main(int argc, char **argv)
             }
             std::cout << "TRANSLATED stage=" << (program->is_fragment() ? "fragment" : "vertex")
                       << " uniform_bytes=" << layout.size << " glsl_bytes=" << std::strlen(glsl) << '\n';
+            if(captured_hints)std::cout<<"CAPTURE_HINTS count="<<hints.size()<<'\n';
             free(glsl);
             return 0;
         }

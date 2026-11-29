@@ -50,6 +50,10 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "shader.gxp").write_bytes(gxp)
     (args.output / "input.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    hints = "".join("\t".join(str(a[key]) for key in
+                    ["stream_index", "offset", "format", "components", "register_index"]) + "\n"
+                    for a in metadata["attributes"])
+    (args.output / "attributes.tsv").write_text(hints)
     print(json.dumps(metadata, indent=2))
 
 
