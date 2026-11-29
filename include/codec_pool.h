@@ -28,6 +28,7 @@ CodecPoolResult codec_pool_init(CodecPool *pool,void *base,uint32_t size);
 void *codec_pool_alloc(CodecPool *pool,uint32_t size,uint32_t alignment);
 CodecPoolResult codec_pool_free(CodecPool *pool,void *address);
 CodecPoolResult codec_pool_destroy(CodecPool *pool);
+bool codec_pool_has_leases(const CodecPool *pool);
 /* A lease prevents its allocation and pool from being freed. Internal leases
  * are move-only: do not copy an active lease. Start each lease at zero. */
 bool codec_pool_pin(CodecPool *pool,const void *address,uint32_t size,CodecPoolLease *lease);

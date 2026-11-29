@@ -2,14 +2,10 @@
 #include <inttypes.h>
 #include <stdatomic.h>
 #include "module.h"
-#include "log.h"
 #include "media_probe.h"
 
-/* Remaining legacy unmap/codec-engine interfaces. Typed providers live in
- * SceVideodec.c and SceAudiodec.c. */
-
-static Mutex codec_lock;
-static int codec_next_memblock_id;
+/* Remaining legacy video unmap interfaces. Codec-engine memory is implemented
+ * in SceCodecEngine.c; typed video/audio providers have their own modules. */
 
 /* Per-process bounds, independent for the two unavailable exports. Arguments
  * are register observations, not a declaration of the unknown guest ABI. */
@@ -46,33 +42,3 @@ EXPORT(SceVideodecUser,0x6731BB2D,int,sceVideodecQueryMemSize,
 {
     return legacy_result(1,r0,r1,r2,r3,(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
 }
-
-/* --- SceCodecEngineUser (0x469AB062) --- */
-
-EXPORT(SceCodecEngineUser,0xF0B4C892,int,sceCodecEngineOpenUnmapMemBlock,void *base,unsigned int size,void *block)
-{
-    mutexLock(&codec_lock);
-    int id=++codec_next_memblock_id;
-    mutexUnlock(&codec_lock);
-    LOG("sceCodecEngineOpenUnmapMemBlock base=%p size=0x%x -> block=%d",base,(unsigned)size,id);
-    return id;
-}
-
-EXPORT(SceCodecEngineUser,0x95EA3B3E,int,sceCodecEngineCloseUnmapMemBlock,void *block)
-{
-    LOG("sceCodecEngineCloseUnmapMemBlock block=%p",block);
-    return 0;
-}
-
-EXPORT(SceCodecEngineUser,0x1A3A53E5,void *,sceCodecEngineAllocMemoryFromUnmapMemBlock,void *block,unsigned int size,unsigned int flags)
-{
-    return NULL;
-}
-
-EXPORT(SceCodecEngineUser,0x6A31831D,int,sceCodecEngineFreeMemoryFromUnmapMemBlock,void *block,void *mem)
-{
-    return 0;
-}
-
-
-DECLARE_LIBRARY(SceCodecEngineUser,0x469AB062);

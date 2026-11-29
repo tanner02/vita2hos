@@ -29,6 +29,7 @@
 #include "media_probe.h"
 
 #include "modules/SceCtrl.h"
+#include "modules/SceCodecEngine.h"
 #include "modules/SceNet.h"
 #include "modules/SceAppUtil.h"
 #include "modules/SceNpTrophy.h"
@@ -126,6 +127,7 @@ static int launch(LoadProcess *process)
     int ret;
     bool modulemgr_initialized=false;
     bool processmgr_initialized=false;
+    bool codec_engine_initialized=false;
 
     /* Initialize deko3d device */
     dkDeviceMakerDefaults(&device_maker);
@@ -139,6 +141,10 @@ static int launch(LoadProcess *process)
     ret = SceSysmem_init(dk_device);
     if (ret != 0)
         goto done;
+    ret = SceCodecEngine_init();
+    if (ret != 0)
+        goto done;
+    codec_engine_initialized=true;
     ret = SceLibKernel_init();
     if (ret != 0)
         goto done;
@@ -202,6 +208,10 @@ static int launch(LoadProcess *process)
 
     SceVideodec_finish();
     SceAudiodec_finish();
+    if(SceCodecEngine_finish()!=0) {
+        LOG("PROCESS_EXIT_WITH_CODEC_LEASES native_process_exit=1 device_retained=1");
+        exit_retained_process();
+    }
     if(SceSysmem_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_PINNED_MEMORY native_process_exit=1 device_retained=1");
         exit_retained_process();
@@ -220,6 +230,10 @@ done:
     SceNgs_finish();
     SceVideodec_finish();
     SceAudiodec_finish();
+    if(codec_engine_initialized && SceCodecEngine_finish()!=0) {
+        LOG("PROCESS_EXIT_WITH_CODEC_LEASES launch_rollback=1 native_process_exit=1");
+        exit_retained_process();
+    }
     SceAudioInOut_finish();
     SceAppUtil_finish();
     SceNet_finish();

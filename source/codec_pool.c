@@ -54,13 +54,18 @@ CodecPoolResult codec_pool_free(CodecPool *pool,void *address)
 CodecPoolResult codec_pool_destroy(CodecPool *pool)
 {
     if(!pool)return CODEC_POOL_INVALID_POINTER;
-    for(CodecPoolAllocation *entry=pool->allocations;entry;entry=entry->next)
-        if(entry->leases)return CODEC_POOL_BUSY;
+    if(codec_pool_has_leases(pool))return CODEC_POOL_BUSY;
     while(pool->allocations) {
         CodecPoolAllocation *entry=pool->allocations;
         pool->allocations=entry->next;free(entry);
     }
     pool->base=NULL;pool->size=0;return CODEC_POOL_OK;
+}
+bool codec_pool_has_leases(const CodecPool *pool)
+{
+    if(pool)for(const CodecPoolAllocation *entry=pool->allocations;entry;entry=entry->next)
+        if(entry->leases)return true;
+    return false;
 }
 bool codec_pool_pin(CodecPool *pool,const void *address,uint32_t size,CodecPoolLease *lease)
 {

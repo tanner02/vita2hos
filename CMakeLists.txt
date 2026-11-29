@@ -118,6 +118,7 @@ add_executable(vita2hos
     source/modules/SceNpManager.c
     source/modules/SceNgs.c
     source/modules/SceAvcodec.c
+    source/modules/SceCodecEngine.c
     source/modules/SceVideodec.c
     source/modules/SceAudiodec.c
     source/modules/SceNpUtility.c

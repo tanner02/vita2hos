@@ -3,6 +3,7 @@
 
 #include <deko3d.h>
 #include <stdbool.h>
+#include <psp2/types.h>
 
 typedef struct VitaMemBlockInfo {
     uint32_t index;
