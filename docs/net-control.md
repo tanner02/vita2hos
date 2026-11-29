@@ -54,7 +54,17 @@ Host ASan/UBSan and ARM UBSan checks cover errors, slot reuse, state/result
 observations, guarded IPv4 output, callback reentry, session replacement,
 concurrent unregister and callback-thread exit. Thread-runtime integration
 checks that nested cleanup frames are abandoned before explicit guest exit.
-Native Switch execution of these NetCtl changes is pending.
+The owned public-API Switch probe passed all 47 ordered checks on runtime
+`9f97e7f`. It verified all eight callbacks and opaque arguments, self-unregister,
+no duplicate delivery, term/reinitialization, full guarded IPv4 snapshots,
+and a native TCP bind/getsockname round trip using the reported interface
+address. A worker callback called ExitThread(73); the main thread joined and
+deleted it, then successfully unregistered the callback, establishing that
+the dispatch guard was released. The fresh report SHA256 was
+`4bc43989ffcf8709517123153e217480446e7ab44e3e8f96dfcfc2db764ba533`.
+The native process returned zero and HOME showed A Start. This tests the
+connected host adapter; network loss/reconnect timing remains unverified.
+See `tests/hardware/net_control_probe` for the owned fixture and strict verifier.
 
 Adhoc control, complete connection-error attribution, additional information
 codes, NAT discovery and PSN authentication remain unfinished. The separate

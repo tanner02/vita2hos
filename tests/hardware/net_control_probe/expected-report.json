@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "header": "net-control-probe-v1",
+  "report": "net-control-probe-v1.txt",
+  "pass_count": 47,
+  "line_count": 54,
+  "order": [
+    {
+      "kind": "pass",
+      "tag": "ctl_init",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "connected_state",
+      "value": "00000003"
+    },
+    {
+      "kind": "pass",
+      "tag": "unobserved_result",
+      "value": "80412109"
+    },
+    {
+      "kind": "pass",
+      "tag": "invalid_event",
+      "value": "80412106"
+    },
+    {
+      "kind": "pass",
+      "tag": "null_result",
+      "value": "80412107"
+    },
+    {
+      "kind": "pass",
+      "tag": "null_state",
+      "value": "80412107"
+    },
+    {
+      "kind": "pass",
+      "tag": "null_callback",
+      "value": "80412107"
+    },
+    {
+      "kind": "pass",
+      "tag": "null_cid",
+      "value": "80412107"
+    },
+    {
+      "kind": "pass",
+      "tag": "eight_lowest_slots",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "callback_capacity",
+      "value": "80412103"
+    },
+    {
+      "kind": "pass",
+      "tag": "negative_cid",
+      "value": "80412105"
+    },
+    {
+      "kind": "pass",
+      "tag": "high_cid",
+      "value": "80412105"
+    },
+    {
+      "kind": "pass",
+      "tag": "slot_release",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "empty_slot",
+      "value": "80412104"
+    },
+    {
+      "kind": "pass",
+      "tag": "lowest_slot_reused",
+      "value": "00000003"
+    },
+    {
+      "kind": "pass",
+      "tag": "callback_delivery",
+      "value": "00000008"
+    },
+    {
+      "kind": "pass",
+      "tag": "self_unregistered",
+      "value": "80412104"
+    },
+    {
+      "kind": "pass",
+      "tag": "no_duplicate_callbacks",
+      "value": "00000008"
+    },
+    {
+      "kind": "ipv4",
+      "code": 15
+    },
+    {
+      "kind": "pass",
+      "tag": "info_15",
+      "value": "00000000"
+    },
+    {
+      "kind": "ipv4",
+      "code": 16
+    },
+    {
+      "kind": "pass",
+      "tag": "info_16",
+      "value": "00000000"
+    },
+    {
+      "kind": "ipv4",
+      "code": 17
+    },
+    {
+      "kind": "pass",
+      "tag": "info_17",
+      "value": "00000000"
+    },
+    {
+      "kind": "ipv4",
+      "code": 18
+    },
+    {
+      "kind": "pass",
+      "tag": "info_18",
+      "value": "00000000"
+    },
+    {
+      "kind": "ipv4",
+      "code": 19
+    },
+    {
+      "kind": "pass",
+      "tag": "info_19",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "invalid_info_unchanged",
+      "value": "80412106"
+    },
+    {
+      "kind": "pass",
+      "tag": "unsupported_info_unchanged",
+      "value": "80412109"
+    },
+    {
+      "kind": "pass",
+      "tag": "null_info",
+      "value": "80412107"
+    },
+    {
+      "kind": "pass",
+      "tag": "real_unicast_ip",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "net_init",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "bind_socket",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "bind_reported_ip",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "bound_ip_and_port",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "socket_close",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "net_term",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "term_not_initialized",
+      "value": "80412101"
+    },
+    {
+      "kind": "pass",
+      "tag": "ctl_reinit",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "registrations_cleared",
+      "value": "80412104"
+    },
+    {
+      "kind": "pass",
+      "tag": "reinit_lowest_slot",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "reinit_initial_event",
+      "value": "00000001"
+    },
+    {
+      "kind": "pass",
+      "tag": "exit_phase_init",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "exit_callback_slot",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "worker_create",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "worker_start",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "worker_exit_status",
+      "value": "00000049"
+    },
+    {
+      "kind": "pass",
+      "tag": "worker_delete",
+      "value": "00000000"
+    },
+    {
+      "kind": "literal",
+      "text": "WAIT unregister_after_exit"
+    },
+    {
+      "kind": "pass",
+      "tag": "unregister_after_exit",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "cleanup",
+      "value": "00000000"
+    },
+    {
+      "kind": "pass",
+      "tag": "complete",
+      "value": "0000002f"
+    }
+  ],
+  "independent_evidence": "Require report replacement/fresh execution and native exit status0 separately; report bytes alone do not establish either."
+}
