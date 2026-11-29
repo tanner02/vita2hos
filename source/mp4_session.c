@@ -105,7 +105,9 @@ static Mp4SessionResult prepare_session(Mp4Session *s,bool enabled_only)
     if(s->movie.fragmented) {result=MP4_SESSION_UNSUPPORTED;goto done;}
     if(enabled_only && !s->movie.track_count) {result=MP4_SESSION_INVALID;goto done;}
     for(uint32_t i=0;i<s->movie.track_count;++i) {
-        result=sample_result(mp4_samples_open(&s->input.reader,&s->movie.tracks[i],&s->samples[i]));
+        result=sample_result(enabled_only ?
+            mp4_samples_open_provider(&s->input.reader,&s->movie.tracks[i],&s->samples[i]) :
+            mp4_samples_open(&s->input.reader,&s->movie.tracks[i],&s->samples[i]));
         if(result!=MP4_SESSION_OK)goto done;
     }
     s->enabled_only=enabled_only;s->prepared=true;result=MP4_SESSION_OK;

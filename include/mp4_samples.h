@@ -43,6 +43,10 @@ typedef enum {
  * on errors. Table values and totals are validated at open; individual sample
  * extents are checked against mdat payloads by next, before exposing them. */
 Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out);
+/* Guest provider policy: validate sample tables without rediscovering mdat or
+ * trailing top-level boxes. Sample arithmetic and payload reads remain bounded
+ * by the advertised reader extent, with I/O failure propagated at read time. */
+Mp4SampleResult mp4_samples_open_provider(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out);
 /* Return an indexed sample-entry box; codec-specific children/payloads are
  * interpreted by codec providers. Index is one-based, output atomic on error. */
 Mp4SampleResult mp4_sample_description(const Mp4Samples *samples,uint32_t index,Mp4Box *out);

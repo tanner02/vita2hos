@@ -151,6 +151,13 @@ static Mp4MovieResult read_movie(const Mp4Reader *r,Mp4Movie *output,bool enable
         if (b.type==MP4_FOURCC('m','o','o','v')) {
             if (seen) return MP4_MOVIE_INVALID;
             seen=true; result=movie(r,&b,&candidate,&budget,enabled_only);
+            /* The guest provider finishes discovery at the first movie box.
+             * A replacement reader may expose an archive's full size while
+             * its offsets are relative to a contained movie. Do not parse
+             * unrelated trailing bytes as additional top-level boxes. */
+            if (enabled_only && result==MP4_MOVIE_OK) {
+                *output=candidate;return MP4_MOVIE_OK;
+            }
         } else if (b.type==MP4_FOURCC('m','o','o','f')) candidate.fragmented=true;
         if (result!=MP4_MOVIE_OK) return result;
     }

@@ -823,5 +823,29 @@ callback I/O errors from later container validation failures while preserving
 64-bit callback arguments/results, copied tables and exactly-once close.
 The d6ce52b game trace narrowed the failure to preparation: handle one reports
 MP4_SESSION_IO_ERROR, handle two MP4_SESSION_INVALID, with no AVC API records.
-Raw callback results are the next required evidence; Open success alone does
-not establish a playable source.
+The 8ab922a trace confirmed positive initial reads, then a raw -1 at offset
+740098048 for the first handle. No zero read was observed. Both callbacks
+reported a 1596161360-byte source. Open success alone does not establish a
+playable source; the failure is still before any traced AVC API call.
+
+
+Provider discovery and containing files
+---------------------------------------
+Actual provider Start over owned ordinary and faststart clips accepted a
+three-byte suffix, an invalid box suffix, another moov, and a moof after the
+complete movie. Each case made the same 67 modeled demux reads as its baseline,
+without reading the suffix. Changing the mdat tag to free also preserved Start,
+Enable, and the first packet's 1836 bytes. These are bounded CPU observations of
+the original parser/state over owned bytes with modeled demux, allocator, and
+single-thread mutex services, not Open-worker or kernel execution.
+
+Guest discovery therefore stops after the first complete moov, retaining
+enabled-track selection. Its sample tables are validated without rescanning
+the containing file for media boxes; checked sample extents remain within the
+advertised reader size and failed payload reads remain errors. Generic internal
+mp4_movie_read/mp4_samples_open keep full top-level validation and mdat bounds.
+Malformed metadata/tables, arithmetic overflow and out-of-reader packets are
+still rejected. Public-call tests cover cached trailing garbage and a direct
+callback advertising over 4 GiB while refusing post-metadata reads. This
+corrects a shared provider mismatch; a hardware rerun is required to establish
+whether it resolves the observed game's preparation failure.

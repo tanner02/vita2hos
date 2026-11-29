@@ -29,6 +29,8 @@ typedef enum {
 Mp4MovieResult mp4_movie_read(const Mp4Reader *reader, Mp4Movie *movie);
 /* Provider-facing track selection: retain tracks with tkhd flag bit zero set, in source
  * order. Disabled tracks' media metadata is not parsed. Missing tkhd omits the
- * track. The 32-track limit applies to retained tracks; box budget is shared. */
+ * track. The 32-track limit applies to retained tracks; box budget is shared.
+ * Discovery stops after the first complete movie box, as in the guest provider;
+ * unrelated trailing data is not scanned. */
 Mp4MovieResult mp4_movie_read_enabled(const Mp4Reader *reader, Mp4Movie *movie);
 #endif

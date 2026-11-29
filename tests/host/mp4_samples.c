@@ -12,6 +12,7 @@ static uint8_t bytes[10000];
 static size_t used,ref_flags,description_ref,stsc_entry,stts_entry,ctts_version,stss_entry,size_header,chunk_entries;
 static uint64_t file_size,payload;
 static unsigned reads,fail_read;
+static size_t read_limit;
 static bool timing_only;
 static Mp4Table allowed_timing,allowed_composition;
 static Mp4Track fixture_track;
@@ -23,6 +24,7 @@ static void box_end(size_t p) { patch32(p,used-p); }
 static bool memory_read(void *ctx,uint64_t p,void *data,size_t n)
 {
     (void)ctx; if(++reads==fail_read)return false;
+    if(read_limit && (p>read_limit || n>read_limit-p))return false;
     if(timing_only) {
         bool timing=p>=allowed_timing.offset && p+n<=allowed_timing.offset+(uint64_t)allowed_timing.count*allowed_timing.stride;
         bool composition=p>=allowed_composition.offset && p+n<=allowed_composition.offset+(uint64_t)allowed_composition.count*allowed_composition.stride;
@@ -33,7 +35,7 @@ static bool memory_read(void *ctx,uint64_t p,void *data,size_t n)
 static Mp4Reader fixture_reader(void) { return (Mp4Reader){memory_read,NULL,file_size}; }
 static void make_count(unsigned bits,bool wide,bool signed_offsets,uint32_t count)
 {
-    used=0; reads=0; fail_read=0; memset(bytes,0,sizeof(bytes));
+    used=0; reads=0; fail_read=0;read_limit=0; memset(bytes,0,sizeof(bytes));
     size_t trak=box_start(FCC('t','r','a','k'));
     size_t mdia=box_start(FCC('m','d','i','a'));
     size_t minf=box_start(FCC('m','i','n','f'));
@@ -176,8 +178,39 @@ static bool file_read(void *ctx,uint64_t p,void *data,size_t n)
 {
     return p<=INT64_MAX && !fseeko(ctx,(off_t)p,SEEK_SET) && fread(data,1,n,ctx)==n;
 }
+static void provider_extent_tests(void)
+{
+    make(32,false,true);
+    Mp4Samples strict,s;Mp4SampleCursor cursor={0};Mp4Sample expected,actual;
+    assert(fixture_open(&strict)==MP4_SAMPLE_OK);
+    assert(mp4_sample_next(&strict,&cursor,&expected)==MP4_SAMPLE_OK);
+    Mp4Reader reader=fixture_reader();
+    /* Only metadata is readable; the containing file extends beyond 4 GiB. */
+    reader.size=UINT64_C(0x100000000)+file_size;read_limit=(size_t)payload-8;
+    assert(mp4_samples_open_provider(&reader,&fixture_track,&s)==MP4_SAMPLE_OK);
+    cursor=(Mp4SampleCursor){0};
+    assert(mp4_sample_next(&s,&cursor,&actual)==MP4_SAMPLE_OK && same_sample(&expected,&actual));
+    assert(mp4_samples_open(&reader,&fixture_track,&strict)==MP4_SAMPLE_IO_ERROR);
+    read_limit=0;
+    patch32((size_t)payload-4,FCC('f','r','e','e'));reader.size=file_size;
+    assert(mp4_samples_open_provider(&reader,&fixture_track,&s)==MP4_SAMPLE_OK);
+    cursor=(Mp4SampleCursor){0};
+    assert(mp4_sample_next(&s,&cursor,&actual)==MP4_SAMPLE_OK && same_sample(&expected,&actual));
+    assert(mp4_samples_open(&reader,&fixture_track,&strict)==MP4_SAMPLE_INVALID);
+    patch32(chunk_entries,(uint32_t)file_size-1);
+    assert(mp4_samples_open_provider(&reader,&fixture_track,&s)==MP4_SAMPLE_OK);
+    cursor=(Mp4SampleCursor){0};next_error(&s,&cursor,MP4_SAMPLE_INVALID);
+    patch32(stsc_entry+4,0);
+    memset(&s,0xa5,sizeof(s));strict=s;
+    assert(mp4_samples_open_provider(&reader,&fixture_track,&s)==MP4_SAMPLE_INVALID && !memcmp(&s,&strict,sizeof(s)));
+    make(32,true,true);reader=fixture_reader();reader.size=UINT64_MAX;
+    patch32(chunk_entries,UINT32_MAX);patch32(chunk_entries+4,UINT32_MAX-1);
+    assert(mp4_samples_open_provider(&reader,&fixture_track,&s)==MP4_SAMPLE_OK);
+    cursor=(Mp4SampleCursor){0};next_error(&s,&cursor,MP4_SAMPLE_INVALID);
+}
 int main(int argc,char **argv)
 {
+    provider_extent_tests();
     const unsigned formats[]={0,4,8,16,32};
     for(unsigned f=0;f<5;++f)for(unsigned wide=0;wide<2;++wide)for(unsigned sign=0;sign<2;++sign) {
         make(formats[f],wide,sign); Mp4Samples s; assert(fixture_open(&s)==MP4_SAMPLE_OK);

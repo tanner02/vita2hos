@@ -460,10 +460,31 @@ static void enabled_track_tests(void)
     assert(mp4_session_prepare(s)==MP4_SESSION_OK && mp4_session_movie(s)->track_count==32);
     assert(mp4_session_prepare_enabled(s)==MP4_SESSION_INVALID && mp4_session_close(&s)==MP4_SESSION_OK);balance(&m);
 }
+static void containing_file_tests(void)
+{
+    for (unsigned kind=0;kind<4;++kind) {
+        File f;init(&f);Memory m={0};Mp4Session *s=NULL;
+        /* Unknown media tag is accepted by the original guest provider; sample
+         * offsets still point to the same owned bytes. Trailing garbage and
+         * an overreported containing-file size must not trigger a root scan. */
+        if(kind==1) store32(f.data+FIXTURE_MDAT+4,MP4_FOURCC('f','r','e','e'));
+        if(kind==2) {memcpy(f.data+sizeof(fixture),"garbage!",8);f.size+=8;}
+        if(kind==3) f.size=UINT64_C(0x100000000)+sizeof(fixture);
+        SceAvPlayerFileReplacement io={&f,file_open,file_close,file_read,file_size};
+        Mp4Allocator a={&m,memory_allocate,memory_free};
+        assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
+        assert(mp4_session_prepare_enabled(s)==MP4_SESSION_OK);
+        Mp4Packet *packet=NULL;
+        assert(mp4_session_read(s,0,&packet)==MP4_SESSION_OK);view_track(packet,0,0);
+        mp4_packet_release(&packet);assert(mp4_session_close(&s)==MP4_SESSION_OK);balance(&m);
+        if(kind==2) assert(open_file(&f,&m,&s)==MP4_SESSION_INVALID && !s);
+        balance(&m);
+    }
+}
 int main(int argc,char **argv)
 {
     if(argc==2)return real_configs(argv[1]);
-    assert(argc==1);deferred_tests();preview_cache_tests();indexed_packet_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();reposition_tests();enabled_track_tests();
+    assert(argc==1);deferred_tests();preview_cache_tests();indexed_packet_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();reposition_tests();enabled_track_tests();containing_file_tests();
     File f;init(&f);Memory m={0};Mp4Session *s=NULL;
     store32(f.data+FIXTURE_SIZES,(16u<<20)+1);
     f.size=FIXTURE_PAYLOAD+(16u<<20)+1+5;store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));

@@ -110,7 +110,8 @@ static Mp4SampleResult validate(Mp4Samples *s)
     if(count!=s->sample_count || (!first && s->chunks.count))return MP4_SAMPLE_INVALID;
     return MP4_SAMPLE_OK;
 }
-Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out)
+static Mp4SampleResult open_samples(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out,
+                                   bool provider)
 {
     if(!r || !r->read_at || !track || !out)return MP4_SAMPLE_INVALID;
     Mp4Samples s={.reader=*r}; Mp4Box mdia,minf,stbl,stsd={0};
@@ -159,6 +160,14 @@ Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Sam
     result=descriptions(r,&minf,&stsd,&s.description_count); if(result!=MP4_SAMPLE_OK)return result;
     s.descriptions=stsd;
     result=validate(&s); if(result!=MP4_SAMPLE_OK)return result;
+    if(provider) {
+        /* The guest provider indexes samples from their tables without a
+         * second top-level scan for mdat. Replacement readers can represent
+         * a movie inside a larger containing file. Keep checked sample ranges
+         * within the advertised reader, with actual I/O errors propagated. */
+        s.media_count=1;s.media[0]=(Mp4MediaRange){0,r->size};
+        *out=s;return MP4_SAMPLE_OK;
+    }
     c=mp4_box_root(r);
     for(unsigned steps=0;;++steps) {
         if(steps==65536)return MP4_SAMPLE_LIMIT;
@@ -175,6 +184,10 @@ Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Sam
     if(s.sample_count && !s.media_count)return MP4_SAMPLE_INVALID;
     *out=s; return MP4_SAMPLE_OK;
 }
+Mp4SampleResult mp4_samples_open(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out)
+{ return open_samples(r,track,out,false); }
+Mp4SampleResult mp4_samples_open_provider(const Mp4Reader *r,const Mp4Track *track,Mp4Samples *out)
+{ return open_samples(r,track,out,true); }
 Mp4SampleResult mp4_sample_description(const Mp4Samples *s,uint32_t index,Mp4Box *out)
 {
     if(!s || !out || !index || index>s->description_count)return MP4_SAMPLE_INVALID;

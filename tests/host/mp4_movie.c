@@ -9,6 +9,7 @@
 static uint8_t bytes[16384];
 static size_t used, mv_version, mv_scale, track_id, handler_type, media_version;
 static unsigned reads, fail_read;
+static size_t read_end_limit;
 static size_t track_headers[MP4_MAX_TRACKS+1],media_headers[MP4_MAX_TRACKS+1];
 static void u32(uint32_t v) { assert(used+4<=sizeof(bytes)); bytes[used++]=v>>24; bytes[used++]=v>>16; bytes[used++]=v>>8; bytes[used++]=v; }
 static void u64(uint64_t v) { u32(v>>32); u32(v); }
@@ -21,13 +22,14 @@ static bool read_at(void *ctx,uint64_t offset,void *data,size_t n)
 {
     (void)ctx;
     if (++reads==fail_read) return false;
+    if (read_end_limit && (offset>read_end_limit || n>read_end_limit-offset)) return false;
     assert(offset<=used && n<=used-offset);
     memcpy(data,bytes+(size_t)offset,n); return true;
 }
 /* Field order assembled independently of the parser, including unparsed fields. */
 static void make(bool v1,unsigned count)
 {
-    used=0; reads=0; fail_read=0;
+    used=0; reads=0; fail_read=0;read_end_limit=0;
     size_t free=begin(MP4_FOURCC('f','r','e','e')); finish(free);
     size_t moov=begin(MP4_FOURCC('m','o','o','v'));
     size_t mvhd=begin(MP4_FOURCC('m','v','h','d'));
@@ -106,9 +108,43 @@ static void enabled_tests(void)
     patch(track_headers[0],1);before=out;
     assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_LIMIT && !memcmp(&out,&before,sizeof(out)));
 }
+static void trailing_data_tests(void)
+{
+    for (unsigned v1=0;v1<2;++v1) {
+        Mp4Movie expected,out,before;
+        make(v1,2);Mp4Reader reader={read_at,NULL,used};
+        assert(mp4_movie_read_enabled(&reader,&expected)==MP4_MOVIE_OK);
+        size_t complete=used,metadata_end=used-25;
+        /* Advertise a much larger containing file but fail every attempt to
+         * read beyond the metadata. Guest discovery must not touch its tail. */
+        read_end_limit=metadata_end;reader.size=UINT64_C(0x100000000)+used;
+        assert(mp4_movie_read_enabled(&reader,&out)==MP4_MOVIE_OK &&
+            !memcmp(&out,&expected,sizeof(out)));
+        memset(&out,0xa5,sizeof(out));before=out;
+        assert(mp4_movie_read(&reader,&out)==MP4_MOVIE_IO_ERROR && !memcmp(&out,&before,sizeof(out)));
+        read_end_limit=0;reader.size=used;
+        /* Valid metadata remains usable before short garbage, an impossible
+         * top-level size, duplicate movies and unsupported trailing fragments. */
+        for (unsigned kind=0;kind<4;++kind) {
+            used=complete;
+            if (!kind) {bytes[used++]='x';bytes[used++]='y';bytes[used++]='z';}
+            else if(kind==1) {u32(UINT32_MAX);u32(MP4_FOURCC('b','a','d','!'));}
+            else {size_t box=begin(kind==2 ? MP4_FOURCC('m','o','o','v') : MP4_FOURCC('m','o','o','f'));finish(box);}
+            reader.size=used;
+            assert(mp4_movie_read_enabled(&reader,&out)==MP4_MOVIE_OK && !memcmp(&out,&expected,sizeof(out)));
+            if(kind<3) assert(mp4_movie_read(&reader,&out)==MP4_MOVIE_INVALID);
+            else assert(mp4_movie_read(&reader,&out)==MP4_MOVIE_OK && out.fragmented);
+        }
+        /* The metadata itself still has to be complete, valid and readable. */
+        used=metadata_end;reader.size=used-1;before=out;
+        assert(mp4_movie_read_enabled(&reader,&out)==MP4_MOVIE_INVALID && !memcmp(&out,&before,sizeof(out)));
+        reader.size=used;read_end_limit=metadata_end-1;
+        assert(mp4_movie_read_enabled(&reader,&out)==MP4_MOVIE_IO_ERROR && !memcmp(&out,&before,sizeof(out)));
+    }
+}
 int main(int argc,char **argv)
 {
-    enabled_tests();
+    enabled_tests();trailing_data_tests();
     for(unsigned v1=0;v1<2;++v1) {
         make(v1,2); Mp4Movie out;
         assert(parse(&out)==MP4_MOVIE_OK);

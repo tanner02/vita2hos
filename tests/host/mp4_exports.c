@@ -65,13 +65,13 @@ typedef struct {
     unsigned busy_closes;
     unsigned fail_read,reader_action;
     unsigned fail_allocate_at;
-    uint64_t payload_start;unsigned payload_reads;
+    uint64_t payload_start,advertised_size,read_end_limit;unsigned payload_reads;
     const unsigned char *data;size_t data_size;bool low_allocations,misaligned_allocation;pthread_barrier_t *gate;atomic_bool blocked;
     uint32_t handle;SceAvPlayerFileReplacement *original;
 } Source;
 static int source_open(void *object,const char *path)
 {
-    Source *s=object;assert(!strcmp(path,"owned"));atomic_fetch_add(&s->opens,1);
+    Source *s=object;assert(!strcmp(path,"owned") || !strcmp(path,"http://owned"));atomic_fetch_add(&s->opens,1);
     if(s->mutate)s->original->readOffset=NULL;
     if(s->reenter) {
         assert(SceMp4_finish()<0);
@@ -92,6 +92,7 @@ static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
     if(s->reader_action==2) {s->reader_action=0;assert(!sceMp4_C05DFF01(s->handle));}
     if(s->payload_start && offset>=s->payload_start)++s->payload_reads;
     if(read==s->fail_read)return -1;
+    if(s->read_end_limit && (offset>s->read_end_limit || size>s->read_end_limit-offset))return -1;
     if(s->gate && !atomic_exchange(&s->blocked,true)) {
         (void)pthread_barrier_wait(s->gate);(void)pthread_barrier_wait(s->gate);
     }
@@ -100,7 +101,7 @@ static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
     assert(offset<=extent && size<=extent-offset);
     unsigned n=size>5?5:size;memcpy(data,(s->data?s->data:fixture)+(size_t)offset,n);return (int)n;
 }
-static uint64_t source_size(void *object){Source *s=object;return s->data_size?s->data_size:sizeof(fixture);}
+static uint64_t source_size(void *object){Source *s=object;return s->advertised_size?s->advertised_size:s->data_size?s->data_size:sizeof(fixture);}
 static void *source_allocate(void *object,uint32_t alignment,uint32_t size)
 {
     Source *s=object;assert(alignment && !(alignment&(alignment-1)) && alignment<=(s->low_allocations?16:_Alignof(max_align_t)));
@@ -626,6 +627,27 @@ static void reader_control_tests(void)
         assert(!sceMp4CloseFile(s.handle) && s.allocations==s.frees && !SceMp4_finish());
     }
 }
+static void containing_file_tests(void)
+{
+    unsigned char data[sizeof(codec_audio)+8];memcpy(data,codec_audio,sizeof(codec_audio));
+    memcpy(data+sizeof(codec_audio),"garbage!",8);
+    size_t metadata_end=0;
+    for(size_t i=4;i+4<sizeof(codec_audio);++i)
+        if(!memcmp(data+i,"mdat",4)) {metadata_end=i-4;break;}
+    assert(metadata_end);
+    for (unsigned direct=0;direct<2;++direct) {
+        Source s={.data=data,.data_size=sizeof(data),.low_allocations=true};
+        if(direct) {s.advertised_size=UINT64_C(0x100000000)+sizeof(data);s.read_end_limit=metadata_end;}
+        SceAvPlayerFileReplacement io=io_for(&s);Mp4Allocator a=allocator_for(&s);
+        uint32_t h=sceMp4OpenFile(direct?"http://owned":"owned",&io,&a,0,0,0,0),count=0;
+        uint64_t duration=0;assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==1 && duration==200);
+        s.read_end_limit=0;
+        assert(!sceMp4EnableStream(h,0,1));unsigned char unit[52]={0},payload[8]={0};
+        assert(!sceMp4GetNextUnit(h,unit) && unit_word(unit,8)==3);
+        assert(!sceMp4GetNextUnitData(h,payload) && !memcmp(payload,"ONE",3));
+        assert(!sceMp4CloseFile(h) && s.opens==1 && s.closes==1 && s.allocations==s.frees);
+    }
+}
 int main(int argc,char **argv)
 {
     if(argc==5 && !strcmp(argv[2],"references"))return references_file(argv[1],argv[3],argv[4]);
@@ -690,7 +712,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();trace_budget_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();containing_file_tests();trace_budget_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));
