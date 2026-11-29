@@ -32,6 +32,20 @@
 #include "gxm/program_ref.h"
 #include "gxm/texture_layout.h"
 #include "gxm/texture_staging.h"
+#include "gxm/texture_upload_cache.h"
+
+/* ZCode: memoized texture uploads. The cache persists across scenes (and
+ * contexts — the guest data identity plus checksum keep reuse correct);
+ * entries hold their own DkMemBlock sized by the uploaded layout, bounded
+ * by the byte budget enforced at commit time. Destroyed at SceGxm term
+ * after the render queue is idle. */
+static GxmTextureUploadCache g_texture_upload_cache;
+static struct {
+    DkMemBlock blocks[GXM_TEXTURE_UPLOAD_CACHE_SLOTS];
+    DkImageLayout layouts[GXM_TEXTURE_UPLOAD_CACHE_SLOTS];
+    size_t sizes[GXM_TEXTURE_UPLOAD_CACHE_SLOTS];
+    size_t bytes;
+} g_texture_upload_state;
 #include "gxm/texture_usage.h"
 #include "gxm/depth_staging.h"
 #include "gxm/driver_memory.h"
@@ -327,6 +341,14 @@ EXPORT(SceGxm, 0xB627DE66, int, sceGxmTerminate)
     if (ret != 0)
         return ret;
 
+    /* ZCode: destroy memoized upload blocks; the queue is idle above. */
+    for (unsigned i = 0; i < GXM_TEXTURE_UPLOAD_CACHE_SLOTS; ++i) {
+        void *cached = NULL;
+        if (gxm_texture_upload_cache_take(&g_texture_upload_cache, i, &cached) && cached)
+            dkMemBlockDestroy((DkMemBlock)cached);
+    }
+    gxm_texture_upload_cache_reset(&g_texture_upload_cache);
+    memset(&g_texture_upload_state, 0, sizeof(g_texture_upload_state));
     free(g_display_queue);
     g_display_queue = NULL;
     /* Code can still be referenced by submitted command lists after its
@@ -1972,7 +1994,8 @@ EXPORT(SceGxm, 0x7B9023C3, SceGxmParameterType, sceGxmProgramParameterGetType,
 }
 
 static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipChain *chain,
-                                     const void *source, size_t source_size, DkImage *image)
+                                     const void *source, size_t source_size, DkImage *image,
+                                     DkMemBlock *out_block, DkImageLayout *out_layout)
 {
     if (!chain->count || chain->count > GXM_TEXTURE_MAX_MIP_LEVELS ||
         source_size < chain->source_size) return SCE_GXM_ERROR_INVALID_VALUE;
@@ -2009,6 +2032,8 @@ static int upload_texture_mip_chain(SceGxmContext *context, const GxmTextureMipC
                                           dkImageLayoutGetSize(&layout), &destination);
     if (ret) return ret;
     dkImageInitialize(image, &layout, destination, 0);
+    if (out_block) *out_block = destination;
+    if (out_layout) *out_layout = layout;
     dkCmdBufBarrier(context->cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
     for (unsigned i = 0; i < chain->count; ++i) {
         const GxmTextureLayout *level = &chain->levels[i];
@@ -2085,10 +2110,81 @@ static int upload_texture_descriptors(SceGxmContext *context)
         uint32_t offset = dk_memblock_cpu_addr_offset(tex_block->dk_memblock, tex_data);
         if (offset > tex_block->size || mip_chain.source_size > tex_block->size - offset)
             return SCE_GXM_ERROR_INVALID_VALUE;
+        /* ZCode: memoized upload. Key = guest address + staged size; value
+         * validated by a checksum over the layout identity plus the staged
+         * source bytes, so in-place guest mutation re-stages. Evicted blocks
+         * are pushed to the per-scene staging list for deferred destruction
+         * (they may still be referenced by queued commands). */
+        const bool mip_upload = mip_chain.count > 1 || texture_layout.block_bytes;
+        uint64_t upload_checksum = 0;
+        {
+            const uint32_t fields[] = {texture_layout.source_type, texture_layout.source_width,
+                texture_layout.source_height, texture_layout.source_pitch, texture_layout.width,
+                texture_layout.height, texture_layout.pitch, texture_layout.size,
+                texture_layout.bytes_per_pixel, texture_layout.block_bytes, mip_chain.count};
+            const uint64_t layout_hash =
+                gxm_texture_upload_checksum(fields, sizeof(fields));
+            uint64_t content_hash = 0;
+            if (mip_upload) {
+                uint32_t level_sizes[GXM_TEXTURE_MAX_MIP_LEVELS];
+                for (unsigned i = 0; i < mip_chain.count; ++i)
+                    level_sizes[i] = mip_chain.levels[i].size;
+                content_hash = gxm_texture_upload_checksum_ranges(tex_data,
+                    tex_block->size - offset, mip_chain.offsets, level_sizes, mip_chain.count);
+            } else {
+                content_hash = gxm_texture_upload_checksum(tex_data,
+                    texture_layout.source_size);
+            }
+            upload_checksum = (content_hash ^ (layout_hash * 0x9E3779B97F4A7C15ULL));
+            upload_checksum ^= upload_checksum >> 32;
+        }
+        unsigned cache_slot = 0;
+        bool cache_evicted = false;
+        const bool cache_hit = gxm_texture_upload_cache_lookup(&g_texture_upload_cache,
+            (uintptr_t)tex_data,
+            mip_upload ? mip_chain.source_size : (size_t)texture_layout.source_size,
+            upload_checksum, &cache_slot, &cache_evicted);
+        if (cache_evicted && g_texture_upload_state.blocks[cache_slot]) {
+            GxmStagingBlock *stale = malloc(sizeof(*stale));
+            if (stale) {
+                stale->block = g_texture_upload_state.blocks[cache_slot];
+                stale->device = g_dk_device;
+                stale->size = (uint32_t)g_texture_upload_state.sizes[cache_slot];
+                stale->flags = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached
+                             | DkMemBlockFlags_Image;
+                stale->next = context->texture_staging;
+                context->texture_staging = stale;
+                g_texture_upload_state.bytes -= g_texture_upload_state.sizes[cache_slot];
+            } else {
+                dkMemBlockDestroy(g_texture_upload_state.blocks[cache_slot]);
+                g_texture_upload_state.bytes -= g_texture_upload_state.sizes[cache_slot];
+            }
+            g_texture_upload_state.blocks[cache_slot] = NULL;
+            gxm_texture_upload_cache_invalidate(&g_texture_upload_cache, cache_slot);
+        }
         if (mip_chain.count > 1 || texture_layout.block_bytes) {
-            ret = upload_texture_mip_chain(context, &mip_chain, tex_data, tex_block->size - offset, &image);
-            if (ret) return ret;
-            staged = true;
+            if (cache_hit) {
+                /* Reuse: the tiled image block already holds this content. */
+                dkImageInitialize(&image, &g_texture_upload_state.layouts[cache_slot],
+                    g_texture_upload_state.blocks[cache_slot], 0);
+            } else {
+                DkMemBlock staged_block = NULL;
+                DkImageLayout staged_layout;
+                ret = upload_texture_mip_chain(context, &mip_chain, tex_data,
+                    tex_block->size - offset, &image, &staged_block, &staged_layout);
+                if (ret) return ret;
+                staged = true;
+                const size_t image_bytes = dkImageLayoutGetSize(&staged_layout);
+                if (g_texture_upload_state.bytes + image_bytes <= 32U * 1024U * 1024U) {
+                    gxm_texture_upload_cache_commit(&g_texture_upload_cache, cache_slot,
+                        (uintptr_t)tex_data, mip_chain.source_size, upload_checksum,
+                        (void *)staged_block, image_bytes);
+                    g_texture_upload_state.blocks[cache_slot] = staged_block;
+                    g_texture_upload_state.layouts[cache_slot] = staged_layout;
+                    g_texture_upload_state.sizes[cache_slot] = image_bytes;
+                    g_texture_upload_state.bytes += image_bytes;
+                }
+            }
         } else {
             dkImageLayoutMakerDefaults(&image_layout_maker, g_dk_device);
             image_layout_maker.flags = DkImageFlags_PitchLinear;
@@ -2101,9 +2197,15 @@ static int upload_texture_descriptors(SceGxmContext *context)
 
             DkMemBlock image_block = tex_block->dk_memblock;
             const uint32_t type = gxm_texture_get_type(texture);
-            if ((type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
+            const bool needs_stage =
+                (type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED) ||
                 texture_layout.pitch != texture_layout.source_pitch ||
-                offset % dkImageLayoutGetAlignment(&image_layout) != 0) {
+                offset % dkImageLayoutGetAlignment(&image_layout) != 0;
+            if (cache_hit && needs_stage) {
+                /* Reuse: the staged block already holds this content. */
+                image_block = g_texture_upload_state.blocks[cache_slot];
+                offset = 0;
+            } else if (needs_stage) {
                 ret = gxm_texture_stage_pooled(g_dk_device, &context->texture_staging,
                                          &context->staging_pool, &texture_layout,
                                          tex_data, tex_block->size - offset, &image_block);
@@ -2111,6 +2213,16 @@ static int upload_texture_descriptors(SceGxmContext *context)
                     return ret;
                 offset = 0;
                 staged = true;
+                const size_t staged_bytes = dkImageLayoutGetSize(&image_layout);
+                if (g_texture_upload_state.bytes + staged_bytes <= 32U * 1024U * 1024U) {
+                    gxm_texture_upload_cache_commit(&g_texture_upload_cache, cache_slot,
+                        (uintptr_t)tex_data, texture_layout.source_size, upload_checksum,
+                        (void *)image_block, staged_bytes);
+                    g_texture_upload_state.blocks[cache_slot] = image_block;
+                    g_texture_upload_state.layouts[cache_slot] = image_layout;
+                    g_texture_upload_state.sizes[cache_slot] = staged_bytes;
+                    g_texture_upload_state.bytes += staged_bytes;
+                }
             } else if (dkImageLayoutGetSize(&image_layout) > tex_block->size - offset) {
                 return SCE_GXM_ERROR_INVALID_VALUE;
             }
