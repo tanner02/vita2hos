@@ -754,3 +754,31 @@ observations correct the earlier unspecified work-word ledger. The HLE still
 retains these words and uses its existing bounded allocation/reader policy;
 provider workspace allocation and scheduling conformance remain unfinished.
 Normal media availability stays gated; no hardware FPS or playback claim.
+
+
+## Owned MP4-to-AVC native integration
+
+A dedicated guest now passes actual MP4 unit records through GetNextUnitData
+into the public AVC decoder API. Original six-frame 32x32 B-frame media has
+independent FFmpeg-decoded YUV planes and independently projected 90-kHz PTS
+references. Each output pixel, timestamp, pitch padding, record guard and
+allocation guard is checked, including delayed frames from DecodeStop.
+Three cycles exercise cached reset, paused/direct reset and resumed JumpPTS,
+then backward-reference preservation followed by ordinary decode. Forward
+reference correctly returns EOF for this single-keyframe clip; reference reads
+are not assumed to consume an ordinary unit. After close, ReleaseBuffer clears
+the retained record and allocator/file counters balance.
+
+On Switch, installed runtime 30ead674f0edf7d421a9d717f0faa1df8f4520ea and guest
+SHA256 7a606eefb982638baba0fe44468688149f30d27c807b0be1cce4e5be3e2c1119 produced
+121 fresh PASS records / 18 verified frames, byte-identical to the sanitized
+host source model. Network logs identify the runtime and guest and report guest
+exit zero, process zero and load_process_close zero. HOME/A Start was observed;
+injected input was detached. The guest, TLS/module/launch configuration and
+prior diagnostic flags/reports were restored by exact readback. The upgraded
+installed runtime and matching root SDK remain; shader cache was untouched.
+
+This validates the owned headless parser/unit/decoder path on hardware. It does
+not establish displayed video, audio, game playback, worker scheduling, Open
+workspace conformance or gameplay FPS. The normal MP4 module gate remains
+closed pending remaining compatibility/integration work.

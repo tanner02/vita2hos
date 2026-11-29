@@ -802,3 +802,26 @@ exercise original tracks 2/32 as compact tracks 0/1 and keep leases after close.
 Guest tests exercise 32 flag combinations, empty-selection Start failure,
 invalid index rejection, unit/reference/seek calls through compact indices and
 an invalid disabled media header. Generic all-track parsing remains covered.
+
+
+The MP4-to-AVC integration probe builds original six-frame 32x32 B-frame media
+and independent decoded YUV/clock references. Its guest calls 14 real MP4 and
+8 video exports, checks every decoded pixel and output timestamp, and exercises
+cached reset, direct-read reset, resumed seek, forward-reference EOF, backward
+reference preservation, decoder draining and complete allocator/file cleanup.
+All three cycles decode six frames. The strict report verifier expects 121
+PASS records and 18 frame checks. Native execution on Switch runtime 30ead67
+produced a fresh report identical to the host source model, guest/process exit
+zero, cleanup zero and HOME/A Start; originals were restored by exact readback.
+This is headless decoded-pixel verification, not displayed video, audio output,
+game playback or a frame-rate measurement.
+
+Reproduce the host check with:
+
+```
+python3 tests/host/verify-mp4-decode-probe.py --ffmpeg-source SOURCE --ffmpeg-build SANITIZED_HOST_BUILD --output OUTPUT
+```
+
+The native guest builder is tests/hardware/mp4_decode_probe/build.py with
+--sdk and --output. It validates the guest format and every library/NID import;
+it never installs or launches. Verify a retrieved report with its verify.py.

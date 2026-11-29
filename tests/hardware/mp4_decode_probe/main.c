@@ -1,0 +1,156 @@
+/* Owned MP4 callback -> guest unit ABI -> public AVC decode integration. */
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <psp2/videodec.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
+#include "modules/SceMp4.h"
+#include "owned_fixture.h"
+int sceAvcdecDecodeFlush(SceAvcdecCtrl *);
+int sceAvcdecDecodeStop(const SceAvcdecCtrl *,SceAvcdecArrayPicture *);
+#define REPORT "app0:/mp4-decode-probe-v1.txt"
+#define CANARY UINT32_C(0x6d219ac7)
+#define CODEC SCE_VIDEODEC_TYPE_HW_AVCDEC
+static struct {uint32_t before[64];unsigned char data[262144];uint32_t after[64];} blocks[8] __attribute__((aligned(256)));
+static unsigned sizes[8],allocations,frees,opens,closes,reads,failures,passes;
+static struct {uint32_t before[64];unsigned char data[65536];uint32_t after[64];} decoder_memory __attribute__((aligned(256)));
+static struct {uint32_t before[64];unsigned char data[4096];uint32_t after[64];} pixels __attribute__((aligned(256)));
+static struct {uint32_t before[2],words[13],after[2];} unit;
+static unsigned char copied[65536];
+static SceAvcdecCtrl decoder;
+static SceAvcdecPicture picture;
+static SceAvcdecArrayPicture pictures;
+static SceAvcdecPicture *picture_pointer;
+#ifndef VITA2HOS_PROBE_HOST
+void *memcpy(void *p,const void *q,size_t n){unsigned char *d=p;const unsigned char *s=q;for(size_t i=0;i<n;++i)d[i]=s[i];return p;}
+void *memset(void *p,int v,size_t n){unsigned char *d=p;for(size_t i=0;i<n;++i)d[i]=(unsigned char)v;return p;}
+#endif
+static int equal(const void *a,const void *b,unsigned n)
+{
+    const unsigned char *x=a,*y=b;for(unsigned i=0;i<n;++i)if(x[i]!=y[i])return 0;return 1;
+}
+static void report(const char *tag,int ok,uint32_t detail)
+{
+    char text[128];unsigned n=0;const char *status=ok?"PASS ":"FAIL ";
+    while(*status)text[n++]=*status++;
+    while(*tag && n<100)text[n++]=*tag++;
+    text[n++]=' ';text[n++]='0';text[n++]='x';for(unsigned i=0;i<8;++i)text[n++]="0123456789abcdef"[(detail>>(28-4*i))&15];text[n++]='\n';
+    int fd=sceIoOpen(REPORT,SCE_O_WRONLY|SCE_O_APPEND,0);int io=fd<0?-1:0;
+    for(unsigned at=0;!io && at<n;) {int r=sceIoWrite(fd,text+at,n-at);if(r<=0 || (unsigned)r>n-at)io=-1;else at+=(unsigned)r;}
+    if(fd>=0 && sceIoClose(fd)<0)io=-1;
+    if(ok && !io)++passes;else ++failures;
+}
+static int guards(void)
+{
+    for(unsigned i=0;i<2;++i)if(unit.before[i]!=CANARY || unit.after[i]!=CANARY)return 0;
+    for(unsigned i=0;i<64;++i) {
+        if(decoder_memory.before[i]!=CANARY || decoder_memory.after[i]!=CANARY || pixels.before[i]!=CANARY || pixels.after[i]!=CANARY)return 0;
+        for(unsigned j=0;j<8;++j) {
+            if(blocks[j].before[i]!=CANARY || blocks[j].after[i]!=CANARY)return 0;
+            if(sizes[j] && blocks[j].data[sizes[j]+i]!=0xa5)return 0;
+        }
+    }
+    return 1;
+}
+static void *allocate_block(void *object,uint32_t alignment,uint32_t size)
+{
+    (void)object;if(!alignment || (alignment&(alignment-1)) || alignment>256 || !size || size>sizeof(blocks[0].data)-64)return NULL;
+    for(unsigned i=0;i<8;++i)if(!sizes[i]) {sizes[i]=size;++allocations;memset(blocks[i].data,0xa5,sizeof(blocks[i].data));return blocks[i].data;}
+    return NULL;
+}
+static void free_block(void *object,void *data)
+{
+    (void)object;if(!guards())++failures;
+    for(unsigned i=0;i<8;++i)if(data==blocks[i].data && sizes[i]) {sizes[i]=0;++frees;return;}
+    ++failures;
+}
+static int open_source(void *object,const char *path){(void)object;(void)path;++opens;return 0;}
+static int close_source(void *object){(void)object;++closes;return 0;}
+static uint64_t source_size(void *object){(void)object;return sizeof(owned_movie);}
+static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
+{
+    (void)object;++reads;if(offset>sizeof(owned_movie) || size>sizeof(owned_movie)-offset)return -1;
+    unsigned n=size>97?97:size;memcpy(data,owned_movie+(unsigned)offset,n);return (int)n;
+}
+static void prepare_picture(void)
+{
+    memset(pixels.data,0xa5,sizeof(pixels.data));memset(&picture,0,sizeof(picture));
+    picture.size=sizeof(picture);picture.frame.pixelType=0x10;picture.frame.framePitch=48;
+    picture.frame.frameWidth=48;picture.frame.frameHeight=48;picture.frame.pPicture[0]=pixels.data;
+    picture_pointer=&picture;pictures=(SceAvcdecArrayPicture){.numOfOutput=0x1234,.numOfElm=1,.pPicture=&picture_pointer};
+}
+static int frame_ok(unsigned index)
+{
+    if(index>=OWNED_FRAMES || pictures.numOfOutput!=1 || !guards() || picture.frame.horizontalSize!=32 || picture.frame.verticalSize!=32)return 0;
+    uint64_t pts=(uint64_t)picture.info.pts.upper<<32|picture.info.pts.lower;if(pts!=owned_pts[index])return 0;
+    const unsigned char *ref=owned_yuv+index*1536;
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<48;++x)if(pixels.data[y*48+x]!=(x<32?ref[y*32+x]:0xa5))return 0;
+    for(unsigned plane=0;plane<2;++plane)for(unsigned y=0;y<24;++y)for(unsigned x=0;x<24;++x) {
+        unsigned char expected=y<16 && x<16?ref[1024+plane*256+y*16+x]:0xa5;
+        if(pixels.data[2304+plane*576+y*24+x]!=expected)return 0;
+    }
+    for(unsigned i=1536;i<2304;++i)if(pixels.data[i]!=0xa5)return 0;
+    for(unsigned i=3456;i<sizeof(pixels.data);++i)if(pixels.data[i]!=0xa5)return 0;
+    return 1;
+}
+#define REQUIRE(tag,ok,detail) do{int good=(ok);report(tag,good,(uint32_t)(detail));if(!good)goto cleanup;}while(0)
+int module_start(unsigned argc,const void *argv)
+{
+    (void)argc;(void)argv;uint32_t handle=0,count=0;uint64_t duration=0;int active=0,live=0,rc;
+    int fd=sceIoOpen(REPORT,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);if(fd<0)return -1;
+    const char header[]="mp4-decode-probe-v1\n";int written=sceIoWrite(fd,header,sizeof(header)-1);int closed=sceIoClose(fd);if(written!=(int)(sizeof(header)-1) || closed)return -1;
+    for(unsigned i=0;i<64;++i) {
+        decoder_memory.before[i]=decoder_memory.after[i]=pixels.before[i]=pixels.after[i]=CANARY;
+        for(unsigned j=0;j<8;++j)blocks[j].before[i]=blocks[j].after[i]=CANARY;
+    }
+    for(unsigned i=0;i<2;++i)unit.before[i]=unit.after[i]=CANARY;
+    SceAvPlayerFileReplacement file={NULL,open_source,close_source,source_read,source_size};Mp4Allocator allocator={NULL,allocate_block,free_block};
+    handle=sceMp4OpenFile("owned.mp4",&file,&allocator,0,0,0,0);REQUIRE("open",handle && opens==1 && !reads,handle);
+    rc=sceMp4StartFileStreaming(handle,&count,&duration);REQUIRE("start",!rc && count==1 && duration==20000,count);
+    unsigned warm_reads=reads;REQUIRE("enable",!sceMp4EnableStream(handle,0,1),0);
+    SceAvcdecQueryDecoderInfo query={32,32,4};SceAvcdecDecoderInfo memory={0};
+    rc=sceAvcdecQueryDecoderMemSize(CODEC,&query,&memory);REQUIRE("query",!rc && memory.frameMemSize<=sizeof(decoder_memory.data),rc);
+    SceVideodecQueryInitInfoHwAvcdec init={sizeof(init),32,32,4,1};rc=sceVideodecInitLibrary(CODEC,&init);if(!rc)active=1;REQUIRE("init",!rc,rc);
+    decoder=(SceAvcdecCtrl){.frameBuf={decoder_memory.data,memory.frameMemSize}};
+    rc=sceAvcdecCreateDecoder(CODEC,&decoder,&query);if(!rc)live=1;REQUIRE("create",!rc && decoder.handle,rc);
+    for(unsigned mode=0;mode<3;++mode) {
+        unsigned frames=0;
+        if(mode==1)sceMp4_D2871F1C(handle);
+        if(mode==2)sceMp4_CB91CEBC(handle);
+        rc=mode==2?sceMp4JumpPTS(handle,0):sceMp4Reset(handle);REQUIRE("position",!rc,mode);
+        REQUIRE("flush",!sceAvcdecDecodeFlush(&decoder),mode);
+        unsigned reference_size=0;
+        if(mode==2) {
+            REQUIRE("reference_next",sceMp4GetNextUnit2Ref(handle,unit.words)==1,0);
+            REQUIRE("reference_previous",!sceMp4GetNextUnit3Ref(handle,unit.words),0);
+            reference_size=unit.words[2];
+            REQUIRE("reference_copy",reference_size<=sizeof(copied) && !sceMp4GetNextUnitData(handle,copied),reference_size);
+        }
+        for(unsigned i=0;i<OWNED_FRAMES;++i) {
+            rc=sceMp4GetNextUnit(handle,unit.words);
+            REQUIRE("unit",!rc && unit.words[2] && unit.words[2]<=sizeof(copied)-64 && !unit.words[11] && guards(),(mode<<16)|i);
+            if(mode==2 && !i)REQUIRE("reference_preserved",reference_size==unit.words[2] && equal(copied,(void *)(uintptr_t)unit.words[0],reference_size),0);
+            REQUIRE("copy",!sceMp4GetNextUnitData(handle,copied) && equal(copied,(void *)(uintptr_t)unit.words[0],unit.words[2]),(mode<<16)|i);
+            memset(copied+unit.words[2],0,64);prepare_picture();
+            SceAvcdecAu au={.pts={unit.words[5],unit.words[4]},.dts={unit.words[7],unit.words[6]},.es={copied,unit.words[2]}};
+            rc=sceAvcdecDecode(&decoder,&au,&pictures);REQUIRE("decode",!rc && pictures.numOfOutput<=1,(mode<<16)|i);
+            if(pictures.numOfOutput) {REQUIRE("frame",frame_ok(frames),(mode<<16)|frames);++frames;}
+        }
+        REQUIRE("eof",sceMp4GetNextUnit(handle,unit.words)==1,mode);
+        for(unsigned drain=0;;++drain) {
+            REQUIRE("drain_bound",drain<=OWNED_FRAMES+1,mode);prepare_picture();rc=sceAvcdecDecodeStop(&decoder,&pictures);
+            REQUIRE("stop",!rc && pictures.numOfOutput<=1,mode);if(!pictures.numOfOutput)break;
+            REQUIRE("frame",frame_ok(frames),(mode<<16)|frames);++frames;
+        }
+        REQUIRE("frames",frames==OWNED_FRAMES,mode);
+        REQUIRE("reader",mode==0?reads==warm_reads:reads>warm_reads,mode);
+    }
+    REQUIRE("reader_stop",!sceMp4_C05DFF01(handle),0);
+cleanup:
+    if(live)report("delete",!sceAvcdecDeleteDecoder(&decoder),0);
+    if(active)report("term",!sceVideodecTermLibrary(CODEC),0);
+    if(handle) {report("close",!sceMp4CloseFile(handle),0);sceMp4ReleaseBuffer(handle,unit.words);}
+    report("cleanup",opens==closes && allocations==frees && guards(),allocations);
+    report("batch_complete",!failures,passes);sceKernelExitProcess(failures?1:0);return failures?-1:0;
+}
