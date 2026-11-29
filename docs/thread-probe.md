@@ -72,6 +72,15 @@ result; it does not establish decoded frames or successful presentation.
 Earlier builds emitted raw-register `AVC_LEGACY_RESULT` rows and returned an
 unavailable error. See [codec memory](codec-memory.md) for workspace ownership.
 
+`MP4_UNIT_CALL` records the first four entries per unit API, including calls
+rejected before acquiring a valid MP4 file. Operations 0, 1 and 2 mean
+GetNextUnit, GetNextUnit2Ref and GetNextUnit3Ref. Records contain the raw pointer
+value without reading it; result records still describe completed operations.
+`AUDIODEC_API_RESULT` records library init, context-size query, create and
+external create as operations 0 through 3. Each operation logs its first four
+results and its first error, with codec and caller. These diagnostics preserve
+return values and do not add support for an unavailable audio codec.
+
 Scene texture timing also reports lookup (memory ownership and mip layout), cache
 lookup/comparison, preparation (samplers, uploads, image and binding commands),
 and descriptor staging/barrier/binding microseconds. These are CPU tick intervals,

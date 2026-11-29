@@ -558,6 +558,28 @@ static void enabled_stream_tests(void)
     assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==1 && mp4_session_movie(file_for(h)->session)->tracks[0].id==2);
     assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
 }
+static void unit_call_trace_tests(void)
+{
+    host_media_probe=false;trace_records=0;
+    assert(sceMp4GetNextUnit(0,(void *)1)<0);
+    assert(!trace_records && !atomic_load(&unit_calls[0]));
+    host_media_probe=true;
+    for(unsigned i=0;i<20;++i) {
+        assert(sceMp4GetNextUnit(0,(void *)1)<0);
+        assert(sceMp4GetNextUnit2Ref(0,(void *)1)<0);
+        assert(sceMp4GetNextUnit3Ref(0,(void *)1)<0);
+    }
+    unsigned counts[3]={0};assert(trace_records==12);
+    for(unsigned i=0;i<trace_records;++i) {
+        unsigned op=99;assert(sscanf(trace_lines[i],"MP4_UNIT_CALL op=%u",&op)==1 && op<3);
+        assert(strstr(trace_lines[i],"handle=0x00000000") && strstr(trace_lines[i],"unit=0x1"));++counts[op];
+    }
+    for(unsigned i=0;i<3;++i) {
+        assert(counts[i]==4 && atomic_load(&unit_calls[i])==4);
+        atomic_store(&unit_calls[i],0); /* Isolate the next diagnostic test. */
+    }
+    host_media_probe=false;trace_records=0;
+}
 static void trace_budget_tests(void)
 {
     host_media_probe=true;trace_records=0;
@@ -751,7 +773,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();containing_file_tests();trace_budget_tests();stream_info_trace_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();containing_file_tests();unit_call_trace_tests();trace_budget_tests();stream_info_trace_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));

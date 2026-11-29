@@ -3,11 +3,41 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include "bit_allocation.h"
 #include "../../source/modules/SceAudiodec.c"
 #include "../../source/module.c"
 void log_printf(const char *format,...){(void)format;}
+static bool trace_enabled;
+static unsigned trace_records,trace_per_op[4];
+bool media_probe_active(void){return trace_enabled;}
+void media_probe_record(const char *format,...)
+{
+    char line[256];va_list args;va_start(args,format);
+    int n=vsnprintf(line,sizeof(line),format,args);va_end(args);assert(n>0 && (unsigned)n<sizeof(line));
+    unsigned op=99;assert(sscanf(line,"AUDIODEC_API_RESULT op=%u",&op)==1 && op<4);
+    ++trace_per_op[op];++trace_records;
+}
+static void trace_diagnostics(void)
+{
+    assert(!trace_records);
+    trace_enabled=true;
+    SceAudiodecInitParam init={0};init.size=sizeof(init);init.at9.totalCh=2;
+    for(unsigned i=0;i<4;++i) {
+        assert(!sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_AT9,&init));
+        assert(!sceAudiodecTermLibrary(SCE_AUDIODEC_TYPE_AT9));
+    }
+    for(unsigned i=0;i<20;++i) {
+        assert(sceAudiodecInitLibrary(SCE_AUDIODEC_TYPE_AAC,(void *)1)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecGetContextSize((void *)1,SCE_AUDIODEC_TYPE_AAC)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecCreateDecoder((void *)1,SCE_AUDIODEC_TYPE_AAC)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+        assert(sceAudiodecCreateDecoderExternal((void *)1,SCE_AUDIODEC_TYPE_AAC,0,0)==(int)SCE_AUDIODEC_ERROR_UNSUPPORTED);
+    }
+    assert(trace_records==17 && trace_per_op[0]==5);
+    for(unsigned i=1;i<4;++i)assert(trace_per_op[i]==4);
+    trace_enabled=false;
+}
 #define ERR(code) ((int)(code))
 typedef int (*DecodeAbi)(SceAudiodecCtrl *);
 typedef int (*FramesAbi)(SceAudiodecCtrl *,SceUInt32);
@@ -214,5 +244,6 @@ int main(void)
     assert(!sceAudiodecCreateDecoder(&ctrl,SCE_AUDIODEC_TYPE_AT9));
     SceAudiodec_finish();internal=123;
     assert(sceAudiodecGetInternalError(&ctrl,&internal)<0 && internal==123); /* Shutdown owns live internal handles. */
-    puts("Audiodec SDK ABI, AT9 configuration, channel budgets, guarded failures and context ownership passed.");
+    trace_diagnostics();
+    puts("Audiodec SDK ABI, AT9 configuration, channel budgets, guarded failures, context ownership and bounded diagnostics passed.");
 }

@@ -21,6 +21,18 @@
 #define MP4_UNIT_BYTES (16u<<20)
 enum {TRACE_START,TRACE_INFO,TRACE_ENABLE,TRACE_RESET,TRACE_JUMP,TRACE_UNIT,TRACE_REF2,TRACE_REF3,TRACE_DATA,TRACE_CLOSE,
       TRACE_FILE_OPEN,TRACE_FILE_CLOSE,TRACE_FILE_READ,TRACE_FILE_SIZE,TRACE_OPS};
+static atomic_uint unit_calls[3];
+static void trace_unit_call(unsigned op,uint32_t handle,const void *unit,uintptr_t caller)
+{
+    if(!media_probe_active())return;
+    unsigned n=atomic_load_explicit(&unit_calls[op],memory_order_relaxed);
+    while(n<4)if(atomic_compare_exchange_weak_explicit(&unit_calls[op],&n,n+1,memory_order_relaxed,memory_order_relaxed)) {
+        /* Entry evidence includes calls rejected before a file operation can
+         * start. Never inspect the supplied unit pointer for diagnostics. */
+        media_probe_record("MP4_UNIT_CALL op=%u handle=0x%08" PRIx32 " unit=%p caller=0x%08" PRIxPTR,op,handle,unit,caller);
+        break;
+    }
+}
 typedef struct Mp4UnitBuffer {struct Mp4UnitBuffer *next;void *data;} Mp4UnitBuffer;
 typedef struct {
     uint32_t configuration[4];
@@ -924,10 +936,13 @@ EXPORT(SceMp4,0x96676BA0,int,sceMp4JumpPTS,uint32_t handle,uint64_t pts)
     if(trace_file(slot->file,TRACE_JUMP,result))media_probe_record("MP4_JUMP_RESULT handle=0x%08" PRIx32 " pts=%" PRIu64 " result=%d",handle,pts,result);
     end_operation(slot);return result;
 }
-EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,true);}
-EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,false);}
+EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit)
+{trace_unit_call(1,handle,unit,(uintptr_t)__builtin_return_address(0));return get_reference(handle,unit,true);}
+EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit)
+{trace_unit_call(2,handle,unit,(uintptr_t)__builtin_return_address(0));return get_reference(handle,unit,false);}
 EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
 {
+    trace_unit_call(0,handle,unit,(uintptr_t)__builtin_return_address(0));
     if(!guest_memory_range(unit,52,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
     Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
     unsigned char record[52];memcpy(record,unit,sizeof(record));

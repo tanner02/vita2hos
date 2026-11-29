@@ -4,11 +4,27 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <inttypes.h>
 #include "module.h"
 #include "log.h"
 #include "modules/SceAudiodec.h"
 #include "libatrac9.h"
 #include "structures.h"
+#include "media_probe.h"
+
+static atomic_uint audio_trace_counts[4],audio_trace_errors;
+static int audio_trace_result(unsigned op,uint32_t codec,int result,uintptr_t caller)
+{
+    if(!media_probe_active())return result;
+    unsigned count=atomic_load_explicit(&audio_trace_counts[op],memory_order_relaxed);
+    while(count<4 && !atomic_compare_exchange_weak_explicit(&audio_trace_counts[op],&count,count+1,memory_order_relaxed,memory_order_relaxed)){}
+    bool first_error=result<0 && !(atomic_fetch_or_explicit(&audio_trace_errors,1u<<op,memory_order_relaxed)&(1u<<op));
+    if(count<4 || first_error)media_probe_record("AUDIODEC_API_RESULT op=%u codec=0x%08x result=0x%08x caller=0x%08" PRIxPTR,
+        op,(unsigned)codec,(unsigned)result,caller);
+    return result;
+}
+#define AUDIO_RETURN(op,codec,value) return audio_trace_result(op,codec,(value),(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)))
 
 /* Actual AT9 decoding only. Public declarations come directly from the SDK. */
 _Static_assert(sizeof(SceAudiodecInfo) == 28, "Audiodec info ABI");
@@ -135,15 +151,15 @@ void SceAudiodec_finish(void)
 EXPORT(SceAudiodecUser,0x445C2CEF,int,sceAudiodecInitLibrary,uint32_t codec, SceAudiodecInitParam *params)
 {
     int result = codec_supported(codec);
-    if (result) return result;
-    if (!params) return (int)SCE_AUDIODEC_ERROR_INVALID_PTR;
+    if (result) AUDIO_RETURN(0,codec,result);
+    if (!params) AUDIO_RETURN(0,codec,(int)SCE_AUDIODEC_ERROR_INVALID_PTR);
     if (params->size != sizeof(*params) || !params->at9.totalCh || params->at9.totalCh > 16)
-        return (int)SCE_AUDIODEC_ERROR_INVALID_INIT_PARAM;
+        AUDIO_RETURN(0,codec,(int)SCE_AUDIODEC_ERROR_INVALID_INIT_PARAM);
     mutexLock(&audio_lock);
     result = audio_ready ? (int)SCE_AUDIODEC_ERROR_ALREADY_INITIALIZED : 0;
     if (!result) { audio_ready = true; audio_channel_limit = params->at9.totalCh; }
     mutexUnlock(&audio_lock);
-    return result;
+    AUDIO_RETURN(0,codec,result);
 }
 EXPORT(SceAudiodecUser,0x45719B9D,int,sceAudiodecTermLibrary,uint32_t codec)
 {
@@ -161,7 +177,7 @@ EXPORT(SceAudiodecUser,0xDB712ABC,int,sceAudiodecGetContextSize,SceAudiodecCtrl 
     int result = codec_supported(codec);
     unsigned char config[4];
     if (!result) result = config_input(ctrl, config);
-    return result ? result : (int)context_bytes();
+    AUDIO_RETURN(1,codec,result ? result : (int)context_bytes());
 }
 static int create_decoder(SceAudiodecCtrl *ctrl, uint32_t codec, SceUIntVAddr va, uint32_t bytes, bool external)
 {
@@ -230,10 +246,10 @@ static int create_decoder(SceAudiodecCtrl *ctrl, uint32_t codec, SceUIntVAddr va
     return result;
 }
 EXPORT(SceAudiodecUser,0x4DFD3AAA,int,sceAudiodecCreateDecoder,SceAudiodecCtrl *ctrl, uint32_t codec)
-{ return create_decoder(ctrl, codec, 0, 0, false); }
+{ AUDIO_RETURN(2,codec,create_decoder(ctrl, codec, 0, 0, false)); }
 EXPORT(SceAudiodecUser,0x56085DFB,int,sceAudiodecCreateDecoderExternal,SceAudiodecCtrl *ctrl,
        uint32_t codec, SceUIntVAddr context, uint32_t bytes)
-{ return create_decoder(ctrl, codec, context, bytes, true); }
+{ AUDIO_RETURN(3,codec,create_decoder(ctrl, codec, context, bytes, true)); }
 static int delete_decoder(SceAudiodecCtrl *ctrl, SceUIntVAddr *va, bool external)
 {
     int result = valid_ctrl(ctrl);
