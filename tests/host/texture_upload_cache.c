@@ -45,6 +45,11 @@ int main(void)
     uint32_t offsets[2] = {0, 256}; uint32_t sizes[2] = {256, 256};
     assert(gxm_texture_upload_checksum_ranges(combined, sizeof(combined), offsets, sizes, 2)
            == gxm_texture_upload_checksum(combined, sizeof(combined)));
+    /* Word-stride hashing matches byte-at-a-time FNV-1a (same digest). */
+    assert(gxm_texture_upload_checksum(source_a, sizeof(source_a)) == fnv(source_a, sizeof(source_a)));
+    unsigned char odd[13];
+    memset(odd, 0x7A, sizeof(odd));
+    assert(gxm_texture_upload_checksum(odd, sizeof(odd)) == fnv(odd, sizeof(odd)));
     /* Ranges outside source_size are skipped, not read. */
     uint32_t bad_offsets[2] = {0, 400}; uint32_t bad_sizes[2] = {256, 256};
     assert(gxm_texture_upload_checksum_ranges(combined, 256, bad_offsets, bad_sizes, 2)

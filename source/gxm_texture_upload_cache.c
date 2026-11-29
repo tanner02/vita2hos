@@ -4,12 +4,28 @@
 
 uint64_t gxm_texture_upload_checksum(const void *data, size_t size)
 {
-    const uint8_t *bytes = data;
+    /* FNV-1a in 8-byte strides: the checksum runs on every dirty fire (the
+     * guest swizzle it guards against costs ~20x more, but validation still
+     * touches the full source, so wide loads matter on the Switch CPU). */
     uint64_t hash = 0xcbf29ce484222325ULL;
-    if (!bytes) return hash;
-    for (size_t i = 0; i < size; ++i) {
+    const uint64_t prime = 0x100000001b3ULL;
+    const uint8_t *bytes = data;
+    size_t words = size / 8;
+    const uint64_t *words64 = data;
+    for (size_t i = 0; i < words; ++i) {
+        uint64_t word = words64[i];
+        hash ^= word & 0xFFU; hash *= prime;
+        hash ^= (word >> 8) & 0xFFU; hash *= prime;
+        hash ^= (word >> 16) & 0xFFU; hash *= prime;
+        hash ^= (word >> 24) & 0xFFU; hash *= prime;
+        hash ^= (word >> 32) & 0xFFU; hash *= prime;
+        hash ^= (word >> 40) & 0xFFU; hash *= prime;
+        hash ^= (word >> 48) & 0xFFU; hash *= prime;
+        hash ^= (word >> 56) & 0xFFU; hash *= prime;
+    }
+    for (size_t i = words * 8; i < size; ++i) {
         hash ^= bytes[i];
-        hash *= 0x100000001b3ULL;
+        hash *= prime;
     }
     return hash;
 }
