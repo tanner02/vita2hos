@@ -46,6 +46,10 @@ Mp4SessionResult mp4_session_connect(const char *path,const SceAvPlayerFileRepla
 Mp4SessionResult mp4_session_connect_controlled(const char *path,const SceAvPlayerFileReplacement *file,
     const Mp4Allocator *allocator,Mp4ReadControl *control,Mp4Session **out);
 Mp4SessionResult mp4_session_prepare(Mp4Session *session);
+/* Guest-provider selection: omit tracks without tkhd enabled bit, compact in
+ * source order, reject an empty selection. A successfully prepared session
+ * cannot switch between this policy and the all-track prepare API. */
+Mp4SessionResult mp4_session_prepare_enabled(Mp4Session *session);
 /* Convenience transaction: connect+prepare, closing on preparation failure. */
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out);

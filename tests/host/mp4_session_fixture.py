@@ -20,6 +20,7 @@ def movie(offset, fragmented=False, tracks=1):
     mvhd = bytearray(100)
     struct.pack_into('>II', mvhd, 12, 1000, 20)
     tkhd = bytearray(84)
+    struct.pack_into('>I', tkhd, 0, 1)  # enabled; other tkhd flags are independent
     struct.pack_into('>I', tkhd, 12, 1)
     struct.pack_into('>I', tkhd, 20, 20)
     mdhd = bytearray(24)
@@ -54,8 +55,8 @@ text += f'#define FIXTURE_MAPPING {data.index(b"stsc")+16}u\n'
 fragmented = ftyp+movie(payload+8, True)+box('mdat', b'ONEBYTES')
 text += 'static const unsigned char fixture_fragmented[]={'+','.join(str(v) for v in fragmented)+'};\n'
 for tracks in [2,32]:
-    payload = len(ftyp)+len(movie(0, tracks=tracks))+8
-    data = ftyp+movie(payload, tracks=tracks)+box('mdat', b'ONEBYTES')
-    text += f'static const unsigned char fixture_tracks{tracks}[]={{'+','.join(str(v) for v in data)+'};\n'
-    text += f'#define FIXTURE_TRACKS{tracks}_PAYLOAD {payload}u\n'
+    track_payload = len(ftyp)+len(movie(0, tracks=tracks))+8
+    track_data = ftyp+movie(track_payload, tracks=tracks)+box('mdat', b'ONEBYTES')
+    text += f'static const unsigned char fixture_tracks{tracks}[]={{'+','.join(str(v) for v in track_data)+'};\n'
+    text += f'#define FIXTURE_TRACKS{tracks}_PAYLOAD {track_payload}u\n'
 Path(sys.argv[1]).write_text(text)

@@ -224,7 +224,7 @@ EXPORT(SceMp4,0x30E49E4D,int,sceMp4StartFileStreaming,uint32_t handle,uint32_t *
     if(!f)return -1;
     /* OPERATING pins the owner without holding a registry lock across read
      * callbacks. Reentrant/concurrent Start or Close cannot consume it. */
-    Mp4SessionResult result=mp4_session_prepare(f->session);
+    Mp4SessionResult result=mp4_session_prepare_enabled(f->session);
     const Mp4Movie *movie=result==MP4_SESSION_OK?mp4_session_movie(f->session):NULL;
     uint64_t ticks=UINT64_MAX;
     bool valid=movie && movie->track_count && !movie->duration_unknown &&

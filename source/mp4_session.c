@@ -15,7 +15,7 @@ struct Mp4Session {
     Mp4Sample previews[MP4_MAX_TRACKS];
     uint32_t preview_mask;
     atomic_uint references,packets,bytes;
-    bool busy,closed,prepared;
+    bool busy,closed,prepared,enabled_only;
 };
 struct Mp4Packet {
     Mp4Session *owner;
@@ -88,29 +88,32 @@ fail:
     if(s->input.opened)mp4_input_close(&s->input);
     a.deallocate(a.object,s);return result;
 }
-Mp4SessionResult mp4_session_prepare(Mp4Session *s)
+static Mp4SessionResult prepare_session(Mp4Session *s,bool enabled_only)
 {
     if(!s)return MP4_SESSION_INVALID;
     if(s->busy)return MP4_SESSION_BUSY;
     if(s->closed)return MP4_SESSION_INVALID;
-    if(s->prepared)return MP4_SESSION_OK;
+    if(s->prepared)return s->enabled_only==enabled_only?MP4_SESSION_OK:MP4_SESSION_INVALID;
     s->busy=true;
     Mp4SessionResult result;
-    Mp4MovieResult movie=mp4_movie_read(&s->input.reader,&s->movie);
+    Mp4MovieResult movie=enabled_only?mp4_movie_read_enabled(&s->input.reader,&s->movie):mp4_movie_read(&s->input.reader,&s->movie);
     if(movie!=MP4_MOVIE_OK) {
         result=movie==MP4_MOVIE_IO_ERROR?MP4_SESSION_IO_ERROR:movie==MP4_MOVIE_LIMIT?MP4_SESSION_LIMIT:
             movie==MP4_MOVIE_UNSUPPORTED?MP4_SESSION_UNSUPPORTED:MP4_SESSION_INVALID;
         goto done;
     }
     if(s->movie.fragmented) {result=MP4_SESSION_UNSUPPORTED;goto done;}
+    if(enabled_only && !s->movie.track_count) {result=MP4_SESSION_INVALID;goto done;}
     for(uint32_t i=0;i<s->movie.track_count;++i) {
         result=sample_result(mp4_samples_open(&s->input.reader,&s->movie.tracks[i],&s->samples[i]));
         if(result!=MP4_SESSION_OK)goto done;
     }
-    s->prepared=true;result=MP4_SESSION_OK;
+    s->enabled_only=enabled_only;s->prepared=true;result=MP4_SESSION_OK;
 done:
     s->busy=false;return result;
 }
+Mp4SessionResult mp4_session_prepare(Mp4Session *s) {return prepare_session(s,false);}
+Mp4SessionResult mp4_session_prepare_enabled(Mp4Session *s) {return prepare_session(s,true);}
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out)
 {

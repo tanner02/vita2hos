@@ -515,6 +515,38 @@ static void *stopped_next(void *object)
     Source *s=object;unsigned char unit[52]={0},old[52];memcpy(old,unit,52);
     assert(sceMp4GetNextUnit(s->handle,unit)<0 && !memcmp(unit,old,52));return NULL;
 }
+static void enabled_stream_tests(void)
+{
+    unsigned char bytes[sizeof(codec_avc_refs_two)],unit[52];unsigned headers[2],found=0;
+    memcpy(bytes,codec_avc_refs_two,sizeof(bytes));
+    for(unsigned i=4;i+8<sizeof(bytes);++i)if(!memcmp(bytes+i,"tkhd",4)) {assert(found<2);headers[found++]=i+4;}
+    assert(found==2);const uint32_t first_flags[]={0,1,2,3,4,5,7,0xffffff};
+    for(unsigned a=0;a<sizeof(first_flags)/sizeof(*first_flags);++a)for(unsigned b=0;b<4;++b) {
+        uint32_t flags[]={first_flags[a],b};
+        for(unsigned i=0;i<2;++i)for(unsigned j=0;j<3;++j)bytes[headers[i]+1+j]=(unsigned char)(flags[i]>>(16-j*8));
+        Source source={.data=bytes,.data_size=sizeof(bytes),.low_allocations=true};
+        SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+        uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0xa5a5a5a5;uint64_t duration=0;assert(h);
+        unsigned wanted=(flags[0]&1)+(flags[1]&1);int result=sceMp4StartFileStreaming(h,&count,&duration);
+        if(!wanted)assert(result<0 && count==0xa5a5a5a5 && duration==UINT64_MAX);
+        else {
+            assert(!result && count==wanted && duration==200);Mp4File *f=file_for(h);const Mp4Movie *movie=mp4_session_movie(f->session);
+            unsigned selected=0;for(unsigned i=0;i<2;++i)if(flags[i]&1)assert(movie->tracks[selected++].id==i+1);
+            assert(sceMp4EnableStream(h,wanted,1)<0 && !sceMp4EnableStream(h,0,1));
+            memset(unit,0,sizeof(unit));assert(!sceMp4GetNextUnit(h,unit) && unit_word(unit,44)==0 && unit_word(unit,8)==19);
+            assert(!sceMp4JumpPTS(h,0) && !sceMp4GetNextUnit2Ref(h,unit) && unit_word(unit,44)==0);
+        }
+        assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
+    }
+    memcpy(bytes,codec_avc_refs_two,sizeof(bytes));bytes[headers[0]+3]=0;
+    /* Disabled invalid media does not prevent preparation of the next track. */
+    for(unsigned i=4;i+5<sizeof(bytes);++i)if(!memcmp(bytes+i,"mdhd",4)) {bytes[i+4]=2;break;}
+    Source source={.data=bytes,.data_size=sizeof(bytes),.low_allocations=true};
+    SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+    uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0;uint64_t duration=0;
+    assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==1 && mp4_session_movie(file_for(h)->session)->tracks[0].id==2);
+    assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
+}
 static void reader_control_tests(void)
 {
     __typeof__(&sceMp4_CB91CEBC) resume=module_get_func_export(0x8feacabd,0xcb91cebc);
@@ -624,7 +656,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));

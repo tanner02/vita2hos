@@ -9,6 +9,7 @@
 static uint8_t bytes[16384];
 static size_t used, mv_version, mv_scale, track_id, handler_type, media_version;
 static unsigned reads, fail_read;
+static size_t track_headers[MP4_MAX_TRACKS+1],media_headers[MP4_MAX_TRACKS+1];
 static void u32(uint32_t v) { assert(used+4<=sizeof(bytes)); bytes[used++]=v>>24; bytes[used++]=v>>16; bytes[used++]=v>>8; bytes[used++]=v; }
 static void u64(uint64_t v) { u32(v>>32); u32(v); }
 static void zeros(unsigned n) { assert(used+n<=sizeof(bytes)); memset(bytes+used,0,n); used+=n; }
@@ -37,6 +38,7 @@ static void make(bool v1,unsigned count)
     for(unsigned i=0;i<count;++i) {
         size_t trak=begin(MP4_FOURCC('t','r','a','k'));
         size_t tkhd=begin(MP4_FOURCC('t','k','h','d'));
+        track_headers[i]=used;
         u32(v1?0x01000003:3); dates(v1);
         track_id=used; u32(i+1); u32(0);
         if(v1) u64(i?UINT64_MAX:UINT64_C(0x100000004)); else u32(i?UINT32_MAX:2999);
@@ -48,6 +50,7 @@ static void make(bool v1,unsigned count)
         u32(i?MP4_FOURCC('s','o','u','n'):MP4_FOURCC('v','i','d','e'));
         zeros(12); finish(hdlr);
         size_t mdhd=begin(MP4_FOURCC('m','d','h','d'));
+        media_headers[i]=used;
         media_version=used; u32(v1?0x01000000:0); dates(v1); u32(i?48000:90000);
         if(v1) u64(i?UINT64_MAX:UINT64_C(0x200000007)); else u32(i?UINT32_MAX:270000);
         u32((i?0x2a0e:0x15c7)<<16); finish(mdhd); /* jpn / eng */
@@ -77,8 +80,35 @@ static bool free_read(void *ctx,uint64_t offset,void *data,size_t n)
     assert(n==8 && !(offset%8));
     memcpy(data,"\0\0\0\10free",8); return true;
 }
+static void enabled_tests(void)
+{
+    Mp4Movie out,before;Mp4Reader r={read_at,NULL,0};
+    for(unsigned v1=0;v1<2;++v1) {
+        make(v1,2);r.size=used;patch(track_headers[0],(v1?0x01000000:0)|2);
+        assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK && out.track_count==1 && out.tracks[0].id==2);
+        assert(parse(&out)==MP4_MOVIE_OK && out.track_count==2);
+        bytes[media_headers[0]]=2; /* disabled invalid media must not reject the usable track */
+        assert(parse(&out)==MP4_MOVIE_UNSUPPORTED);
+        assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK && out.track_count==1 && out.tracks[0].id==2);
+        reads=0;assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK);unsigned total=reads;
+        memset(&out,0xa5,sizeof(out));before=out;
+        for(unsigned n=1;n<=total;++n) {
+            reads=0;fail_read=n;
+            assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_IO_ERROR && !memcmp(&out,&before,sizeof(out)));
+        }
+        fail_read=0;patch(track_headers[1],v1?0x01000000:0);
+        assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK && !out.track_count);
+        patch(track_headers[0]-4,MP4_FOURCC('f','r','e','e')); /* missing tkhd is omitted */
+        assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK && !out.track_count);
+    }
+    make(false,MP4_MAX_TRACKS+1);r.size=used;patch(track_headers[0],0);
+    assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_OK && out.track_count==MP4_MAX_TRACKS && out.tracks[0].id==2 && out.tracks[31].id==33);
+    patch(track_headers[0],1);before=out;
+    assert(mp4_movie_read_enabled(&r,&out)==MP4_MOVIE_LIMIT && !memcmp(&out,&before,sizeof(out)));
+}
 int main(int argc,char **argv)
 {
+    enabled_tests();
     for(unsigned v1=0;v1<2;++v1) {
         make(v1,2); Mp4Movie out;
         assert(parse(&out)==MP4_MOVIE_OK);

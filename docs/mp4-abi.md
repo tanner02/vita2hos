@@ -506,7 +506,7 @@ Relevant REA evidence includes
 and `ev_aea09c8c97ef477c569b0fcb61ff47d19137d4adeb7c0f7d03786cdc57783ba0`.
 All 21 observed exports have implementations, including three verified constant
 failures. Export coverage does not establish full provider conformance.
-Stream filtering, multiple descriptions, malformed/extreme metadata, real
+Additional stream rejection rules, multiple descriptions, malformed/extreme metadata, real
 worker scheduling and playback need further validation. The normal gate stays
 closed. These checks establish neither Switch playback nor frame rate.
 
@@ -708,3 +708,49 @@ All 21 export entries still leave general compatibility work: Open workspace
 allocation/flags, stream filtering, timing-history discrepancies, scheduling and
 decoder/playback integration remain incomplete. The normal media gate stays
 closed. No Switch install, playback or performance result is implied here.
+
+
+## Enabled-track selection and Open work words
+
+The original track constructor tests tkhd flag bit zero before reading media
+metadata. Disabled tracks are omitted; the stream list is compacted in source
+trak order. Flag bit one is not an enabled test. A 32-combination owned AVC/AAC
+matrix covers flags 0, 1, 2, 3, 4, 5, 7 and 0xffffff. No retained tracks makes
+Start fail, preserves its count output and publishes duration -1. Movie duration
+still comes from mvhd when at least one stream survives.
+
+`mp4_movie_read_enabled` applies this selection before parsing disabled media,
+checking retained IDs or opening sample tables. Its 32-track limit counts the
+retained selection; every visited child still consumes the shared box budget.
+An absent tkhd omits the track. Invalid retained tracks remain errors. The
+ordinary container reader continues to return all tracks, including disabled
+ones. `mp4_session_prepare_enabled` fixes the compacted indices for the session;
+a prepared session rejects switching between enabled-only and all-track policy.
+Start uses this path, so stream metadata, enable, unit records, references and
+JumpPTS all address the same compacted indices. Empty selection stays closable.
+This does not reproduce the original worker-destruction side effects on failed
+Start or establish every malformed/unsupported-codec track rejection rule.
+
+REA constructor evidence: `ev_d6cc7704f469a5ff6f5eb77916651bd56bf0ee8d06a7b5bd0e3de4f428dbdd85`.
+Actual original parsing/unit execution over four owned enabled-only/reordered
+clips validates 48 packets against host and ARM custom/default allocator HLE
+outputs, including compacted stream numbers, timestamps and full payloads.
+The model uses positional demux/allocator/mutex substitutes, without original
+Open, worker scheduling, kernel services or Switch playback. Host/ARM sanitizer
+tests also cover v0/v1 headers, invalid disabled media, missing tkhd, every
+selected-path I/O failure, output preservation, 33 source tracks with 32 retained,
+highest retained track remapping and packet leases after close. Structural test
+fixtures now explicitly mark intended tracks enabled. Their generator preserves
+its one-track exported source instead of overwriting it while adding 2/32-track
+header arrays; the owned Open probe is regenerated from that source.
+
+Original Open-wrapper evidence `ev_a34bcff187b72f6ffd10fdf2b727eaab8f882109c8915ecbf0b6018080929b1a`
+resolves two work words: configuration3 (R3) is the mspace backing pointer and
+configuration4 (first stack word) its byte count. The original rejects a null
+backing pointer. Configuration5 reaches file-worker thread creation as base
+priority plus 15; configuration6 is retained globally and propagated into demux,
+reader and stream state, with its complete meaning still unresolved. These
+observations correct the earlier unspecified work-word ledger. The HLE still
+retains these words and uses its existing bounded allocation/reader policy;
+provider workspace allocation and scheduling conformance remain unfinished.
+Normal media availability stays gated; no hardware FPS or playback claim.

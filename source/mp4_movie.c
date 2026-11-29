@@ -93,7 +93,20 @@ static Mp4MovieResult track(const Mp4Reader *r,const Mp4Box *parent,Mp4Track *t,
         if (result!=MP4_MOVIE_OK) return result;
     }
 }
-static Mp4MovieResult movie(const Mp4Reader *r,const Mp4Box *parent,Mp4Movie *m,unsigned *budget)
+static Mp4MovieResult track_enabled(const Mp4Reader *r,const Mp4Box *parent,unsigned *budget,bool *enabled)
+{
+    Mp4BoxCursor c=mp4_box_children(parent);*enabled=false;
+    for (;;) {
+        Mp4Box b;bool end;Mp4MovieResult result=next(r,&c,&b,budget,&end);
+        if(result!=MP4_MOVIE_OK || end)return result;
+        if(b.type==MP4_FOURCC('t','k','h','d')) {
+            uint8_t flags[4];if(b.payload_size<4)return MP4_MOVIE_INVALID;
+            if(!r->read_at(r->context,b.payload_offset,flags,4))return MP4_MOVIE_IO_ERROR;
+            *enabled=(flags[3]&1)!=0;return MP4_MOVIE_OK;
+        }
+    }
+}
+static Mp4MovieResult movie(const Mp4Reader *r,const Mp4Box *parent,Mp4Movie *m,unsigned *budget,bool enabled_only)
 {
     Mp4BoxCursor c=mp4_box_children(parent); bool seen=false;
     for (;;) {
@@ -106,6 +119,11 @@ static Mp4MovieResult movie(const Mp4Reader *r,const Mp4Box *parent,Mp4Movie *m,
             seen=true;
             result=timing(r,&b,true,&m->timescale,&m->duration,&m->duration_unknown,NULL);
         } else if (b.type==MP4_FOURCC('t','r','a','k')) {
+            if(enabled_only) {
+                bool enabled;result=track_enabled(r,&b,budget,&enabled);
+                if(result!=MP4_MOVIE_OK)return result;
+                if(!enabled)continue;
+            }
             if (m->track_count==MP4_MAX_TRACKS) return MP4_MOVIE_LIMIT;
             Mp4Track *t=&m->tracks[m->track_count];
             result=track(r,&b,t,budget);
@@ -117,7 +135,7 @@ static Mp4MovieResult movie(const Mp4Reader *r,const Mp4Box *parent,Mp4Movie *m,
         if (result!=MP4_MOVIE_OK) return result;
     }
 }
-Mp4MovieResult mp4_movie_read(const Mp4Reader *r,Mp4Movie *output)
+static Mp4MovieResult read_movie(const Mp4Reader *r,Mp4Movie *output,bool enabled_only)
 {
     if (!r || !r->read_at || !output) return MP4_MOVIE_INVALID;
     Mp4Movie candidate={0}; Mp4BoxCursor c=mp4_box_root(r);
@@ -132,8 +150,16 @@ Mp4MovieResult mp4_movie_read(const Mp4Reader *r,Mp4Movie *output)
         }
         if (b.type==MP4_FOURCC('m','o','o','v')) {
             if (seen) return MP4_MOVIE_INVALID;
-            seen=true; result=movie(r,&b,&candidate,&budget);
+            seen=true; result=movie(r,&b,&candidate,&budget,enabled_only);
         } else if (b.type==MP4_FOURCC('m','o','o','f')) candidate.fragmented=true;
         if (result!=MP4_MOVIE_OK) return result;
     }
+}
+Mp4MovieResult mp4_movie_read(const Mp4Reader *r,Mp4Movie *output)
+{
+    return read_movie(r,output,false);
+}
+Mp4MovieResult mp4_movie_read_enabled(const Mp4Reader *r,Mp4Movie *output)
+{
+    return read_movie(r,output,true);
 }

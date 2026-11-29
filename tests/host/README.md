@@ -792,3 +792,13 @@ mp4_exports.c checks all three raw-NID reader controls, prepared guards, stale
 handles, unit/cursor preservation, callback reentrancy, and lifetime protection
 while I/O is operating. Fault injection uses public bypass to reach every read.
 Neither these tests nor complete export registration establish Switch playback.
+
+
+Enabled-track MP4 checks distinguish tkhd bit zero from all other flags, compact
+source-order indices and omit disabled invalid media before table validation.
+Movie tests cover v0/v1, missing tkhd, retained-track bounds and every-read output
+preservation. Session tests retain original IDs while renumbering packet tracks,
+exercise original tracks 2/32 as compact tracks 0/1 and keep leases after close.
+Guest tests exercise 32 flag combinations, empty-selection Start failure,
+invalid index rejection, unit/reference/seek calls through compact indices and
+an invalid disabled media header. Generic all-track parsing remains covered.

@@ -40,6 +40,7 @@ static void recurse(File *f)
     assert(f->owner && *f->owner);
     assert(mp4_session_close(f->owner)==MP4_SESSION_BUSY);
     assert(mp4_session_prepare(*f->owner)==MP4_SESSION_BUSY);
+    assert(mp4_session_prepare_enabled(*f->owner)==MP4_SESSION_BUSY);
     assert(mp4_session_reset(*f->owner,0)==MP4_SESSION_BUSY);
     Mp4Sample next;assert(mp4_session_peek(*f->owner,0,&next)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
@@ -439,10 +440,30 @@ static int real_configs(const char *path)
     }
     return 0;
 }
+static void enabled_track_tests(void)
+{
+    File f;Memory m={0};Mp4Session *s=NULL;unsigned headers[MP4_MAX_TRACKS],found=0;
+    init(&f);memcpy(f.data,fixture_tracks32,sizeof(fixture_tracks32));f.size=sizeof(fixture_tracks32);f.payload_start=FIXTURE_TRACKS32_PAYLOAD;
+    for(unsigned i=4;i+8<f.size;++i)if(!memcmp(f.data+i,"tkhd",4)) {assert(found<MP4_MAX_TRACKS);headers[found++]=i+4;}
+    assert(found==MP4_MAX_TRACKS);
+    for(unsigned i=0;i<found;++i)store32(f.data+headers[i],i==1 || i==31?1:2);
+    SceAvPlayerFileReplacement io={&f,file_open,file_close,file_read,file_size};Mp4Allocator a={&m,memory_allocate,memory_free};
+    assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
+    assert(mp4_session_prepare_enabled(s)==MP4_SESSION_OK);
+    const Mp4Movie *movie=mp4_session_movie(s);assert(movie && movie->track_count==2 && movie->tracks[0].id==2 && movie->tracks[1].id==32);
+    unsigned reads=f.reads;assert(mp4_session_prepare(s)==MP4_SESSION_INVALID && mp4_session_prepare_enabled(s)==MP4_SESSION_OK && f.reads==reads);
+    Mp4Packet *packet=NULL;assert(mp4_session_read(s,1,&packet)==MP4_SESSION_OK);view_track(packet,0,1);
+    assert(mp4_session_close(&s)==MP4_SESSION_OK);view_track(packet,0,1);mp4_packet_release(&packet);balance(&m);
+    for(unsigned i=0;i<found;++i)store32(f.data+headers[i],0);
+    assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
+    assert(mp4_session_prepare_enabled(s)==MP4_SESSION_INVALID && !mp4_session_movie(s));
+    assert(mp4_session_prepare(s)==MP4_SESSION_OK && mp4_session_movie(s)->track_count==32);
+    assert(mp4_session_prepare_enabled(s)==MP4_SESSION_INVALID && mp4_session_close(&s)==MP4_SESSION_OK);balance(&m);
+}
 int main(int argc,char **argv)
 {
     if(argc==2)return real_configs(argv[1]);
-    assert(argc==1);deferred_tests();preview_cache_tests();indexed_packet_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();reposition_tests();
+    assert(argc==1);deferred_tests();preview_cache_tests();indexed_packet_tests();failure_tests();lifetime_tests();concurrent_releases();codec_tests();reposition_tests();enabled_track_tests();
     File f;init(&f);Memory m={0};Mp4Session *s=NULL;
     store32(f.data+FIXTURE_SIZES,(16u<<20)+1);
     f.size=FIXTURE_PAYLOAD+(16u<<20)+1+5;store32(f.data+FIXTURE_MDAT,(uint32_t)(f.size-FIXTURE_MDAT));
