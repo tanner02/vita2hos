@@ -29,4 +29,7 @@ Timings include open, stream creation, writes and close. Verification reads,
 deletion and report writes are outside each timed interval. They are wall times
 and include scheduling and SD effects. The files live in the application root;
 this does not reproduce large shader-cache directory metadata costs. It is not
-an end-to-end shader compilation or game-FPS benchmark. Hardware results pending.
+an end-to-end shader compilation or game-FPS benchmark. On runtime `b7cc1a2`, all twelve pairs and 24 readbacks passed on Switch.
+The probe observed 1-KiB versus 64-KiB buffers and medians 60,339.5 versus
+29,260.5 us. Result1 and HOME closure were observed; see
+`docs/media-performance.md` for the measured scope and limitations.

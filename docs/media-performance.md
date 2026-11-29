@@ -26,5 +26,14 @@ compare complete baseline/candidate cache files byte-for-byte and cross-load
 both versions. Existing integrity, atomic-failure and budget checks still pass.
 
 `tests/hardware/cache_stream_probe` documents a bounded native A/B test of
-open/write/close timing, actual buffer size and byte readbacks. Native timing
-results are pending; host tests do not establish target storage performance.
+open/write/close timing, actual buffer size and byte readbacks. On Switch runtime `b7cc1a2`, 12 alternating pairs passed all 24 byte readbacks.
+The actual buffers were 1 KiB baseline and 64 KiB candidate. Median native
+open/write/close time was 60,339.5 us baseline versus 29,260.5 us candidate
+(51.51% lower) for 22,684-byte files. The report SHA256 was
+`692b257bd878faf37e6b7e63f31fec610e42559da8515f0c3d023e7b655def7f`.
+This measures the owned file shape in the application root, including SD and
+scheduling effects. It excludes validation reads/deletion and does not measure
+large cache-directory metadata costs, full shader preparation or game FPS.
+Both existing cache revisions were independently checked in the linked native
+ELF, and the two cache objects reference the adapter while the baseline probe
+and adapter itself retain ordinary fdopen.
