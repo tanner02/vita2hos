@@ -753,3 +753,11 @@ layouts, container/DSI priority, language expansion, partial mappings, callback
 reentry, untouched gaps and non-consuming queries. The movie fixture checks
 packed language in both mdhd versions. Provider and ffprobe crosschecks are
 separate private validation; neither establishes Switch playback or frame rate.
+
+Indexed MP4 navigation tests compare each indexed preview and all four sync
+directions against independent sequential sample enumeration across compact
+size formats, wide offsets, signed composition times and missing sync tables.
+Every metadata-read failure must preserve outputs. Multi-track transaction
+tests use real two/32-track structural metadata, exercise callback reentry and
+request-array mutation, preserve both cursors and cached previews on every
+injected I/O failure, and retain held packet data after reposition and close.

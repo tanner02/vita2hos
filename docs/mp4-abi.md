@@ -509,3 +509,38 @@ failures. Reference variants, global JumpPTS and three controls remain absent.
 Stream filtering, multiple descriptions, malformed/extreme metadata, real
 worker scheduling and playback need further validation. The normal gate stays
 closed. These checks establish neither Switch playback nor frame rate.
+
+
+## Indexed navigation foundation and remaining reference policy
+
+Internal indexed preview now addresses a zero-based sample without consuming
+it. A following read returns that same sample. Four sync lookup directions
+distinguish strict before/after from inclusive before/after; missing stss means
+all samples are sync, whereas an explicitly empty table has no sync sample.
+Sync lookup binary-searches table entries. Indexed preview uses timing/mapping
+runs and bounded size batches, not a walk through prior samples. Host and ARM
+checks reach sample 4194303 with nine metadata reads and no payload reads. This
+is metadata-work evidence, not Switch frame-rate measurement.
+
+The session can atomically reposition any selected subset of up to 32 tracks.
+It copies requested indices before callbacks and checks each selected sample
+and media extent before committing cursors or invalidating preview caches.
+Index equal to sample count represents EOF; larger indices fail. Unselected
+cursors/caches and held packet/config owners remain valid. Callback reentry
+returns BUSY. Failure injection at every metadata read checks that an error
+in a later track cannot leave an earlier track moved. Real structural two-track
+and 32-track fixtures cover the highest mask bit and a full-width EOF mask.
+
+These are internal primitives, not completed private guest reference or
+JumpPTS exports. New bounded actual-provider reference probes include missing
+stss, repeated keyframes, mono audio, AVC/AAC and two video tracks; none execute
+the original Open worker or kernel/device services. Observed private policy
+selects the last enabled video and also repositions disabled companion tracks.
+Ref2 selects a strictly later listed keyframe or returns END. Ref3 uses the
+previous adjacent keyframe but falls back to the first outside those pairs,
+including after EOF. Successful reference output leaves the selected cursor
+on the returned frame, unlike ordinary consuming reads. The modeled provider
+can assign a companion index beyond its sample count after EOF through cached
+timing state. This remains a documented behavior to resolve at the guest ABI
+boundary; internal APIs never expose an out-of-range cursor. No private policy
+is silently replaced with the existing preceding-DTS seek operation.

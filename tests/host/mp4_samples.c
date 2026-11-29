@@ -95,6 +95,41 @@ static void seek_tests(const Mp4Samples *s)
 {
     Mp4Sample expected[5];Mp4SampleCursor linear={0};
     for(unsigned i=0;i<5;++i)assert(mp4_sample_next(s,&linear,&expected[i])==MP4_SAMPLE_OK);
+    for(unsigned i=0;i<5;++i) {
+        Mp4SampleCursor cursor;Mp4Sample sample;reads=0;
+        assert(mp4_sample_seek_index(s,i,&cursor,&sample)==MP4_SAMPLE_OK && cursor.index==i && same_sample(&sample,&expected[i]));
+        unsigned calls=reads;
+        for(unsigned n=1;n<=calls;++n) {
+            reads=0;fail_read=n;memset(&cursor,0xa5,sizeof(cursor));Mp4SampleCursor old=cursor;
+            memset(&sample,0xa5,sizeof(sample));Mp4Sample before=sample;
+            assert(mp4_sample_seek_index(s,i,&cursor,&sample)==MP4_SAMPLE_IO_ERROR);
+            assert(!memcmp(&cursor,&old,sizeof(cursor)) && !memcmp(&sample,&before,sizeof(sample)));
+        }
+        fail_read=0;
+    }
+    for(unsigned i=0;i<=5;++i)for(unsigned direction=0;direction<4;++direction) {
+        unsigned selected=5;
+        for(unsigned j=0;j<5;++j)if(expected[j].sync) {
+            bool eligible=direction==MP4_SYNC_AT_OR_BEFORE?j<=i:direction==MP4_SYNC_BEFORE?j<i:
+                          direction==MP4_SYNC_AT_OR_AFTER?j>=i:j>i;
+            if(eligible && (selected==5 || (direction<2?j>selected:j<selected)))selected=j;
+        }
+        uint32_t found=123;reads=0;
+        Mp4SampleResult result=mp4_sample_find_sync(s,i,(Mp4SyncDirection)direction,&found);
+        assert(result==(selected==5?MP4_SAMPLE_END:MP4_SAMPLE_OK) && found==(selected==5?123:selected));
+        unsigned calls=reads;
+        for(unsigned n=1;n<=calls;++n) {
+            reads=0;fail_read=n;found=123;
+            assert(mp4_sample_find_sync(s,i,(Mp4SyncDirection)direction,&found)==MP4_SAMPLE_IO_ERROR && found==123);
+        }
+        fail_read=0;
+    }
+    Mp4Samples empty=*s;empty.has_sync=true;empty.sync.count=0;
+    uint32_t found=123;assert(mp4_sample_find_sync(&empty,0,MP4_SYNC_AT_OR_AFTER,&found)==MP4_SAMPLE_END && found==123);
+    assert(mp4_sample_find_sync(s,6,MP4_SYNC_AFTER,&found)==MP4_SAMPLE_INVALID && found==123);
+    assert(mp4_sample_find_sync(s,0,(Mp4SyncDirection)-1,&found)==MP4_SAMPLE_INVALID && found==123);
+    Mp4SampleCursor end,old;Mp4Sample tail,before;memset(&end,0xa5,sizeof(end));old=end;memset(&tail,0xa5,sizeof(tail));before=tail;
+    assert(mp4_sample_seek_index(s,5,&end,&tail)==MP4_SAMPLE_END && !memcmp(&end,&old,sizeof(end)) && !memcmp(&tail,&before,sizeof(tail)));
     for(unsigned i=0;i<5;++i)for(unsigned position=0;position<3;++position)for(unsigned sync=0;sync<2;++sync) {
         uint64_t target=expected[i].dts+(position==0?0:position==1?expected[i].duration/2:expected[i].duration?expected[i].duration-1:0);
         unsigned selected=5;
@@ -171,6 +206,9 @@ int main(int argc,char **argv)
     uint64_t last_dts=(uint64_t)(ENTRY_LIMIT-2)*10+20;
     assert(mp4_sample_seek_dts(&zero,last_dts+19,false,&jump,&preview)==MP4_SAMPLE_OK && jump.index==ENTRY_LIMIT-1 && preview.dts==last_dts);
     assert(reads<20);printf("Indexed seek over %u samples: %u metadata reads, no payload reads\n",ENTRY_LIMIT,reads);
+    reads=0;
+    assert(mp4_sample_seek_index(&zero,ENTRY_LIMIT-1,&jump,&preview)==MP4_SAMPLE_OK && jump.index==ENTRY_LIMIT-1 && preview.dts==last_dts);
+    assert(reads<20);printf("Indexed sample lookup over %u samples: %u metadata reads, no payload reads\n",ENTRY_LIMIT,reads);
     make(32,false,true); Mp4Samples s; assert(fixture_open(&s)==MP4_SAMPLE_OK); unsigned total=reads;
     for(unsigned call=1;call<=total;++call) { reads=0; fail_read=call; open_error(MP4_SAMPLE_IO_ERROR); }
     make(32,false,true); patch32(stsc_entry,2); open_error(MP4_SAMPLE_INVALID);

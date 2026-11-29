@@ -16,7 +16,7 @@ def full(name, data):
     return box(name, b'\0'*4+data)
 
 
-def movie(offset, fragmented=False):
+def movie(offset, fragmented=False, tracks=1):
     mvhd = bytearray(100)
     struct.pack_into('>II', mvhd, 12, 1000, 20)
     tkhd = bytearray(84)
@@ -36,7 +36,11 @@ def movie(offset, fragmented=False):
     stbl += full('stco', u32(1)+u32(offset))
     minf = box('minf', box('dinf', dref)+box('stbl', stbl))
     mdia = box('mdia', box('mdhd', mdhd)+box('hdlr', hdlr)+minf)
-    return box('moov', box('mvhd', mvhd)+box('trak', box('tkhd', tkhd)+mdia)+(box('mvex', b'') if fragmented else b''))
+    traks = b''
+    for index in range(tracks):
+        struct.pack_into('>I', tkhd, 12, index+1)
+        traks += box('trak', box('tkhd', tkhd)+mdia)
+    return box('moov', box('mvhd', mvhd)+traks+(box('mvex', b'') if fragmented else b''))
 
 
 ftyp = box('ftyp', b'isom'+u32(0)+b'isom')
@@ -49,4 +53,9 @@ text += f'#define FIXTURE_SIZES {data.index(b"stsz")+16}u\n'
 text += f'#define FIXTURE_MAPPING {data.index(b"stsc")+16}u\n'
 fragmented = ftyp+movie(payload+8, True)+box('mdat', b'ONEBYTES')
 text += 'static const unsigned char fixture_fragmented[]={'+','.join(str(v) for v in fragmented)+'};\n'
+for tracks in [2,32]:
+    payload = len(ftyp)+len(movie(0, tracks=tracks))+8
+    data = ftyp+movie(payload, tracks=tracks)+box('mdat', b'ONEBYTES')
+    text += f'static const unsigned char fixture_tracks{tracks}[]={{'+','.join(str(v) for v in data)+'};\n'
+    text += f'#define FIXTURE_TRACKS{tracks}_PAYLOAD {payload}u\n'
 Path(sys.argv[1]).write_text(text)

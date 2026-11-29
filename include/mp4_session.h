@@ -46,6 +46,7 @@ Mp4SessionResult mp4_session_prepare(Mp4Session *session);
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out);
 bool mp4_session_sample_count(const Mp4Session *session,uint32_t track,uint32_t *out);
+bool mp4_session_sample_index(const Mp4Session *session,uint32_t track,uint32_t *out);
 const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until close */
 /* One raw indexed sample of the selected track. No Annex B conversion,
  * edit-list application, timestamp rescaling or codec support is implied.
@@ -56,6 +57,17 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until 
 Mp4SessionResult mp4_session_peek(Mp4Session *session,uint32_t track,Mp4Sample *out);
 Mp4SessionResult mp4_session_read(Mp4Session *session,uint32_t track,Mp4Packet **out);
 Mp4SessionResult mp4_session_reset(Mp4Session *session,uint32_t track);
+Mp4SessionResult mp4_session_find_sync(Mp4Session *session,uint32_t track,uint32_t index,
+                                      Mp4SyncDirection direction,uint32_t *out);
+/* Atomically reposition selected tracks to zero-based sample indices. Each
+ * selected index may equal sample_count (EOF), never exceed it. Validate all
+ * selected samples/table entries and media extents before changing any cursor
+ * or preview cache. The next read returns the indexed sample (or END); no
+ * payload reads. Indices are copied before callbacks. Unselected tracks and
+ * outstanding packet/config owners remain unchanged. A zero mask is a no-op.
+ * This defines no private reference, timing, enabled-stream or seek policy. */
+Mp4SessionResult mp4_session_reposition(Mp4Session *session,uint32_t track_mask,
+                                       const uint32_t indices[MP4_MAX_TRACKS]);
 /* Copy the track's ISO edit map. Does not consume samples or enable playback;
  * private Sony time units remain unverified. Output unchanged on failure. */
 Mp4SessionResult mp4_session_timeline(Mp4Session *session,uint32_t track,Mp4Timeline *out);

@@ -126,6 +126,11 @@ bool mp4_session_sample_count(const Mp4Session *s,uint32_t track,uint32_t *out)
     if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
     *out=s->samples[track].sample_count;return true;
 }
+bool mp4_session_sample_index(const Mp4Session *s,uint32_t track,uint32_t *out)
+{
+    if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
+    *out=s->cursors[track].index;return true;
+}
 Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
@@ -171,6 +176,42 @@ Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)
     if(s->busy)return MP4_SESSION_BUSY;
     if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
     memset(&s->cursors[track],0,sizeof(s->cursors[track]));s->preview_mask&=~(UINT32_C(1)<<track);return MP4_SESSION_OK;
+}
+Mp4SessionResult mp4_session_find_sync(Mp4Session *s,uint32_t track,uint32_t index,Mp4SyncDirection direction,uint32_t *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SessionResult result=sample_result(mp4_sample_find_sync(&s->samples[track],index,direction,out));
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_reposition(Mp4Session *s,uint32_t mask,const uint32_t indices[MP4_MAX_TRACKS])
+{
+    if(!s || (mask && !indices))return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared)return MP4_SESSION_INVALID;
+    unsigned tracks=s->movie.track_count;
+    uint32_t valid=tracks==32?UINT32_MAX:(UINT32_C(1)<<tracks)-1;
+    if(mask&~valid)return MP4_SESSION_INVALID;
+    uint32_t requested[MP4_MAX_TRACKS];Mp4SampleCursor cursors[MP4_MAX_TRACKS];
+    for(unsigned i=0;i<tracks;++i)if(mask&(UINT32_C(1)<<i)) {
+        requested[i]=indices[i];
+        if(requested[i]>s->samples[i].sample_count)return MP4_SESSION_INVALID;
+    }
+    s->busy=true;Mp4SessionResult result=MP4_SESSION_OK;
+    for(unsigned i=0;i<tracks;++i)if(mask&(UINT32_C(1)<<i)) {
+        if(requested[i]==s->samples[i].sample_count)cursors[i]=(Mp4SampleCursor){.index=requested[i]};
+        else {
+            Mp4Sample sample;
+            result=sample_result(mp4_sample_seek_index(&s->samples[i],requested[i],&cursors[i],&sample));
+            if(result!=MP4_SESSION_OK)goto done;
+        }
+    }
+    for(unsigned i=0;i<tracks;++i)if(mask&(UINT32_C(1)<<i))s->cursors[i]=cursors[i];
+    s->preview_mask&=~mask;
+done:
+    s->busy=false;return result;
 }
 Mp4SessionResult mp4_session_timeline(Mp4Session *s,uint32_t track,Mp4Timeline *out)
 {

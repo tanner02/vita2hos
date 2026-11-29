@@ -46,6 +46,21 @@ Mp4SampleResult mp4_sample_description(const Mp4Samples *samples,uint32_t index,
  * Description indices are one-based. Caller must resolve codec configs and
  * apply edits before decoding/scheduling; no codec support is implied. */
 Mp4SampleResult mp4_sample_next(const Mp4Samples *samples,Mp4SampleCursor *cursor,Mp4Sample *out);
+typedef enum {
+    MP4_SYNC_AT_OR_BEFORE,MP4_SYNC_BEFORE,MP4_SYNC_AT_OR_AFTER,MP4_SYNC_AFTER
+} Mp4SyncDirection;
+/* Zero-based indexed preview, before consumption. No payload reads or walk
+ * through earlier samples. The next call with the returned cursor returns this
+ * same sample. END at or beyond sample_count; outputs unchanged. */
+Mp4SampleResult mp4_sample_seek_index(const Mp4Samples *samples,uint32_t index,
+                                     Mp4SampleCursor *cursor,Mp4Sample *preview);
+/* Binary search for a sync sample relative to a zero-based index (the EOF
+ * index sample_count is allowed). Absent stss means every sample is sync;
+ * an explicitly empty table means none. BEFORE/AFTER are strict; AT_OR modes
+ * include equality. No qualifying sample returns END with output unchanged. This
+ * primitive does not define private reference-read fallback/enable policies. */
+Mp4SampleResult mp4_sample_find_sync(const Mp4Samples *samples,uint32_t index,
+                                    Mp4SyncDirection direction,uint32_t *out);
 /* Position BEFORE the sample whose decode interval contains media_dts; return
  * a preview without consuming it. Optionally move to the preceding sync sample.
  * END means beyond decode duration or no preceding sync sample. This is DTS,
