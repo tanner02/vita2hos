@@ -8,6 +8,7 @@
 #include "net_datagram.h"
 #include "net_errno.h"
 #include "net_p2p.h"
+#include "net_horizon_cmsg.h"
 
 #define DATAGRAM_LIMIT 65507u
 #define DATAGRAM_PUMP_LIMIT 64
@@ -283,8 +284,11 @@ static int pump(DatagramEndpoint *endpoint)
         if((message.msg_flags&MSG_TRUNC) || (unsigned)size>DATAGRAM_LIMIT ||
            message.msg_namelen<sizeof(native) || native.sin_family!=AF_INET)continue;
         SceNetSockaddrIn source;address_zero(&source);source.sin_port=native.sin_port;source.sin_addr.s_addr=native.sin_addr.s_addr;
-        uint32_t destination=endpoint->local.sin_addr.s_addr;
+        uint32_t destination=endpoint->destination_info?0:endpoint->local.sin_addr.s_addr;
         if(message.msg_controllen>sizeof(control.data))message.msg_controllen=sizeof(control.data);
+#ifdef __SWITCH__
+        v2h_hos_cmsg_read_ipv4(control.data,message.msg_controllen,IPPROTO_IP,IP_RECVDSTADDR,&destination);
+#else
         for(struct cmsghdr *p=CMSG_FIRSTHDR(&message);p;p=CMSG_NXTHDR(&message,p)) {
             size_t offset=(unsigned char *)p-control.data;
             if(p->cmsg_len<CMSG_LEN(0) || offset>message.msg_controllen || p->cmsg_len>message.msg_controllen-offset)break;
@@ -297,6 +301,7 @@ static int pump(DatagramEndpoint *endpoint)
             if(p->cmsg_type==IP_RECVDSTADDR && p->cmsg_len>=CMSG_LEN(sizeof(struct in_addr)))memcpy(&destination,CMSG_DATA(p),sizeof(destination));
 #endif
         }
+#endif
         V2hP2pPacket decoded;int parsed=v2h_p2p_decode(endpoint->scratch,(unsigned)size,&decoded);
         V2hDatagram *target=NULL;
         if(parsed==V2H_P2P_PACKET) {
@@ -375,7 +380,9 @@ int v2h_datagram_send(V2hDatagram *context,const void *data,unsigned size,const 
                 union {struct cmsghdr alignment;unsigned char data[128];} control;
                 if(context->local.sin_addr.s_addr && endpoint->destination_info) {
                     memset(&control,0,sizeof(control));message.msg_control=control.data;
-#if defined(IP_PKTINFO)
+#if defined(__SWITCH__)
+                    message.msg_controllen=v2h_hos_cmsg_ipv4(control.data,sizeof(control.data),IPPROTO_IP,IP_SENDSRCADDR,context->local.sin_addr.s_addr);
+#elif defined(IP_PKTINFO)
                     message.msg_controllen=CMSG_SPACE(sizeof(struct in_pktinfo));struct cmsghdr *c=CMSG_FIRSTHDR(&message);
                     c->cmsg_level=IPPROTO_IP;c->cmsg_type=IP_PKTINFO;c->cmsg_len=CMSG_LEN(sizeof(struct in_pktinfo));
                     struct in_pktinfo info={0};info.ipi_spec_dst.s_addr=context->local.sin_addr.s_addr;memcpy(CMSG_DATA(c),&info,sizeof(info));

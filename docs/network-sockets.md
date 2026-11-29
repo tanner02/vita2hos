@@ -50,6 +50,17 @@ When the native metadata option is unavailable, only identical local addresses
 share an endpoint. This fallback does not provide wildcard/specific address
 coexistence. Native capabilities still require an owned Switch P2P test.
 
+The ARM32 client explicitly marshals Horizon's ancillary IPv4 records with a
+16-byte padded header, 20-byte record length and 24-byte padded space. The SDK
+copies control bytes unchanged, while its CMSG macros align using the client's
+`long`. The runtime boundary therefore cannot use ARM32 CMSG padding for the
+64-bit service. See the pinned libnx
+[serializer](https://github.com/switchbrew/libnx/blob/34f912a264724258699fe18b3751c26e62dec9bc/nx/source/runtime/devices/socket.c#L801)
+and [header](https://github.com/switchbrew/libnx/blob/34f912a264724258699fe18b3751c26e62dec9bc/nx/external/bsd/include/sys/socket.h).
+Absent destination metadata remains unknown rather than inheriting another
+socket's specific local address. The first uncorrected Switch probe failed
+UDP send with EINVAL; the corrected boundary still needs native verification.
+
 The default user-game virtual-port allocation branch uses32768..39999; explicit
 virtual ports at or above32768 require privileged-provider behavior, which is
 not exposed. Multicast/broadcast fan-out, secure/stream-P2P and precise connected
