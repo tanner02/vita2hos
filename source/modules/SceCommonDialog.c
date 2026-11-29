@@ -1,13 +1,13 @@
 #include <switch.h>
 #include <string.h>
+#include <stdatomic.h>
 #include "module.h"
 #include "log.h"
+#include "netcheck_dialog.h"
 
-/* Common dialog bring-up: LittleBigPlanet drives the dialog API surface
- * (net check, message, save data, NP and store dialogs). Library NID
- * 0xE537816C per vitasdk db/360. No host dialog UI is rendered: every
- * dialog opens and immediately reports FINISHED with an OK result so the
- * guest proceeds. */
+/* Public common-dialog exports, library 0xE537816C.
+ * NetCheck has a validated lifecycle and explicit backend failures.
+ * Other dialog families below still have incomplete bring-up behavior. */
 
 #define SCE_COMMON_DIALOG_STATUS_NONE     0
 #define SCE_COMMON_DIALOG_STATUS_RUNNING  1
@@ -34,6 +34,7 @@ enum {
 
 static Mutex dialog_lock;
 static int dialog_status[DLG_COUNT];
+static atomic_uint netcheck_result_logs;
 
 static void dialog_set(int dialog,int status)
 {
@@ -56,8 +57,10 @@ EXPORT(SceCommonDialog,0xBECD35C8,int,sceCommonDialogSetConfigParam,const void *
     return 0;
 }
 
-EXPORT(SceCommonDialog,0x90530F2F,int,sceCommonDialogUpdate,void)
+EXPORT(SceCommonDialog,0x90530F2F,int,sceCommonDialogUpdate,const void *update_param)
 {
+    (void)update_param; /* Existing renderer remains incomplete. */
+    v2h_netcheck_update();
     return 0;
 }
 
@@ -81,34 +84,35 @@ EXPORT(SceCommonDialog,0x81ACF695,int,sceMsgDialogTerm,void)
 }
 
 /* Net check dialog */
-EXPORT(SceCommonDialog,0xA38A4A0D,int,sceNetCheckDialogInit,void)
+EXPORT(SceCommonDialog,0xA38A4A0D,int,sceNetCheckDialogInit,const V2hNetCheckDialogParam *param)
 {
-    LOG("sceNetCheckDialogInit");
-    dialog_set(DLG_NETCHECK,SCE_COMMON_DIALOG_STATUS_FINISHED);
-    return 0;
+    int result=v2h_netcheck_init(param);
+    LOG("sceNetCheckDialogInit param=%p result=0x%x",(const void *)param,result);
+    if(!result)LOG("NETCHECK_BACKEND mode=%d available=0",param->mode);
+    return result;
 }
 
 EXPORT(SceCommonDialog,0x8027292A,int,sceNetCheckDialogGetStatus,void)
 {
-    return dialog_get(DLG_NETCHECK);
+    return v2h_netcheck_status();
 }
 
-EXPORT(SceCommonDialog,0xB05FCE9E,int,sceNetCheckDialogGetResult,void *result)
+EXPORT(SceCommonDialog,0xB05FCE9E,int,sceNetCheckDialogGetResult,V2hNetCheckDialogResult *result)
 {
-    LOG("sceNetCheckDialogGetResult result=%p",(void*)result);
-    return 0;
+    int error=v2h_netcheck_result(result);
+    if(atomic_load(&netcheck_result_logs)<8 && atomic_fetch_add(&netcheck_result_logs,1)<8)
+        LOG("NETCHECK_RESULT output=%p error=0x%x caller=%p",(void *)result,error,__builtin_return_address(0));
+    return error;
 }
 
 EXPORT(SceCommonDialog,0x2D8EDF09,int,sceNetCheckDialogAbort,void)
 {
-    dialog_set(DLG_NETCHECK,SCE_COMMON_DIALOG_STATUS_NONE);
-    return 0;
+    return v2h_netcheck_abort();
 }
 
 EXPORT(SceCommonDialog,0x8BE51C15,int,sceNetCheckDialogTerm,void)
 {
-    dialog_set(DLG_NETCHECK,SCE_COMMON_DIALOG_STATUS_NONE);
-    return 0;
+    return v2h_netcheck_term();
 }
 
 /* Save data dialog: no UI, reports an immediate finished OK so the game's

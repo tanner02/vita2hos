@@ -3,6 +3,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DTEST_THREADED_MUTEX -Itests/host/stubs -Iinclude tests/host/netcheck_dialog.c \
+    source/netcheck_dialog.c tests/host/guest_memory_host.c -pthread -o "$build_dir/netcheck_dialog"
+"$build_dir/netcheck_dialog"
 "${CXX:-c++}" -std=c++17 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -DONLY_MSPACES=1 -DUSE_LOCKS=0 -DHAVE_MMAP=0 -DHAVE_MORECORE=0 -DNO_MALLOC_STATS=1 \
     -c external/dlmalloc/dlmalloc.cc -o "$build_dir/mspace_backend.o"

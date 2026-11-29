@@ -25,6 +25,7 @@
 #include "module.h"
 #include "netlog.h"
 #include "host_control.h"
+#include "netcheck_dialog.h"
 #include "thread_probe.h"
 #include "media_probe.h"
 
@@ -237,6 +238,7 @@ done:
     SceAudioInOut_finish();
     SceAppUtil_finish();
     SceNet_finish();
+    v2h_netcheck_finish();
     SceNpTrophy_finish();
     SceSysmodule_finish();
     if (processmgr_initialized) SceProcessmgr_finish();
