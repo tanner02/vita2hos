@@ -403,7 +403,8 @@ EXPORT(SceVideodecUser,0xD6190A06,int,sceAvcdecDecode,const SceAvcdecCtrl *contr
         handle=decoder->handle;calls=decoder->perf_calls;frames=decoder->perf_frames;elapsed=media_perf_us(decoder->perf_started,t4);
         decoder->perf_send+=media_perf_us(t2,t3);decoder->perf_emit+=media_perf_us(t3,t4);decoder->perf_total+=media_perf_us(t0,t4);
         send_total=decoder->perf_send;emit_total=decoder->perf_emit;total=decoder->perf_total;
-        if(result)++decoder->perf_errors;errors=decoder->perf_errors;
+        if(result)++decoder->perf_errors;
+        errors=decoder->perf_errors;
         if(calls>=32 && !(calls&(calls-1)))cadence=media_perf_claim(&avc_cadence,t0,t4,true,&cadence_call);
         force=media_perf_us(decoder->perf_report?decoder->perf_report:t0,t4)>=1000000;
     }
