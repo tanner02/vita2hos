@@ -9,6 +9,8 @@
 typedef enum {NifmServiceType_User=0} NifmServiceType;
 typedef enum {NifmInternetConnectionType_WiFi=1} NifmInternetConnectionType;
 typedef enum {NifmInternetConnectionStatus_Connected=4} NifmInternetConnectionStatus;
+static Result nifmGetCurrentIpConfigInfo(uint32_t *ip,uint32_t *mask,uint32_t *gateway,uint32_t *primary,uint32_t *secondary)
+{(void)ip;(void)mask;(void)gateway;(void)primary;(void)secondary;return 1;}
 static unsigned acquired,released,queries;
 static Result init_failure,query_failure;
 static unsigned native_status=4;

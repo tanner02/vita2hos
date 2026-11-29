@@ -57,6 +57,7 @@ add_executable(vita2hos
     source/uam_shader_cache.c
     source/trophy_archive.c
     source/guest_tls.c
+    source/guest_cleanup.c
     source/net_errno.c
     source/net_datagram.c
     source/net_message.c

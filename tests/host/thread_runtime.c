@@ -121,6 +121,18 @@ static int entry(SceSize size, void *argument)
     return 1234;
 }
 
+static int cleanup_sequence;
+static void cleanup_order(void *context)
+{assert(cleanup_sequence==*(int *)context);++cleanup_sequence;}
+static int exit_with_cleanup(SceSize size,void *argument)
+{
+    (void)size;(void)argument;
+    GuestCleanupFrame outer,inner;int first=0,second=1;
+    guest_cleanup_push(&outer,cleanup_order,&second);
+    guest_cleanup_push(&inner,cleanup_order,&first);
+    sceKernelExitThread(88);
+}
+
 int main(void)
 {
     int (*raw_priority)(void)=(void *)module_get_func_export(0x859a24b1,0x01414F0B);
@@ -315,6 +327,12 @@ int main(void)
     assert((uint32_t)_sceKernelRegisterThreadEventHandler("raw",VITA_THREAD_EVENT_PROCESS_ALL,8,NULL)==SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     assert((uint32_t)sceKernelUnregisterThreadEventHandler(handler)==SCE_KERNEL_ERROR_UNKNOWN_THREAD_EVENT_ID);
     assert((uint32_t)sceKernelRegisterThreadEventHandler("bad target",-1,4,event_callback,NULL)==SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    uid=create_thread("exit cleanup",exit_with_cleanup,160,4096);assert(uid>0);
+    info=get_thread_info_for_uid(uid);assert(!start_thread(uid,0,NULL));
+    if(!setjmp(thread_return))info->thread.entry(info->thread.argument);
+    assert(cleanup_sequence==2 && info->completed && info->return_status==88);
+    guest_cleanup_abandon();assert(cleanup_sequence==2);
+    assert(!sceKernelDeleteThread(uid));
     assert(SceKernelThreadMgr_finish()==0);
     assert(SceKernelThreadMgr_init(&tls,false)==0);
     uid=create_thread("signals",entry,160,4096);assert(uid>0);

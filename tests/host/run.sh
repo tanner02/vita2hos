@@ -12,6 +12,8 @@ trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 "${CC:-cc}" -std=gnu11 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -DTEST_THREADED_MUTEX -Itests/host/stubs -Iinclude \
     -c source/media_probe.c -o "$build_dir/media_probe.o"
+"${CC:-cc}" -std=gnu11 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude -c source/guest_cleanup.c -o "$build_dir/guest_cleanup.o"
 "${CXX:-c++}" -std=c++17 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude -c source/missing_import_stubs.cpp -o "$build_dir/missing_import_stubs.o"
 "${CC:-cc}" -std=gnu11 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -43,7 +45,7 @@ for source in "$atrac9_source"/*.c; do
 done
 ar rcs "$build_dir/libvita_atrac9.a" "$build_dir"/atrac9-*.o
 
-for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_shader_cache gxm_draw gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_compiled_cache libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
+for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle net_control ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_shader_cache gxm_draw gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_compiled_cache libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
 extra_objects=
 test_cflags=
 if [ "$test" = mp4_session ] || [ "$test" = mp4_exports ]; then
@@ -64,6 +66,7 @@ net_p2p) extra_objects="source/net_p2p.c" ;;
 net_horizon_message) extra_objects="source/net_horizon_message.c" ;;
 net_message_native) extra_objects="source/net_horizon_message.c source/net_errno.c" ;;
 net_datagram|net_exports|net_lifecycle) extra_objects="source/net_socket.c source/net_errno.c source/net_datagram.c source/net_p2p.c source/net_message.c source/net_horizon_message.c tests/host/guest_memory_host.c"; test_cflags="-DTEST_THREADED_MUTEX" ;;
+net_control) extra_objects="tests/host/guest_memory_host.c"; test_cflags="-DTEST_THREADED_MUTEX" ;;
 media_probe) extra_objects="source/mp4_box.c source/mp4_movie.c source/mp4_samples.c source/mp4_input.c source/mp4_session.c source/mp4_avc.c source/mp4_audio.c source/mp4_time.c tests/host/guest_memory_host.c" ;;
 audiodec) extra_objects="$build_dir/libvita_atrac9.a"; test_cflags="-no-pie -I$atrac9_source" ;;
 uam_shader_cache) extra_objects="$build_dir/vita_sha1.o" ;;
@@ -82,7 +85,7 @@ esac
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g \
     -Itests/host/stubs -Iinclude -Iexternal/mlib -Iexternal/vita-headers/include \
-    $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
+    $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
 done
 

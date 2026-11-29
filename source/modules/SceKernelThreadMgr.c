@@ -6,6 +6,7 @@
 #include <psp2/kernel/cpu.h>
 #include <stdlib.h>
 #include <switch.h>
+#include "guest_cleanup.h"
 
 #include "log.h"
 #include "module.h"
@@ -351,13 +352,14 @@ EXPORT(SceThreadmgrCoredumpTime, 0x0C8A38E1, int NORETURN, sceKernelExitThread, 
 void SceKernelThreadMgr_prepare_current_exit(int status)
 {
     VitaThreadInfo *ti=SceKernelThreadMgr_get_thread_info();
-    if (!ti) return;
+    if (!ti) { guest_cleanup_abandon();return; }
     ti->return_status=status;
     if (!ti->exit_notified) {
         ti->exit_notified=true;
         thread_events_dispatch(VITA_THREAD_EVENT_EXIT,ti->uid,&ti->event_frames);
     }
     thread_events_abandon(&ti->event_frames);
+    guest_cleanup_abandon();
     atomic_store(&ti->completed, true);
 }
 
