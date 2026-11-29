@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include "guest_memory_host.c"
+#include "codec_memory_host.h"
 #include "../../source/modules/SceVideodec.c"
 #include "../../source/module.c"
 #include "../../source/mp4_box.c"
@@ -14,6 +16,7 @@
 #include "../../source/mp4_samples.c"
 #include "../../source/mp4_avc.c"
 void media_probe_record(const char *format,...){(void)format;}
+bool media_probe_active(void){return false;}
 void log_printf(const char *format,...) { (void)format; }
 typedef int (*QueryAbi)(SceVideodecType,const SceAvcdecQueryDecoderInfo *,SceAvcdecDecoderInfo *);
 typedef int (*CreateAbi)(SceVideodecType,SceAvcdecCtrl *,const SceAvcdecQueryDecoderInfo *);
@@ -67,7 +70,9 @@ static unsigned output_frame(SceAvcdecPicture *picture,uint8_t *allocation,uint3
     }
     return 1;
 }
-int main(int argc,char **argv)
+
+#include "video_legacy.h"
+static int run_video(int argc,char **argv,bool legacy)
 {
     assert(argc==3);
     FILE *file=fopen(argv[1],"rb"); assert(file && !fseeko(file,0,SEEK_END)); off_t length=ftello(file); assert(length>=0);
@@ -85,17 +90,21 @@ int main(int argc,char **argv)
     SceAvcdecDecoderInfo unchanged=guarded.info;
     assert(sceAvcdecQueryDecoderMemSize(0,&query,&guarded.info)==AERR(INVALID_TYPE) && !memcmp(&unchanged,&guarded.info,sizeof(unchanged)));
     assert(module_get_func_export(0x163c3727,0x97e95edb)==(const void *)sceAvcdecQueryDecoderMemSize);
-    uint32_t storage_size=guarded.info.frameMemSize; uint8_t *storage=malloc(storage_size+32); assert(storage); memset(storage,0xa5,storage_size+32);
-    SceAvcdecCtrl control={.handle=0xa5a5,.frameBuf={storage+16,storage_size}},copy=control;
-    assert(sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC,&control,&query)==AERR(NOT_INITIALIZE) && !memcmp(&control,&copy,sizeof(copy)));
     SceVideodecQueryInitInfoHwAvcdec init={sizeof(init),config.width,config.height,4,1};
-    assert(!sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init));
+    LegacyVideoTest legacy_test={0};uint32_t storage_size=guarded.info.frameMemSize;
+    if(legacy)prepare_legacy(&legacy_test,&init,storage_size);
+    uint8_t *storage=legacy?legacy_test.frames[0]:malloc(storage_size+32);assert(storage);memset(storage,0xa5,storage_size+32);
+    SceAvcdecCtrl control={.handle=0xa5a5,.frameBuf={storage+16,storage_size}},copy=control;
+    if(!legacy)assert(sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC,&control,&query)==AERR(NOT_INITIALIZE) && !memcmp(&control,&copy,sizeof(copy)));
+    if(!legacy)assert(!sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init));
     assert(sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init)==VERR(ALREADY_USED));
     assert(!sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC,&control,&query) && control.handle!=copy.handle);
+    if(legacy)create_legacy_peers(&legacy_test,&query);
     assert(sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC)==VERR(INVALID_STATE));
     const unsigned formats[]={0x10,0,1,2,0x20};
     for(unsigned iteration=0;iteration<5;++iteration) {
-        unsigned format=formats[iteration]; assert(!sceAvcdecDecodeFlush(&control));
+        unsigned format=formats[iteration];assert(!sceAvcdecDecodeFlush(&control));
+        if(legacy)for(unsigned i=0;i<3;++i)assert(!sceAvcdecDecodeFlush(&legacy_test.extra[i]));
         uint32_t pitch=(config.width+15)&~15u,height=(config.height+15)&~15u,capacity;
         assert(v2h_video_output_size(format,pitch,height,&capacity)==V2H_AVC_OK);
         uint8_t *pixels=malloc(capacity+32); assert(pixels); memset(pixels,0xa5,capacity+32);
@@ -124,24 +133,47 @@ int main(int argc,char **argv)
                 assert(sceAvcdecDecode(&control,&au,&array)==AERR(INVALID_COLOR_FORMAT) && array.numOfOutput==0x1234 && !memcmp(&picture,&saved,sizeof(saved)));
                 all_bytes(pixels,capacity+32,0xa5); picture.frame.pixelType=format;
             }
-            assert(!sceAvcdecDecode(&control,&au,&array)); free(annexb); assert(array.numOfOutput<=1);
+            assert(!sceAvcdecDecode(&control,&au,&array));
+            if(legacy)mirror_legacy(&legacy_test,&au,&array,pixels,capacity);
+            free(annexb); assert(array.numOfOutput<=1);
             if(array.numOfOutput)count+=output_frame(&picture,pixels,capacity,format,output,config.width,config.height);
             memset(pixels,0xa5,capacity+32);
         }
         for(unsigned i=0;;++i) {
             assert(i<32 && !sceAvcdecDecodeStop(&control,&array));
+            if(legacy)mirror_legacy(&legacy_test,NULL,&array,pixels,capacity);
             if(!array.numOfOutput)break;
             count+=output_frame(&picture,pixels,capacity,format,output,config.width,config.height); memset(pixels,0xa5,capacity+32);
         }
         assert(count==samples.sample_count); all_bytes(storage,16,0xa5); all_bytes(storage+16+storage_size,16,0xa5);
-        assert(sceAvcdecDecodeAvailableSize(&control)==0); fclose(output); free(pixels);
+        assert(sceAvcdecDecodeAvailableSize(&control)==0);
+        if(legacy) {
+            for(unsigned i=0;i<3;++i)assert(sceAvcdecDecodeAvailableSize(&legacy_test.extra[i])==0);
+            assert(!sceAvcdecDecodeFlush(&legacy_test.extra[0]));
+            assert(sceAvcdecDecodeAvailableSize(&legacy_test.extra[0])>0);
+            assert(sceAvcdecDecodeAvailableSize(&control)==0 && sceAvcdecDecodeAvailableSize(&legacy_test.extra[1])==0 && sceAvcdecDecodeAvailableSize(&legacy_test.extra[2])==0);
+        }
+        fclose(output);free(pixels);
     }
     SceAvcdecCtrl stale=control;
     assert(!sceAvcdecDeleteDecoder(&control) && !control.handle && sceAvcdecDeleteDecoder(&stale)==AERR(INVALID_STATE));
+    if(legacy) {
+        assert(sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC)==VERR(INVALID_STATE));
+        for(unsigned i=0;i<3;++i)assert(!sceAvcdecDeleteDecoder(&legacy_test.extra[i]));
+    }
     assert(!sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC));
     assert(!sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init));
     assert(!sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC,&control,&query) && control.handle!=stale.handle);
     assert(sceAvcdecDeleteDecoder(&stale)==AERR(INVALID_STATE));
     SceVideodec_finish(); assert(sceAvcdecDeleteDecoder(&control)==AERR(NOT_INITIALIZE)); SceVideodec_finish();
-    free(parameters); free(storage); fclose(file); puts("Typed Vita video decode: PASS"); return 0;
+    if(legacy)finish_legacy(&legacy_test);else free(storage);
+    free(parameters);fclose(file); puts("Typed Vita video decode: PASS"); return 0;
+}
+
+int main(int argc,char **argv)
+{
+    assert(argc==3);assert(!run_video(argc,argv,false));
+    size_t length=strlen(argv[2]);char *name=malloc(length+8);assert(name);
+    memcpy(name,argv[2],length);memcpy(name+length,"-legacy",8);
+    char *arguments[]={argv[0],argv[1],name};assert(!run_video(3,arguments,true));free(name);return 0;
 }

@@ -74,8 +74,11 @@ def main():
                     assert p565 == (pixel[0]>>3) | ((pixel[1]>>2)<<5) | ((pixel[2]>>3)<<11)
                     assert p5551 == (pixel[0]>>3) | ((pixel[1]>>3)<<5) | ((pixel[2]>>3)<<10) | 0x8000
         assert max_error <= 1
+        for fmt in (0,1,2,16,32):
+            assert Path(str(output)+f"-legacy-{fmt}.bin").read_bytes()==Path(str(output)+f"-{fmt}.bin").read_bytes()
         results.append({"file": source.name, "frames": frames, "planar_and_interleaved_yuv": "exact",
-                        "rgba_max_channel_error_vs_float": max_error, "packed_rgb": "matches channel packing"})
+                        "rgba_max_channel_error_vs_float": max_error, "packed_rgb": "matches channel packing",
+                        "legacy_workspace_and_four_interleaved_decoders": "exact pixels; backing UID removed during decode"})
     result = {"status": "PASS", "cases": results,
               "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
               "limitations": "Owned host fixtures; extensions follow pinned Vita3K signatures; no Sony hardware equivalence, Switch execution, or game playback claim."}

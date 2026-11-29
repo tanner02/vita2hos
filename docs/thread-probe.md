@@ -64,11 +64,13 @@ microseconds and immediate caller. This has a separate budget from mutex events;
 repeated metadata queries do not replenish it. Finishing the media lifecycle
 invalidates every thread's focus. Sleep duration and return behavior are unchanged.
 
-The two unavailable legacy video exports (NIDs `230A78FF` and `6731BB2D`)
-record at most four `AVC_LEGACY_RESULT` rows each per process. The four raw
-register values do not establish parameter types. No guest pointers are read or
-written, and both exports continue returning `8062080c`. These records establish
-invocation only; missing records do not prove that no other codec route ran.
+The legacy video exports now implement typed query and initialization calls
+(NIDs `6731BB2D` and `230A78FF`). Their `AVC_API_RESULT` operation numbers are
+9 and 10 respectively, with the same bounded per-operation logging as the
+public decoder calls. A successful query or init establishes that operation's
+result; it does not establish decoded frames or successful presentation.
+Earlier builds emitted raw-register `AVC_LEGACY_RESULT` rows and returned an
+unavailable error. See [codec memory](codec-memory.md) for workspace ownership.
 
 Scene texture timing also reports lookup (memory ownership and mip layout), cache
 lookup/comparison, preparation (samplers, uploads, image and binding commands),

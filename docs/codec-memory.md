@@ -28,5 +28,29 @@ are move-only and must not be copied.
 The local firmware wrappers and exported implementation were inspected statically
 to establish parameter transport and allocation rules. UID validation and resource
 limits are implemented by this runtime; this is not a claim of complete Sony
-kernel error equivalence. Decoder query/init integration is a separate provider
-step; an exported symbol by itself does not establish working playback.
+kernel error equivalence.
+
+The legacy video query and initialization calls now use typed arguments: a
+32-byte configuration union, a four-byte query result, and a 20-byte memory
+descriptor on the guest ABI. Its first three words remain opaque and unchanged;
+the final words supply the workspace pointer and capacity. The queried size is
+the software decoder's actual aligned YUV conversion workspace, not a guessed
+hardware-driver allocation. Conversion writes into this workspace. A null
+pointer with zero capacity requests runtime-owned workspace instead.
+
+The library supports one to four independent decoder handles. Conversion is
+serialized, so the library shares one maximum-frame workspace; decode, flush,
+and stop state remain separate for each handle. Caller-provided workspace and
+frame buffers retain codec allocations or Sysmem backing where available.
+Ordinary mapped buffers remain subject to the caller's lifetime contract.
+Library termination rejects live decoders; deleting all decoders and terminating
+the library releases pins before pool free and close.
+
+Legacy configuration validates the recovered bounds (64 through 1920 by 64
+through 1088, at most four streams, reference count constrained by a 12 MiB
+picture budget). These checks do not establish complete firmware equivalence
+or successful playback of a particular game. Owned host tests cover four
+interleaved contexts, exact output comparison, guarded workspace, and retiring
+the guest backing UID during decoding. The owned MP4 probe's `--legacy-memory`
+variant additionally builds the same path for native testing; a build or host
+report alone does not establish hardware execution.

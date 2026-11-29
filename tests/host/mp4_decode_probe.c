@@ -6,6 +6,11 @@
 #include <stdarg.h>
 #include <string.h>
 #include "guest_memory_host.c"
+#ifdef MP4_LEGACY_MEMORY_PROBE
+#include "codec_memory_host.h"
+#else
+#include "video_memory_stubs.h"
+#endif
 #include "../../source/mp4_box.c"
 #include "../../source/mp4_movie.c"
 #include "../../source/mp4_samples.c"
@@ -29,7 +34,9 @@ void log_printf(const char *format,...){(void)format;}
 SceUID sceIoOpen(const char *path,int flags,SceMode mode)
 {
     (void)mode;
-#ifdef MP4_TRACE_INFO_PROBE
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    assert(!strcmp(path,"app0:/mp4-decode-probe-v3.txt"));
+#elif defined(MP4_TRACE_INFO_PROBE)
     assert(!strcmp(path,"app0:/mp4-decode-probe-v2.txt"));
 #else
     assert(!strcmp(path,"app0:/mp4-decode-probe-v1.txt"));
@@ -48,9 +55,17 @@ int sceKernelExitProcess(int status){exit_status=status;return 0;}
 #include "../hardware/mp4_decode_probe/main.c"
 int main(int argc,char **argv)
 {
-    assert(argc==2);int result=module_start(0,NULL);
+    assert(argc==2);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    assert(!SceSysmem_init(NULL) && !SceCodecEngine_init());
+#endif
+    int result=module_start(0,NULL);
     if(result || exit_status)fwrite(report_bytes,1,report_length,stderr);
     assert(!result && !exit_status && !SceMp4_finish());
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    SceVideodec_finish();
+    assert(!SceCodecEngine_finish() && !SceSysmem_finish() && !atomic_load(&codec_test_mappings));
+#endif
     FILE *out=fopen(argv[1],"wb");assert(out && fwrite(report_bytes,1,report_length,out)==report_length && !fclose(out));
     puts("Owned MP4-to-AVC pipeline host source model: PASS");return 0;
 }

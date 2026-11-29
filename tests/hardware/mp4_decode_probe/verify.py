@@ -6,9 +6,10 @@ import re
 import sys
 
 
-def verify(raw, metadata=False):
+def verify(raw, metadata=False, legacy=False):
+    metadata = metadata or legacy
     lines = raw.splitlines()
-    assert lines and lines[0] == ('mp4-decode-probe-v2' if metadata else 'mp4-decode-probe-v1')
+    assert lines and lines[0] == ('mp4-decode-probe-v3' if legacy else 'mp4-decode-probe-v2' if metadata else 'mp4-decode-probe-v1')
     records = []
     for line in lines[1:]:
         match = re.fullmatch(r'(PASS|FAIL) (\w+) 0x([0-9a-f]{8})', line)
@@ -24,7 +25,19 @@ def verify(raw, metadata=False):
     if metadata:
         expected.update(metadata_compact=1, metadata_named=1)
         assert [value for tag, value in records if tag.startswith('metadata_')] == [0, 0]
-    total = 123 if metadata else 121
+    if legacy:
+        singleton = ['library_query','backing_alloc','backing_base','pool_open','workspace_alloc',
+                     'peer_create','backing_retire','backing_hidden','pool_busy','workspace_busy','frame_busy',
+                     'term_busy','peer_delete','workspace_guards','workspace_used','workspace_free','pool_close']
+        expected.update({name: 1 for name in singleton})
+        expected.update(frame_alloc=2,frame_guards=2,frame_free=2,peer_flush=3,peer_decode=18,peer_stop=9)
+        assert all(value == 0 for tag, value in records if tag in singleton)
+        for tag in ['frame_alloc','frame_guards','frame_free']:
+            assert [value for name,value in records if name == tag] == [0,1]
+        assert [value for tag,value in records if tag == 'peer_flush'] == [0,1,2]
+        assert [value for tag,value in records if tag == 'peer_decode'] == [(m<<16)|i for m in range(3) for i in range(6)]
+        assert [value for tag,value in records if tag == 'peer_stop'] == [0]*3+[1]*3+[2]*3
+    total = sum(expected.values())
     assert Counter(tag for tag, _ in records) == expected and len(records) == total
     assert records[-1] == ('batch_complete', total-1)
     for tag in ['unit', 'copy', 'decode', 'frame']:
@@ -39,4 +52,4 @@ def verify(raw, metadata=False):
 
 
 if __name__ == '__main__':
-    print(json.dumps(verify(Path(sys.argv[1]).read_text(), '--metadata' in sys.argv[2:]), indent=2))
+    print(json.dumps(verify(Path(sys.argv[1]).read_text(), '--metadata' in sys.argv[2:], '--legacy-memory' in sys.argv[2:]), indent=2))

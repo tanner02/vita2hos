@@ -7,9 +7,16 @@
 #include <psp2/kernel/processmgr.h>
 #include "modules/SceMp4.h"
 #include "owned_fixture.h"
+#ifdef MP4_LEGACY_MEMORY_PROBE
+#include "modules/SceVideodec.h"
+#include "modules/SceCodecEngine.h"
+#include <psp2/kernel/sysmem.h>
+#endif
 int sceAvcdecDecodeFlush(SceAvcdecCtrl *);
 int sceAvcdecDecodeStop(const SceAvcdecCtrl *,SceAvcdecArrayPicture *);
-#ifdef MP4_TRACE_INFO_PROBE
+#ifdef MP4_LEGACY_MEMORY_PROBE
+#define REPORT "app0:/mp4-decode-probe-v3.txt"
+#elif defined(MP4_TRACE_INFO_PROBE)
 #define REPORT "app0:/mp4-decode-probe-v2.txt"
 #else
 #define REPORT "app0:/mp4-decode-probe-v1.txt"
@@ -26,6 +33,15 @@ static SceAvcdecCtrl decoder;
 static SceAvcdecPicture picture;
 static SceAvcdecArrayPicture pictures;
 static SceAvcdecPicture *picture_pointer;
+#ifdef MP4_LEGACY_MEMORY_PROBE
+static SceAvcdecCtrl peer;
+static SceUID backing=-1,pool=-1;
+static unsigned char *workspace_raw,*workspace,*frame_raw[2];
+static uint32_t workspace_bytes,frame_bytes;
+static int peer_live;
+static int filled(const unsigned char *p,unsigned n,unsigned char value)
+{for(unsigned i=0;i<n;++i)if(p[i]!=value)return 0;return 1;}
+#endif
 #ifdef MP4_THREAD_SPIN
 /* Owned ABI fixture: keep execution in an audited guest function while the
  * native observer samples it. No extra MP4 report rows or game addresses. */
@@ -122,7 +138,9 @@ int module_start(unsigned argc,const void *argv)
 {
     (void)argc;(void)argv;uint32_t handle=0,count=0;uint64_t duration=0;int active=0,live=0,rc;
     int fd=sceIoOpen(REPORT,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);if(fd<0)return -1;
-#ifdef MP4_TRACE_INFO_PROBE
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    const char header[]="mp4-decode-probe-v3\n";
+#elif defined(MP4_TRACE_INFO_PROBE)
     const char header[]="mp4-decode-probe-v2\n";
 #else
     const char header[]="mp4-decode-probe-v1\n";
@@ -154,15 +172,55 @@ int module_start(unsigned argc,const void *argv)
     unsigned warm_reads=reads;REQUIRE("enable",!sceMp4EnableStream(handle,0,1),0);
     SceAvcdecQueryDecoderInfo query={32,32,4};SceAvcdecDecoderInfo memory={0};
     rc=sceAvcdecQueryDecoderMemSize(CODEC,&query,&memory);REQUIRE("query",!rc && memory.frameMemSize<=sizeof(decoder_memory.data),rc);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    SceVideodecQueryInitInfo config={.hwAvc={sizeof(config.hwAvc),64,64,4,2}};
+    struct {uint32_t before,size,after;} amount={CANARY,0,CANARY};
+    rc=sceVideodecQueryMemSize(CODEC,&config,&amount.size);
+    REQUIRE("library_query",!rc && amount.size && amount.size<=65536 && !(amount.size&255) && amount.before==CANARY && amount.after==CANARY,0);
+    workspace_bytes=amount.size;frame_bytes=memory.frameMemSize;
+    SceKernelAllocMemBlockOpt options={.size=sizeof(options),.attr=SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT,.alignment=1U<<20};
+    backing=sceKernelAllocMemBlock("owned legacy AVC",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,10U<<20,&options);
+    REQUIRE("backing_alloc",backing>0,0);
+    void *base=NULL;rc=sceKernelGetMemBlockBase(backing,&base);REQUIRE("backing_base",!rc && base && !((uintptr_t)base&((1U<<20)-1)),0);
+    pool=sceCodecEngineOpenUnmapMemBlock(base,10U<<20);REQUIRE("pool_open",pool>0,0);
+    workspace_raw=sceCodecEngineAllocMemoryFromUnmapMemBlock(pool,workspace_bytes+512,256);
+    REQUIRE("workspace_alloc",workspace_raw && !((uintptr_t)workspace_raw&255),0);
+    workspace=workspace_raw+256;memset(workspace_raw,0xa5,workspace_bytes+512);
+    for(unsigned i=0;i<2;++i) {
+        frame_raw[i]=sceCodecEngineAllocMemoryFromUnmapMemBlock(pool,(1U<<20)+frame_bytes+256,1U<<20);
+        REQUIRE("frame_alloc",frame_raw[i] && !((uintptr_t)frame_raw[i]&((1U<<20)-1)),i);
+        memset(frame_raw[i]+(1U<<20)-256,0xa5,frame_bytes+512);
+    }
+    SceVideodecMemoryInfo descriptor={{0x11,0x22,0x33},workspace,workspace_bytes},saved=descriptor;
+    rc=sceVideodecInitLibraryWithUnmapMem(CODEC,&descriptor,&config);if(!rc)active=1;
+    REQUIRE("init",!rc && equal(&descriptor,&saved,sizeof(saved)),rc);
+    decoder=(SceAvcdecCtrl){.frameBuf={frame_raw[0]+(1U<<20),frame_bytes}};
+#else
     SceVideodecQueryInitInfoHwAvcdec init={sizeof(init),32,32,4,1};rc=sceVideodecInitLibrary(CODEC,&init);if(!rc)active=1;REQUIRE("init",!rc,rc);
     decoder=(SceAvcdecCtrl){.frameBuf={decoder_memory.data,memory.frameMemSize}};
+#endif
     rc=sceAvcdecCreateDecoder(CODEC,&decoder,&query);if(!rc)live=1;REQUIRE("create",!rc && decoder.handle,rc);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    peer=(SceAvcdecCtrl){.frameBuf={frame_raw[1]+(1U<<20),frame_bytes}};
+    rc=sceAvcdecCreateDecoder(CODEC,&peer,&query);if(!rc)peer_live=1;
+    REQUIRE("peer_create",!rc && peer.handle && peer.handle!=decoder.handle,0);
+    rc=sceKernelFreeMemBlock(backing);REQUIRE("backing_retire",!rc,0);
+    base=(void *)(uintptr_t)0x1234;
+    rc=sceKernelGetMemBlockBase(backing,&base);backing=-1;
+    REQUIRE("backing_hidden",rc<0 && base==(void *)(uintptr_t)0x1234,0);
+    REQUIRE("pool_busy",sceCodecEngineCloseUnmapMemBlock(pool)==(int)0x80600009,0);
+    REQUIRE("workspace_busy",sceCodecEngineFreeMemoryFromUnmapMemBlock(pool,workspace_raw)==(int)0x80600009,0);
+    REQUIRE("frame_busy",sceCodecEngineFreeMemoryFromUnmapMemBlock(pool,frame_raw[0])==(int)0x80600009,0);
+#endif
     for(unsigned mode=0;mode<3;++mode) {
         unsigned frames=0;
         if(mode==1)sceMp4_D2871F1C(handle);
         if(mode==2)sceMp4_CB91CEBC(handle);
         rc=mode==2?sceMp4JumpPTS(handle,0):sceMp4Reset(handle);REQUIRE("position",!rc,mode);
         REQUIRE("flush",!sceAvcdecDecodeFlush(&decoder),mode);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+        REQUIRE("peer_flush",!sceAvcdecDecodeFlush(&peer),mode);
+#endif
         unsigned reference_size=0;
         if(mode==2) {
             REQUIRE("reference_next",sceMp4GetNextUnit2Ref(handle,unit.words)==1,0);
@@ -178,13 +236,29 @@ int module_start(unsigned argc,const void *argv)
             memset(copied+unit.words[2],0,64);prepare_picture();
             SceAvcdecAu au={.pts={unit.words[5],unit.words[4]},.dts={unit.words[7],unit.words[6]},.es={copied,unit.words[2]}};
             rc=sceAvcdecDecode(&decoder,&au,&pictures);REQUIRE("decode",!rc && pictures.numOfOutput<=1,(mode<<16)|i);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+            unsigned produced=pictures.numOfOutput,frame_index=frames;
+#endif
             if(pictures.numOfOutput) {REQUIRE("frame",frame_ok(frames),(mode<<16)|frames);++frames;}
+#ifdef MP4_LEGACY_MEMORY_PROBE
+            prepare_picture();rc=sceAvcdecDecode(&peer,&au,&pictures);
+            REQUIRE("peer_decode",!rc && pictures.numOfOutput==produced && (!produced || frame_ok(frame_index)),(mode<<16)|i);
+#endif
         }
         REQUIRE("eof",sceMp4GetNextUnit(handle,unit.words)==1,mode);
         for(unsigned drain=0;;++drain) {
             REQUIRE("drain_bound",drain<=OWNED_FRAMES+1,mode);prepare_picture();rc=sceAvcdecDecodeStop(&decoder,&pictures);
-            REQUIRE("stop",!rc && pictures.numOfOutput<=1,mode);if(!pictures.numOfOutput)break;
-            REQUIRE("frame",frame_ok(frames),(mode<<16)|frames);++frames;
+            REQUIRE("stop",!rc && pictures.numOfOutput<=1,mode);
+            unsigned produced=pictures.numOfOutput;
+#ifdef MP4_LEGACY_MEMORY_PROBE
+            unsigned frame_index=frames;
+#endif
+            if(produced) {REQUIRE("frame",frame_ok(frames),(mode<<16)|frames);++frames;}
+#ifdef MP4_LEGACY_MEMORY_PROBE
+            prepare_picture();rc=sceAvcdecDecodeStop(&peer,&pictures);
+            REQUIRE("peer_stop",!rc && pictures.numOfOutput==produced && (!produced || frame_ok(frame_index)),mode);
+#endif
+            if(!produced)break;
         }
         REQUIRE("frames",frames==OWNED_FRAMES,mode);
         REQUIRE("reader",mode==0?reads==warm_reads:reads>warm_reads,mode);
@@ -192,7 +266,26 @@ int module_start(unsigned argc,const void *argv)
     REQUIRE("reader_stop",!sceMp4_C05DFF01(handle),0);
 cleanup:
     if(live)report("delete",!sceAvcdecDeleteDecoder(&decoder),0);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    if(peer_live) {
+        report("term_busy",sceVideodecTermLibrary(CODEC)<0,0);
+        report("peer_delete",!sceAvcdecDeleteDecoder(&peer),0);
+    }
+#endif
     if(active)report("term",!sceVideodecTermLibrary(CODEC),0);
+#ifdef MP4_LEGACY_MEMORY_PROBE
+    if(workspace_raw) {
+        report("workspace_guards",filled(workspace_raw,256,0xa5) && filled(workspace+workspace_bytes,256,0xa5),0);
+        report("workspace_used",!filled(workspace,workspace_bytes,0xa5),0);
+        report("workspace_free",!sceCodecEngineFreeMemoryFromUnmapMemBlock(pool,workspace_raw),0);
+    }
+    for(unsigned i=0;i<2;++i)if(frame_raw[i]) {
+        report("frame_guards",filled(frame_raw[i]+(1U<<20)-256,256,0xa5) && filled(frame_raw[i]+(1U<<20)+frame_bytes,256,0xa5),i);
+        report("frame_free",!sceCodecEngineFreeMemoryFromUnmapMemBlock(pool,frame_raw[i]),i);
+    }
+    if(pool>0)report("pool_close",!sceCodecEngineCloseUnmapMemBlock(pool),0);
+    if(backing>0)report("backing_cleanup",!sceKernelFreeMemBlock(backing),0);
+#endif
     if(handle) {report("close",!sceMp4CloseFile(handle),0);sceMp4ReleaseBuffer(handle,unit.words);}
     report("cleanup",opens==closes && allocations==frees && guards(),allocations);
     report("batch_complete",!failures,passes);sceKernelExitProcess(failures?1:0);return failures?-1:0;

@@ -24,3 +24,24 @@ modules:
           sceMp4_CB91CEBC: 0xCB91CEBC
           sceMp4_D2871F1C: 0xD2871F1C
           sceMp4_C05DFF01: 0xC05DFF01
+      SceVideodec:
+        kernel: false
+        nid: 0x163C3727
+        functions:
+          sceVideodecQueryMemSize: 0x6731BB2D
+          sceVideodecInitLibraryWithUnmapMem: 0x230A78FF
+      SceCodecEngine:
+        kernel: false
+        nid: 0x469AB062
+        functions:
+          sceCodecEngineOpenUnmapMemBlock: 0xF0B4C892
+          sceCodecEngineCloseUnmapMemBlock: 0x95EA3B3E
+          sceCodecEngineAllocMemoryFromUnmapMemBlock: 0x1A3A53E5
+          sceCodecEngineFreeMemoryFromUnmapMemBlock: 0x6A31831D
+      SceSysmem:
+        kernel: false
+        nid: 0x37FE725A
+        functions:
+          sceKernelAllocMemBlock: 0xB9D5EBDE
+          sceKernelGetMemBlockBase: 0xB8EF5818
+          sceKernelFreeMemBlock: 0xA91E15EE
