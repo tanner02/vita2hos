@@ -79,6 +79,23 @@ cache API quiet period while compilation was still running. Already active
 atomic writes remain non-preemptible. Host ASan/UBSan and ARM UBSan passed all
 seven cache scenarios each, including nested scopes and delayed quiet-period
 drain; host TSan passed normal and quiet scenarios. SDK object compilation also
-passed. These changes and the non-fill guard require a new native build and
-hardware validation before installation. No complete game rendering fix or FPS
-gain is claimed.
+passed.
+
+Runtime `6ad003c` subsequently passed the unchanged 51-tag packed-input guest
+and draw v22 from `60a8688`: 18 cases, 72 exact pixel checks and 64 PASS tags.
+The additional patterned passthrough checks different values at four framebuffer
+coordinates. Both non-fill triangle modes returned `805b0009`, preserved sampled
+pixels and left the guarded rings intact. Native exit/launch/load-close returned
+zero and HOME was observed. Its derived frontend revision is
+`7421d494357a9377ae7beff2650b6c56a9e62fdd304898b886d053d91e135d8f`;
+backend `350b7f9d0e052c48ed076aeb4efc5e39fac3314a0ce41acc03d4624c5c0dd548`
+is unchanged. The new report verifier rejected nine mutations of the actual
+positive report.
+
+The owned CPU check inherited FPSCR `60000000` (flush-to-zero disabled) and
+preserved its complete environment. One affected game's stored font shader
+matched ordinary host GLSL and compiled DKSH byte for byte. Forced-flush host
+translation zeroed packed constants and produced different output, which did
+not match that native cache entry. Flushing is therefore not supported as the
+cause for this shader; this does not validate every shader's Vita semantics.
+No complete game rendering fix or FPS gain is claimed.
