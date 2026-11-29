@@ -25,6 +25,7 @@
 #include "module.h"
 #include "netlog.h"
 #include "host_control.h"
+#include "cache_stream_probe.h"
 #include "netcheck_dialog.h"
 #include "thread_probe.h"
 #include "media_probe.h"
@@ -321,6 +322,13 @@ int main(int argc, char *argv[])
     strftime(timestr, sizeof(timestr), "%c", localtime(&now));
     LOG("Starting at %s", timestr);
     LOG("HOST_CONTROL status=%d",SceNet_host_ready()?host_control_start(remote_stop_process):-1);
+
+    int cache_probe=cache_stream_probe();
+    if(cache_probe) {
+        LOG("CACHE_STREAM_PROBE result=%d",cache_probe);
+        if(host_control_finish()<0)remote_stop_process();
+        return cache_probe<0?1:0;
+    }
 
     bool dependencies_only=false;
     if(launch_mode_file(VITA2HOS_LAUNCH_MODE_FILE,&dependencies_only)<0)

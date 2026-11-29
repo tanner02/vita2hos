@@ -15,3 +15,16 @@ Each category shares a process-wide atomic limit of 16 records. It samples the f
 Times include scheduling and waits; they are not GPU execution times or game FPS. The first AVC emissions can include pre-existing frame diagnostics. A parent interval may include child diagnostic writes, while each record excludes its own write. Sampling is bounded but still affects an opted-in run. Decode output counts cover `sceAvcdecDecode`, not flush/stop outputs, and elapsed time starts at the first measured decode call. Compare matching scenes and use owned correctness probes before attributing a regression or optimizing a stage.
 
 Controlled MP4 input retains up to four lazy 64 KiB windows (256 KiB per source). This lets sample-table reads and interleaved payload reads share the cache. Pause invalidates all ready windows; stop permits ready bytes but prevents a missing window from being filled. Large reads and HTTP(S) sources keep their direct callback behavior. If additional window allocation fails, the reader reuses existing storage.
+
+
+Cache writers request a 64-KiB stdio buffer for their write-only temporary
+streams. The target libc owns and frees that buffer on close; allocation
+failure keeps a usable fallback stream. This specialization applies only to
+the two cache implementation translation units, leaving the DKSH, exact-input
+checks, serialization and compiler/cache revisions unchanged. Host/ARM checks
+compare complete baseline/candidate cache files byte-for-byte and cross-load
+both versions. Existing integrity, atomic-failure and budget checks still pass.
+
+`tests/hardware/cache_stream_probe` documents a bounded native A/B test of
+open/write/close timing, actual buffer size and byte readbacks. Native timing
+results are pending; host tests do not establish target storage performance.

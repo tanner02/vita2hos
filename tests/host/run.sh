@@ -24,6 +24,21 @@ trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
     -Iinclude -c source/vita_sha1.c -o "$build_dir/vita_sha1.o"
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude -c source/uam_shader_cache.c -o "$build_dir/uam_shader_cache.o"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude -c source/cache_stream.c -o "$build_dir/cache_stream.o"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude -Duam_cache_load=baseline_load -Duam_cache_store=baseline_store \
+    -c source/uam_shader_cache.c -o "$build_dir/cache_baseline.o"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude -Duam_cache_load=buffered_load -Duam_cache_store=buffered_store -Dfdopen=v2h_cache_fdopen \
+    -c source/uam_shader_cache.c -o "$build_dir/cache_buffered.o"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude tests/host/cache_stream_compat.c "$build_dir/cache_baseline.o" "$build_dir/cache_buffered.o" \
+    "$build_dir/cache_stream.o" "$build_dir/vita_sha1.o" -o "$build_dir/cache_stream_compat"
+"$build_dir/cache_stream_compat"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Iinclude tests/host/cache_stream.c -o "$build_dir/cache_stream"
+"$build_dir/cache_stream"
 "${CC:-cc}" -std=gnu11 -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude -c tests/host/crypto_adapter.c -o "$build_dir/trophy_archive.o"
 for source in source/trophy_metadata.cpp external/Vita3K/external/pugixml/src/pugixml.cpp; do

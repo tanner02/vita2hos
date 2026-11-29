@@ -55,6 +55,8 @@ add_executable(vita2hos
     source/savedata_slots.c
     source/vita_sha1.c
     source/uam_shader_cache.c
+    source/cache_stream.c
+    source/cache_stream_probe.c
     source/trophy_archive.c
     source/guest_tls.c
     source/guest_cleanup.c
@@ -215,6 +217,12 @@ set_source_files_properties(source/gxm_texture_layout.c PROPERTIES
 # in this object, as for the conversion helpers above.
 set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
+
+# Specialize only the two owned cache writers' stream creation. The adapter
+# changes stdio buffering, not serialization, validation or shader generation.
+# Keep those implementation inputs and both binary compatibility keys intact.
+set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
+    PROPERTY COMPILE_DEFINITIONS fdopen=v2h_cache_fdopen)
 
 target_compile_options(vita2hos PRIVATE
     -Wextra
