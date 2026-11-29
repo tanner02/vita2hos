@@ -57,6 +57,8 @@ add_executable(vita2hos
     source/uam_shader_cache.c
     source/trophy_archive.c
     source/guest_tls.c
+    source/net_errno.c
+    source/net_socket.c
     source/thread_events.c
     source/display_state.c
     source/power_tick.c

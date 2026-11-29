@@ -1,0 +1,70 @@
+#include <errno.h>
+#include <psp2common/net.h>
+#include "net_errno.h"
+
+int v2h_net_errno_from_native(int host_errno)
+{
+#define MAP(name) case name: return SCE_NET_##name
+    switch(host_errno) {
+    case 0: return 0;
+    MAP(EPERM); MAP(ENOENT); MAP(ESRCH); MAP(EINTR);
+    MAP(EIO); MAP(ENXIO); MAP(E2BIG); MAP(ENOEXEC);
+    MAP(EBADF); MAP(ECHILD); MAP(EDEADLK); MAP(ENOMEM);
+    MAP(EACCES); MAP(EFAULT); MAP(EBUSY); MAP(EEXIST);
+    MAP(EXDEV); MAP(ENODEV); MAP(ENOTDIR); MAP(EISDIR);
+    MAP(EINVAL); MAP(ENFILE); MAP(EMFILE); MAP(ENOTTY);
+    MAP(EFBIG); MAP(ENOSPC); MAP(ESPIPE); MAP(EROFS);
+    MAP(EMLINK); MAP(EPIPE); MAP(EDOM); MAP(ERANGE);
+    MAP(EAGAIN); MAP(EINPROGRESS); MAP(EALREADY); MAP(ENOTSOCK);
+    MAP(EDESTADDRREQ); MAP(EMSGSIZE); MAP(EPROTOTYPE); MAP(ENOPROTOOPT);
+    MAP(EPROTONOSUPPORT); MAP(EOPNOTSUPP); MAP(EAFNOSUPPORT);
+    MAP(EADDRINUSE); MAP(EADDRNOTAVAIL); MAP(ENETDOWN); MAP(ENETUNREACH);
+    MAP(ENETRESET); MAP(ECONNABORTED); MAP(ECONNRESET); MAP(ENOBUFS);
+    MAP(EISCONN); MAP(ENOTCONN); MAP(ETIMEDOUT); MAP(ECONNREFUSED);
+    MAP(ELOOP); MAP(ENAMETOOLONG); MAP(EHOSTUNREACH); MAP(ENOTEMPTY);
+    MAP(ENOLCK); MAP(ENOSYS); MAP(EIDRM); MAP(ENOMSG);
+    MAP(EOVERFLOW); MAP(EILSEQ); MAP(ECANCELED); MAP(EBADMSG);
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+    MAP(EWOULDBLOCK);
+#endif
+    /* On systems where these alias, the socket-specific EOPNOTSUPP wins. */
+#if defined(ENOTSUP) && ENOTSUP != EOPNOTSUPP
+    MAP(ENOTSUP);
+#endif
+#ifdef ENOTBLK
+    MAP(ENOTBLK);
+#endif
+#ifdef ETXTBSY
+    MAP(ETXTBSY);
+#endif
+#ifdef ESOCKTNOSUPPORT
+    MAP(ESOCKTNOSUPPORT);
+#endif
+#ifdef EPFNOSUPPORT
+    MAP(EPFNOSUPPORT);
+#endif
+#ifdef ESHUTDOWN
+    MAP(ESHUTDOWN);
+#endif
+#ifdef ETOOMANYREFS
+    MAP(ETOOMANYREFS);
+#endif
+#ifdef EHOSTDOWN
+    MAP(EHOSTDOWN);
+#endif
+#ifdef ENODATA
+    MAP(ENODATA);
+#endif
+#ifdef ENOSR
+    MAP(ENOSR);
+#endif
+#ifdef ENOSTR
+    MAP(ENOSTR);
+#endif
+#ifdef ETIME
+    MAP(ETIME);
+#endif
+    default: return SCE_NET_EINTERNAL;
+    }
+#undef MAP
+}
