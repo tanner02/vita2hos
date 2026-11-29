@@ -2,6 +2,10 @@
 #include "draw_probe.h"
 #include <string.h>
 extern int sceGxmSetYuvProfile(SceGxmContext *,unsigned int,SceGxmYuvProfile);
+/* The Vita compiler may narrow a cast to the public four-value enum before
+ * calling its stub. Use a full-width declaration of that assembly symbol to
+ * exercise malformed register values at the guest boundary. */
+extern int raw_yuv_profile(SceGxmContext *,unsigned int,uint32_t) __asm__("sceGxmSetYuvProfile");
 static unsigned byte(double value)
 {return value<=0?0:value>=255?255:(unsigned)(value+0.5);}
 static uint32_t expected(unsigned profile,unsigned color)
@@ -32,12 +36,12 @@ int probe_texture_yuv(SceGxmContext *context,SceGxmRenderTarget *target,
     sceGxmSetFrontFragmentProgramEnable(context,SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
     int active=0,ret=-1;unsigned count=0;
 #define CHECK(call) do {int result=(call);if(result){hooks->record("FAIL texture_yuv_api\n");hooks->result(#call,result);goto done;}}while(0)
-#define REQUIRE(condition) do{if(!(condition)){hooks->record("FAIL texture_yuv_contract\n");goto done;}}while(0)
+#define REQUIRE(condition) do{if(!(condition)){hooks->record("FAIL texture_yuv_contract\n");hooks->record(#condition "\n");goto done;}}while(0)
     REQUIRE((uint32_t)sceGxmSetYuvProfile(NULL,0,0)==SCE_GXM_ERROR_INVALID_POINTER);
     REQUIRE((uint32_t)sceGxmSetYuvProfile(context,2,0)==SCE_GXM_ERROR_INVALID_VALUE);
     REQUIRE((uint32_t)sceGxmSetYuvProfile(context,0,4)==SCE_GXM_ERROR_INVALID_VALUE);
-    REQUIRE((uint32_t)sceGxmSetYuvProfile(context,0,(SceGxmYuvProfile)0x100)==SCE_GXM_ERROR_INVALID_VALUE);
-    REQUIRE((uint32_t)sceGxmSetYuvProfile(context,0,(SceGxmYuvProfile)UINT32_MAX)==SCE_GXM_ERROR_INVALID_VALUE);
+    REQUIRE((uint32_t)raw_yuv_profile(context,0,0x100)==SCE_GXM_ERROR_INVALID_VALUE);
+    REQUIRE((uint32_t)raw_yuv_profile(context,0,UINT32_MAX)==SCE_GXM_ERROR_INVALID_VALUE);
     /* First two draws use the untouched context defaults, slots 0 and 1. */
     for(unsigned test=0;test<130;++test) {
         unsigned c=test<2?test*2:(test-2)/16,profile=test<2?test:((test-2)/4)%4;
