@@ -857,3 +857,20 @@ still rejected. Public-call tests cover cached trailing garbage and a direct
 callback advertising over 4 GiB while refusing post-metadata reads. This
 corrects a shared provider mismatch; a hardware rerun is required to establish
 whether it resolves the observed game's preparation failure.
+
+
+## Per-stream metadata diagnostics
+
+Opt-in MP4 diagnostics retain the first successful metadata query for each
+track in each of the compact and named APIs, up to 32 tracks per API. Repeated
+queries use the existing four-call allowance and first-error/EOF rules; the
+global 256-record report limit still applies. Records include the caller,
+type/codec, raw words at byte offsets 8 through 32, interval/aspect words,
+language and configuration length. Unpopulated fields retain caller bytes, so
+raw words are diagnostic observations, not necessarily meaningful metadata.
+No codec payload bytes are logged. Normal return values, output preservation,
+stream enablement and decoder behavior are unchanged.
+
+An owned 32-track audio fixture checks both APIs through index 31, repeated
+queries, invalid-index output preservation, diagnostics disabled and subsequent
+stream enablement on host and ARM. This does not establish game playback.

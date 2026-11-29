@@ -28,6 +28,7 @@ typedef struct {
     bool trace_enabled;
     uint8_t trace_count[TRACE_OPS];
     uint32_t trace_errors,trace_ends;
+    uint32_t trace_info_seen[2];
     SceAvPlayerFileReplacement file;
     Mp4Allocator allocator;
     SceUID fd;
@@ -471,7 +472,37 @@ language:
     }
     return 0;
 }
-static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named)
+static void trace_stream_info(Mp4File *f,uint32_t handle,int32_t index,bool named,int result,
+                              const unsigned char *record,uintptr_t caller)
+{
+    if(!f->trace_enabled)return;
+    bool emit=trace_file(f,TRACE_INFO,result);
+    /* Enumerating many tracks must not hide the first metadata for tracks
+     * beyond the ordinary four-call allowance. The serialized owner protects
+     * these two bounded masks; repeated queries retain the old trace budget. */
+    if(!result && index>=0 && (uint32_t)index<MP4_MAX_TRACKS) {
+        uint32_t bit=UINT32_C(1)<<(unsigned)index;
+        if(!(f->trace_info_seen[named]&bit))emit=true;
+        f->trace_info_seen[named]|=bit;
+    }
+    if(!emit)return;
+    if(result) {
+        media_probe_record("MP4_INFO_RESULT handle=0x%08" PRIx32 " index=%d named=%u result=%d caller=0x%08" PRIxPTR,
+            handle,(int)index,(unsigned)named,result,caller);
+        return;
+    }
+    uint32_t words[9],language;uint64_t interval,aspect;uint16_t bytes;
+    memcpy(words,record,sizeof(words));memcpy(&interval,record+40,8);memcpy(&aspect,record+48,8);
+    memcpy(&language,record+(named?80:56),4);
+    if(named)bytes=record[84];else memcpy(&bytes,record+60,2);
+    media_probe_record("MP4_INFO_RESULT handle=0x%08" PRIx32 " index=%d named=%u result=0 caller=0x%08" PRIxPTR
+        " type=%" PRIu32 " codec=%" PRIu32 " w8=%" PRIu32 " w12=%" PRIu32 " w16=%" PRIu32
+        " w20=%" PRIu32 " w24=%" PRIu32 " w28=%" PRIu32 " w32=%" PRIu32
+        " interval=%" PRIu64 " aspect=%" PRIu64 " language=0x%08" PRIx32 " config_bytes=%u",
+        handle,(int)index,(unsigned)named,caller,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7],words[8],
+        interval,aspect,language,(unsigned)bytes);
+}
+static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named,uintptr_t caller)
 {
     size_t size=named?344:320;
     if(index<0 || !guest_memory_range(info,size,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
@@ -479,17 +510,16 @@ static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named)
     unsigned char record[344];memcpy(record,info,size);
     int result=stream_info(slot->file,(uint32_t)index,record,named);
     if(!result)memcpy(info,record,size);
-    if(trace_file(slot->file,TRACE_INFO,result))
-        media_probe_record("MP4_INFO_RESULT handle=0x%08" PRIx32 " index=%d named=%u result=%d",handle,(int)index,(unsigned)named,result);
+    trace_stream_info(slot->file,handle,index,named,result,record,caller);
     end_operation(slot);return result;
 }
 EXPORT(SceMp4,0xD5B26179,int,sceMp4_D5B26179,uint32_t handle,int32_t index,void *info)
 {
-    return get_stream_info(handle,index,info,false);
+    return get_stream_info(handle,index,info,false,(uintptr_t)__builtin_return_address(0));
 }
 EXPORT(SceMp4,0x8BE0E3D3,int,sceMp4GetStreamInfo,uint32_t handle,int32_t index,void *info)
 {
-    return get_stream_info(handle,index,info,true);
+    return get_stream_info(handle,index,info,true,(uintptr_t)__builtin_return_address(0));
 }
 EXPORT(SceMp4,0x609E57AD,int,sceMp4EnableStream,uint32_t handle,int32_t index,uint32_t enable)
 {

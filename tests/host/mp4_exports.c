@@ -582,6 +582,43 @@ static void trace_budget_tests(void)
     assert(units<=6 && errors==1 && ends>=1 && ends<=4 && trace_records<32 && source.allocations==source.frees && !SceMp4_finish());
     host_media_probe=false;
 }
+static void stream_info_trace_tests(void)
+{
+    for(unsigned enabled=0;enabled<2;++enabled) {
+        host_media_probe=enabled;trace_records=0;
+        Source source={.data=codec_audio_32,.data_size=sizeof(codec_audio_32),.low_allocations=true};
+        SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+        uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0;uint64_t duration=0;
+        assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==32);
+        unsigned char compact[320]={0},named[344]={0},saved[320];
+        for(unsigned i=0;i<32;++i) {
+            assert(!sceMp4_D5B26179(h,(int32_t)i,compact));
+            assert(!sceMp4GetStreamInfo(h,(int32_t)i,named));
+        }
+        unsigned before=trace_records;
+        for(unsigned n=0;n<20;++n) {
+            assert(!sceMp4_D5B26179(h,31,compact) && !sceMp4GetStreamInfo(h,31,named));
+        }
+        assert(trace_records==before);
+        memcpy(saved,compact,sizeof(saved));
+        for(unsigned n=0;n<20;++n) {
+            assert(sceMp4_D5B26179(h,n?INT32_MAX:32,compact)<0);
+            assert(!memcmp(saved,compact,sizeof(saved)));
+        }
+        unsigned info=0,errors=0;bool highest[2]={false,false};
+        for(unsigned i=0;i<trace_records;++i)if(strstr(trace_lines[i],"MP4_INFO_RESULT")) {
+            ++info;
+            if(strstr(trace_lines[i],"result=-1")) {++errors;continue;}
+            assert(strstr(trace_lines[i],"type=1 codec=2") && strstr(trace_lines[i],"config_bytes=2"));
+            if(strstr(trace_lines[i],"index=31 named=0"))highest[0]=true;
+            if(strstr(trace_lines[i],"index=31 named=1"))highest[1]=true;
+        }
+        assert(enabled?(info==65 && errors==1 && highest[0] && highest[1]):!trace_records);
+        assert(!file_for(h)->enabled && !sceMp4EnableStream(h,31,1));
+        assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
+    }
+    host_media_probe=false;
+}
 static void reader_control_tests(void)
 {
     __typeof__(&sceMp4_CB91CEBC) resume=module_get_func_export(0x8feacabd,0xcb91cebc);
@@ -712,7 +749,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();containing_file_tests();trace_budget_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();jump_tests();reader_control_tests();enabled_stream_tests();containing_file_tests();trace_budget_tests();stream_info_trace_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));

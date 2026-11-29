@@ -40,7 +40,7 @@ def rewrite(raw, entry, audio, offset, references=False):
     return result
 
 text = '/* Original codec configuration samples; raw dummy media. */\n'
-for kind in ['avc', 'audio', 'audio_nodsi', 'avc_refs', 'avc_refs_two']:
+for kind in ['avc', 'audio', 'audio_nodsi', 'avc_refs', 'avc_refs_two', 'audio_32']:
     if kind.startswith('avc'):
         header = bytearray(78)
         header[6:8] = b'\0\1'
@@ -52,14 +52,14 @@ for kind in ['avc', 'audio', 'audio_nodsi', 'avc_refs', 'avc_refs_two']:
         header[6:8] = b'\0\1'
         struct.pack_into('>HH', header, 16, 2, 16)
         struct.pack_into('>I', header, 24, 44100 << 16)
-        config = b'\x12\x10' if kind == 'audio' else b''
+        config = b'\x12\x10' if kind in ['audio', 'audio_32'] else b''
         decoder = bytes([0x40 if config else 0x6b, 0x15, 0, 0, 0])+u32(128000)+u32(96000)
         if config:
             decoder += descriptor(5, config)
         es = descriptor(3, b'\0\1\0'+descriptor(4, decoder)+descriptor(6, b'\2'))
         entry = box('mp4a', header+full('esds', es))
     references = kind.startswith('avc_refs')
-    tracks = 2 if kind.endswith('_two') else 1
+    tracks = 32 if kind.endswith('_32') else (2 if kind.endswith('_two') else 1)
     audio = not kind.startswith('avc')
     provisional = rewrite(scope['movie'](0, tracks=tracks), entry, audio, 0, references)
     payload = len(scope['ftyp'])+len(provisional)+8
