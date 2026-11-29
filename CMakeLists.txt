@@ -88,6 +88,8 @@ add_executable(vita2hos
     source/gxm_texture_usage.c
     source/gxm_texture_staging.c
     source/gxm_texture_cache.c
+    source/gxm_shader_identity.c
+    source/gxm_compiled_cache.c
     source/deko_utils.c
     source/load.c
     source/load_bind.c
@@ -205,6 +207,8 @@ target_compile_definitions(vita2hos PRIVATE
 include("${CMAKE_SOURCE_DIR}/cmake/UamCloneFix.cmake")
 vita2hos_fix_uam_clone("${NX_ROOT}")
 target_compile_definitions(vita2hos PRIVATE UAM_CACHE_REVISION="${VITA2HOS_UAM_CACHE_REVISION}")
+include("${CMAKE_SOURCE_DIR}/cmake/GxpTranslationCache.cmake")
+vita2hos_gxp_translation_cache(vita2hos "${NX_ROOT}")
 
 target_link_libraries(vita2hos PRIVATE
     vita_mspace

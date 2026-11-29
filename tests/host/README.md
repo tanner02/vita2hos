@@ -839,3 +839,24 @@ checks also run with the instrumented providers.
 Texture upload cache: gxm_texture_cache checks exact contents of unaligned mutable sources, every mip layout/offset and source gap; per-context isolation; 1,000 unchanged lookups without new GPU storage; allocation-failure fallback; count/byte pressure; and transfer of evicted pending GPU blocks to scene retirement without premature destruction. The renderer caches only copied uploads, preserving direct guest-memory images. Cache accounting includes snapshots, metadata and GPU blocks (32 MiB / 64 entries per context). Inspired by ZCode bc4c041, with separate persistent ownership and exact byte comparison.
 
 Provider discovery regressions: guest parsing stops at the first complete movie, ignores unrelated trailing bytes, and validates sample tables against the reader extent without a second mdat scan. Movie/sample/session/export checks cover invalid tails, duplicate movies, trailing fragments, media-tag changes, over-4-GiB containing readers, refusal of post-metadata reads, unchanged first packet, malformed tables, overflow, out-of-reader extents and retained generic strict parsing. Original-provider owned-clip facts are documented in docs/mp4-abi.md; no proprietary bytes are included.
+
+The GXP compiled cache runs before GLSL translation for self-contained programs
+within known Sysmem allocations. Exact identities contain all declared GXP bytes,
+all vertex hint fields and the shader name; stage and a build-derived revision
+are validated separately. Reflection is recomputed normally. Unknown or oversized
+spans, OOM and cache errors retain the existing translation/compilation path.
+The separate /vita2hos/gxp-cache uses the existing atomic .vsc record engine with
+its own lock, 128 MiB / 16384-entry budget and owned-file accounting, leaving the
+GLSL compiler cache and backend revision unchanged. Shader-dump modes and the
+uam-pending.enabled diagnostic bypass the shortcut. Cache hits still allocate
+independent CPU/GPU storage and use ordinary code upload/retirement.
+
+Tests cover every GXP/hint byte, names, relocated and unaligned inputs, guard
+pages, limits, OOM, exact stage/revision matching, independent returned buffers,
+corruption, concurrent atomic writes, diagnostics, storage failures, capacity
+and isolation from the original GLSL cache. Revision checks exercise actual
+dependency/source/backend changes, path independence and missing-input failure.
+The build revision fingerprints compiled shader/gxm/SPIRV/glslang/Cross/fmt
+archives, adapter/key/render code and the existing UAM backend revision.
+GXM_SHADER_TIMING separates gxp_cache_us and gxp_cache_hit from glsl_us/uam_us.
+These checks do not establish native startup time or gameplay FPS.

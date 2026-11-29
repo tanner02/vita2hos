@@ -33,6 +33,8 @@
 #include "gxm/texture_layout.h"
 #include "gxm/texture_staging.h"
 #include "gxm/texture_cache.h"
+#include "gxm/shader_identity.h"
+#include "gxm/compiled_cache.h"
 #include "gxm/texture_usage.h"
 #include "gxm/depth_staging.h"
 #include "gxm/driver_memory.h"
@@ -573,49 +575,77 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
 {
     bool ret;
     char *glsl = NULL;
+    char *identity = NULL;
+    void *compiled = NULL;
     uint32_t shader_size = 0;
+    uint64_t glsl_ticks = 0, uam_ticks = 0;
     DkShaderMaker shader_maker;
     if (!shader || !program)
         return SCE_GXM_ERROR_INVALID_POINTER;
 
+    uint64_t cache_start=armGetSystemTick();
+    if (!DUMP_SHADER_SPIRV && !DUMP_SHADER_GLSL && !ENABLE_SHADER_DUMP_CB) {
+        VitaMemBlockInfo *block=SceSysmem_get_vita_memblock_info_for_addr(program);
+        if (block && (uintptr_t)program>=(uintptr_t)block->base) {
+            uintptr_t offset=(uintptr_t)program-(uintptr_t)block->base;
+            if (offset<=block->size)
+                identity=gxm_shader_identity(program,block->size-offset,prefix,attributes,attributeCount);
+        }
+    }
+    bool cache_hit=identity && gxm_compiled_cache_load(gxm_translation_cache_revision,
+        (uint32_t)stage,identity,&compiled,&shader_size);
+    uint64_t cache_ticks=armGetSystemTick()-cache_start;
+    if (cache_hit)
+        LOG("GXP_CACHE_HIT stage=%s bytes=%u",prefix,shader_size);
+    if (!cache_hit) {
+
 #if DUMP_SHADER_SPIRV
-    uint32_t *spirv;
-    uint32_t num_instr;
+        uint32_t *spirv;
+        uint32_t num_instr;
 
-    ret = convert_gxp_to_spirv_c(&spirv, &num_instr, program, prefix, false, false, false, false,
-                                 attributes, attributeCount, false, false, SHADER_DUMP_CB);
-    if (ret) {
-        dump_shader_spirv(prefix, spirv, num_instr);
-        free(spirv);
-    }
+        ret = convert_gxp_to_spirv_c(&spirv, &num_instr, program, prefix, false, false, false, false,
+                                     attributes, attributeCount, false, false, SHADER_DUMP_CB);
+        if (ret) {
+            dump_shader_spirv(prefix, spirv, num_instr);
+            free(spirv);
+        }
 #endif
 
-    LOG("Converting shader (%s) to GLSL...", prefix);
-    uint64_t glsl_start=armGetSystemTick();
-    ret = convert_gxp_to_glsl_c(&glsl, program, prefix, false, false, false, false, attributes,
-                                attributeCount, false, false, SHADER_DUMP_CB);
-    uint64_t glsl_ticks=armGetSystemTick()-glsl_start;
-    LOG("  ret: %d", ret);
+        LOG("Converting shader (%s) to GLSL...", prefix);
+        uint64_t glsl_start=armGetSystemTick();
+        ret = convert_gxp_to_glsl_c(&glsl, program, prefix, false, false, false, false, attributes,
+                                    attributeCount, false, false, SHADER_DUMP_CB);
+        glsl_ticks=armGetSystemTick()-glsl_start;
+        LOG("  ret: %d", ret);
 #if DUMP_SHADER_GLSL
-    if (ret)
-        dump_shader_glsl(prefix, glsl);
+        if (ret)
+            dump_shader_glsl(prefix, glsl);
 #endif
-    if (!ret || !glsl) {
-        free(glsl);
-        return SCE_GXM_ERROR_INVALID_VALUE;
-    }
+        if (!ret || !glsl) {
+            free(glsl);
+            free(identity);
+            return SCE_GXM_ERROR_INVALID_VALUE;
+        }
 
-    LOG("UAM compiling shader (%s)...", prefix);
-    uint64_t uam_start=armGetSystemTick();
-    void *compiled = NULL;
-    ret = uam_compiler_compile_glsl_alloc(stage, glsl, &compiled, &shader_size);
-    uint64_t uam_ticks=armGetSystemTick()-uam_start;
-    LOG("  compile ret: %d, size: 0x%x", ret, shader_size);
-    free(glsl);
-    if (!ret || !shader_size) {
-        free(compiled);
-        return SCE_GXM_ERROR_INVALID_VALUE;
+        LOG("UAM compiling shader (%s)...", prefix);
+        uint64_t uam_start=armGetSystemTick();
+        ret = uam_compiler_compile_glsl_alloc(stage, glsl, &compiled, &shader_size);
+        uam_ticks=armGetSystemTick()-uam_start;
+        LOG("  compile ret: %d, size: 0x%x", ret, shader_size);
+        free(glsl);
+        if (!ret || !shader_size) {
+            free(compiled);
+            free(identity);
+            return SCE_GXM_ERROR_INVALID_VALUE;
+        }
+        if (identity) {
+            cache_start=armGetSystemTick();
+            gxm_compiled_cache_store(gxm_translation_cache_revision,(uint32_t)stage,
+                identity,compiled,shader_size);
+            cache_ticks+=armGetSystemTick()-cache_start;
+        }
     }
+    free(identity);
 
     DkMemBlock code;
     mutexLock(&g_shader_code_lock);
@@ -626,9 +656,9 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
     if (upload_result != 0) return upload_result;
     dkShaderMakerDefaults(&shader_maker, code, 0);
     dkShaderInitialize(shader, &shader_maker);
-    LOG("GXM_SHADER_TIMING program=%p size=%u stage=%s glsl_us=%" PRIu64 " uam_us=%" PRIu64 " core=%u",
+    LOG("GXM_SHADER_TIMING program=%p size=%u stage=%s glsl_us=%" PRIu64 " uam_us=%" PRIu64 " core=%u gxp_cache_hit=%u gxp_cache_us=%" PRIu64,
         program,program->size,prefix,armTicksToNs(glsl_ticks)/1000,armTicksToNs(uam_ticks)/1000,
-        svcGetCurrentProcessorNumber());
+        svcGetCurrentProcessorNumber(),(unsigned)cache_hit,armTicksToNs(cache_ticks)/1000);
 
     return 0;
 }
