@@ -5,8 +5,10 @@ Regular mutex Open/Close use separate process handles for a shared mutex.
 openable mutex names and returns a fresh handle. Close releases an opened
 handle and Delete releases a creator handle. Closing the final handle applies
 the existing deletion/wakeup path; other handles keep ownership and wait queues
-alive. This implementation is covered by host/ARM regressions; native hardware
-verification is still pending.
+alive. In addition to host/ARM regressions, runtime `c2b48e4` passed the owned
+Switch probe's 49 legacy-SDK and 53 modern-SDK checks. Both runs read back their
+explicit process SDK word, exited with native result 0 and returned to HOME.
+This verifies the HLE on Switch; it is not execution on a Vita.
 
 Static inspection of the installed firmware establishes these paths:
 

@@ -1,0 +1,525 @@
+{
+  "version": 1,
+  "header": "mutex-handle-probe-v1",
+  "variants": {
+    "legacy": {
+      "compiled_sdk": "030fffff",
+      "report": "mutex-handle-probe-legacy-v1.txt",
+      "pass_count": 49,
+      "line_count": 51,
+      "pass_order": [
+        "process_param_present",
+        "process_param_size",
+        "process_param_magic",
+        "process_param_version",
+        "sdk_readback",
+        "shared_creator",
+        "shared_alias_a",
+        "shared_alias_b",
+        "fresh_alias_uids",
+        "shared_lock_creator",
+        "shared_alias_sees_lock",
+        "shared_unlock_other_alias",
+        "shared_lock_alias",
+        "shared_unlock_creator",
+        "delete_creator",
+        "deleted_creator_invalid",
+        "aliases_survive_creator_delete",
+        "survivor_cross_unlock",
+        "close_alias_a",
+        "double_close_alias_a",
+        "last_alias_survives",
+        "last_alias_unlock",
+        "last_alias_close",
+        "last_close_name_gone",
+        "double_close_last",
+        "private_creator",
+        "private_not_openable",
+        "private_delete",
+        "null_name",
+        "open_long_name",
+        "create_long_name",
+        "role_close_creator",
+        "role_close_alias",
+        "close_creator_sdk_role",
+        "close_creator_post_state",
+        "role_close_alias_survives",
+        "role_close_alias_unlock",
+        "role_close_alias_release",
+        "role_close_name_gone",
+        "role_delete_creator",
+        "role_delete_alias",
+        "delete_opened_sdk_role",
+        "delete_opened_post_state",
+        "role_delete_creator_survives",
+        "role_delete_creator_unlock",
+        "role_delete_creator_release",
+        "role_delete_name_gone",
+        "cleanup",
+        "complete"
+      ],
+      "values": {
+        "process_param_present": {
+          "equal": "00000000"
+        },
+        "process_param_size": {
+          "one_of": [
+            "00000030",
+            "00000034"
+          ]
+        },
+        "process_param_magic": {
+          "equal": "32505350"
+        },
+        "process_param_version": {
+          "one_of": [
+            "00000005",
+            "00000006"
+          ]
+        },
+        "sdk_readback": {
+          "equal": "030fffff"
+        },
+        "shared_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "shared_alias_a": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "shared_alias_b": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "fresh_alias_uids": {
+          "equal": "00000000"
+        },
+        "shared_lock_creator": {
+          "equal": "00000000"
+        },
+        "shared_alias_sees_lock": {
+          "equal": "80028142"
+        },
+        "shared_unlock_other_alias": {
+          "equal": "00000000"
+        },
+        "shared_lock_alias": {
+          "equal": "00000000"
+        },
+        "shared_unlock_creator": {
+          "equal": "00000000"
+        },
+        "delete_creator": {
+          "equal": "00000000"
+        },
+        "deleted_creator_invalid": {
+          "equal": "80028141"
+        },
+        "aliases_survive_creator_delete": {
+          "equal": "00000000"
+        },
+        "survivor_cross_unlock": {
+          "equal": "00000000"
+        },
+        "close_alias_a": {
+          "equal": "00000000"
+        },
+        "double_close_alias_a": {
+          "equal": "80028141"
+        },
+        "last_alias_survives": {
+          "equal": "00000000"
+        },
+        "last_alias_unlock": {
+          "equal": "00000000"
+        },
+        "last_alias_close": {
+          "equal": "00000000"
+        },
+        "last_close_name_gone": {
+          "equal": "8002450a"
+        },
+        "double_close_last": {
+          "equal": "80028141"
+        },
+        "private_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "private_not_openable": {
+          "equal": "8002450a"
+        },
+        "private_delete": {
+          "equal": "00000000"
+        },
+        "null_name": {
+          "equal": "80020006"
+        },
+        "open_long_name": {
+          "equal": "80024002"
+        },
+        "create_long_name": {
+          "equal": "80024002"
+        },
+        "role_close_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "role_close_alias": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "close_creator_sdk_role": {
+          "equal": "00000000"
+        },
+        "close_creator_post_state": {
+          "equal": "80028141"
+        },
+        "role_close_alias_survives": {
+          "equal": "00000000"
+        },
+        "role_close_alias_unlock": {
+          "equal": "00000000"
+        },
+        "role_close_alias_release": {
+          "equal": "00000000"
+        },
+        "role_close_name_gone": {
+          "equal": "8002450a"
+        },
+        "role_delete_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "role_delete_alias": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "delete_opened_sdk_role": {
+          "equal": "00000000"
+        },
+        "delete_opened_post_state": {
+          "equal": "80028141"
+        },
+        "role_delete_creator_survives": {
+          "equal": "00000000"
+        },
+        "role_delete_creator_unlock": {
+          "equal": "00000000"
+        },
+        "role_delete_creator_release": {
+          "equal": "00000000"
+        },
+        "role_delete_name_gone": {
+          "equal": "8002450a"
+        },
+        "cleanup": {
+          "equal": "00000000"
+        },
+        "complete": {
+          "equal": "00000031"
+        }
+      },
+      "distinct_uid_groups": [
+        [
+          "shared_creator",
+          "shared_alias_a",
+          "shared_alias_b"
+        ],
+        [
+          "role_close_creator",
+          "role_close_alias"
+        ],
+        [
+          "role_delete_creator",
+          "role_delete_alias"
+        ]
+      ]
+    },
+    "modern": {
+      "compiled_sdk": "03100000",
+      "report": "mutex-handle-probe-modern-v1.txt",
+      "pass_count": 53,
+      "line_count": 55,
+      "pass_order": [
+        "process_param_present",
+        "process_param_size",
+        "process_param_magic",
+        "process_param_version",
+        "sdk_readback",
+        "shared_creator",
+        "shared_alias_a",
+        "shared_alias_b",
+        "fresh_alias_uids",
+        "shared_lock_creator",
+        "shared_alias_sees_lock",
+        "shared_unlock_other_alias",
+        "shared_lock_alias",
+        "shared_unlock_creator",
+        "delete_creator",
+        "deleted_creator_invalid",
+        "aliases_survive_creator_delete",
+        "survivor_cross_unlock",
+        "close_alias_a",
+        "double_close_alias_a",
+        "last_alias_survives",
+        "last_alias_unlock",
+        "last_alias_close",
+        "last_close_name_gone",
+        "double_close_last",
+        "private_creator",
+        "private_not_openable",
+        "private_delete",
+        "null_name",
+        "open_long_name",
+        "create_long_name",
+        "role_close_creator",
+        "role_close_alias",
+        "close_creator_sdk_role",
+        "close_creator_post_state",
+        "modern_creator_unlock",
+        "role_close_alias_survives",
+        "role_close_alias_unlock",
+        "role_close_alias_release",
+        "modern_creator_delete",
+        "role_close_name_gone",
+        "role_delete_creator",
+        "role_delete_alias",
+        "delete_opened_sdk_role",
+        "delete_opened_post_state",
+        "modern_alias_unlock",
+        "role_delete_creator_survives",
+        "role_delete_creator_unlock",
+        "modern_alias_close",
+        "role_delete_creator_release",
+        "role_delete_name_gone",
+        "cleanup",
+        "complete"
+      ],
+      "values": {
+        "process_param_present": {
+          "equal": "00000000"
+        },
+        "process_param_size": {
+          "one_of": [
+            "00000030",
+            "00000034"
+          ]
+        },
+        "process_param_magic": {
+          "equal": "32505350"
+        },
+        "process_param_version": {
+          "one_of": [
+            "00000005",
+            "00000006"
+          ]
+        },
+        "sdk_readback": {
+          "equal": "03100000"
+        },
+        "shared_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "shared_alias_a": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "shared_alias_b": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "fresh_alias_uids": {
+          "equal": "00000000"
+        },
+        "shared_lock_creator": {
+          "equal": "00000000"
+        },
+        "shared_alias_sees_lock": {
+          "equal": "80028142"
+        },
+        "shared_unlock_other_alias": {
+          "equal": "00000000"
+        },
+        "shared_lock_alias": {
+          "equal": "00000000"
+        },
+        "shared_unlock_creator": {
+          "equal": "00000000"
+        },
+        "delete_creator": {
+          "equal": "00000000"
+        },
+        "deleted_creator_invalid": {
+          "equal": "80028141"
+        },
+        "aliases_survive_creator_delete": {
+          "equal": "00000000"
+        },
+        "survivor_cross_unlock": {
+          "equal": "00000000"
+        },
+        "close_alias_a": {
+          "equal": "00000000"
+        },
+        "double_close_alias_a": {
+          "equal": "80028141"
+        },
+        "last_alias_survives": {
+          "equal": "00000000"
+        },
+        "last_alias_unlock": {
+          "equal": "00000000"
+        },
+        "last_alias_close": {
+          "equal": "00000000"
+        },
+        "last_close_name_gone": {
+          "equal": "8002450a"
+        },
+        "double_close_last": {
+          "equal": "80028141"
+        },
+        "private_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "private_not_openable": {
+          "equal": "8002450a"
+        },
+        "private_delete": {
+          "equal": "00000000"
+        },
+        "null_name": {
+          "equal": "80020006"
+        },
+        "open_long_name": {
+          "equal": "80024002"
+        },
+        "create_long_name": {
+          "equal": "80024002"
+        },
+        "role_close_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "role_close_alias": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "close_creator_sdk_role": {
+          "equal": "80028141"
+        },
+        "close_creator_post_state": {
+          "equal": "00000000"
+        },
+        "modern_creator_unlock": {
+          "equal": "00000000"
+        },
+        "role_close_alias_survives": {
+          "equal": "00000000"
+        },
+        "role_close_alias_unlock": {
+          "equal": "00000000"
+        },
+        "role_close_alias_release": {
+          "equal": "00000000"
+        },
+        "modern_creator_delete": {
+          "equal": "00000000"
+        },
+        "role_close_name_gone": {
+          "equal": "8002450a"
+        },
+        "role_delete_creator": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "role_delete_alias": {
+          "integer_range": [
+            1,
+            2147483647
+          ]
+        },
+        "delete_opened_sdk_role": {
+          "equal": "80028141"
+        },
+        "delete_opened_post_state": {
+          "equal": "00000000"
+        },
+        "modern_alias_unlock": {
+          "equal": "00000000"
+        },
+        "role_delete_creator_survives": {
+          "equal": "00000000"
+        },
+        "role_delete_creator_unlock": {
+          "equal": "00000000"
+        },
+        "modern_alias_close": {
+          "equal": "00000000"
+        },
+        "role_delete_creator_release": {
+          "equal": "00000000"
+        },
+        "role_delete_name_gone": {
+          "equal": "8002450a"
+        },
+        "cleanup": {
+          "equal": "00000000"
+        },
+        "complete": {
+          "equal": "00000035"
+        }
+      },
+      "distinct_uid_groups": [
+        [
+          "shared_creator",
+          "shared_alias_a",
+          "shared_alias_b"
+        ],
+        [
+          "role_close_creator",
+          "role_close_alias"
+        ],
+        [
+          "role_delete_creator",
+          "role_delete_alias"
+        ]
+      ]
+    }
+  },
+  "limits": "Report contents cannot establish native exit or fresh execution; compare builder metadata and obtain independent freshness/exit evidence."
+}
