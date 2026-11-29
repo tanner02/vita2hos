@@ -41,3 +41,33 @@ frontend cache revision is expected; do not force compatibility with old
 frontend entries. The backend compiler revision should remain unchanged.
 Host/ARM and SDK object checks precede installation; native pixel regression
 and collected records are separate required observations.
+
+Runtime `ea13a32` passed the unchanged packed-input Switch fixture (six cases,
+24 sampled pixels, 51 PASS tags), followed by native process exit and observed
+HOME. Its 25 decoded draw records contained all six creation identities from
+the accompanying shader-input captures. Host ASan/UBSan, ARM UBSan and host
+TSan checks passed; host/ARM encoded records matched the independent Python
+carrier fixture byte for byte. The derived frontend revision changed to
+`66ffbfb56bead2bc8567a7df4606d51dba24f6490b35683fcfc30aad307beb38`;
+the backend remained `350b7f9d0e052c48ed076aeb4efc5e39fac3314a0ce41acc03d4624c5c0dd548`.
+
+The original game's corrupted UI produced 14 decoded selected states. One
+record was absent from the UDP log and recovered by listing only the capture
+directory after termination; its epoch/header were checked independently.
+All selected states had blending disabled and matching used/expected texture
+masks. Creation hashes matched previously captured GXP inputs. Twelve states
+selected fragment programs with `FRAGCOLOR_USED`: these require previous
+framebuffer color. The current all-false converter feature configuration
+initializes that color to zero (`spirv_recompiler.cpp`, `create_fragment_inputs`).
+This establishes a missing rendering capability, not a verified complete
+explanation or fix for the observed scene. Slot 15 in these captures is a tiny
+clip texture, not the framebuffer.
+
+The pinned UAM compiler does not implement fragment interlock: its GLSL-to-TGSI
+visitor rejects the interlock intrinsics and its fragment header explicitly
+sets the interlock layout to zero. Merely enabling that translator feature is
+therefore insufficient. A framebuffer-read backend must also preserve ordering
+between overlapping primitives, and requires an owned overlapping-primitive
+pixel regression before making game-rendering claims. No blend override was
+added. Both temporary capture flags were restored and HOME observed after the
+original-game run.
