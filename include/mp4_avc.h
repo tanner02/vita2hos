@@ -22,6 +22,19 @@ Mp4SampleResult mp4_avc_config(const Mp4Reader *reader,const Mp4Box *description
  * output and written remain unchanged. No allocation or parameter injection. */
 Mp4SampleResult mp4_avc_annexb(const void *input,size_t input_size,unsigned length_size,
                               void *output,size_t capacity,size_t *written);
+typedef struct {
+    uint32_t coded_width,coded_height,width,height,max_ref_frames;
+    uint32_t sar_num,sar_den,num_units_in_tick,time_scale;
+    uint32_t num_reorder_frames,max_dec_frame_buffering,vui_byte;
+    uint8_t vui_bit;
+    uint8_t profile,compatibility,level,id,chroma_format,bit_depth_luma,bit_depth_chroma;
+    bool frame_mbs_only,vui_present,aspect_present,timing_present,fixed_frame_rate,bitstream_restriction;
+} Mp4AvcSps;
+/* Bounded SPS metadata, not decoder/profile support or complete stream
+ * validation. Reads an EBSP SPS NAL without an Annex B prefix. Inferred DPB,
+ * reorder and aspect values are not invented when their flags are absent.
+ * Output is unchanged on failure. At most 1 MiB and bounded syntax loops. */
+Mp4SampleResult mp4_avc_sps(const void *nal,size_t size,Mp4AvcSps *out);
 /* Serialize validated avcC SPS/PPS records for the provider's first unit:
  * three-byte start code for the first parameter NAL, four for the rest.
  * Size query and failure atomicity match mp4_avc_annexb. SPS extensions with

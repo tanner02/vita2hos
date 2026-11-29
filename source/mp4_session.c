@@ -121,6 +121,11 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *s)
 {
     return s && !s->busy && !s->closed && s->prepared?&s->movie:NULL;
 }
+bool mp4_session_sample_count(const Mp4Session *s,uint32_t track,uint32_t *out)
+{
+    if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
+    *out=s->samples[track].sample_count;return true;
+}
 Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;

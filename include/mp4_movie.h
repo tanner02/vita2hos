@@ -5,6 +5,7 @@
 #define MP4_MAX_TRACKS 32
 typedef struct {
     uint32_t id, flags, handler, timescale;
+    uint16_t language; /* raw ISO packed mdhd language, not a host locale */
     uint32_t width_fixed, height_fixed; /* 16.16, not codec dimensions */
     uint64_t movie_duration, media_duration;
     bool movie_duration_unknown, media_duration_unknown;

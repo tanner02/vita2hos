@@ -45,6 +45,7 @@ Mp4SessionResult mp4_session_prepare(Mp4Session *session);
 /* Convenience transaction: connect+prepare, closing on preparation failure. */
 Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacement *file,
                                  const Mp4Allocator *allocator,Mp4Session **out);
+bool mp4_session_sample_count(const Mp4Session *session,uint32_t track,uint32_t *out);
 const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until close */
 /* One raw indexed sample of the selected track. No Annex B conversion,
  * edit-list application, timestamp rescaling or codec support is implied.

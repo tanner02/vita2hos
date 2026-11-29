@@ -11,6 +11,7 @@
 #include "module.h"
 #include "media_probe.h"
 #include "guest_memory.h"
+#include "mp4_bits.h"
 #include "modules/SceMp4.h"
 
 #define MP4_FILES 16
@@ -220,6 +221,186 @@ static bool codec_for(Mp4File *f,uint32_t track,uint32_t description,Mp4CodecVie
     mp4_codec_config_release(&f->codec[track]);f->codec[track]=config;
     if(!same)f->bootstrap[track]=true;
     *view=current;return true;
+}
+static uint8_t raised_level(uint8_t level)
+{
+    if((level>=10 && level<=12) || level==20 || level==21)return (uint8_t)(level+1);
+    if(level==13)return 20;
+    if(level==22)return 30;
+    if(level==30 || level==31)return 32;
+    if(level==32)return 40;
+    return level;
+}
+static uint32_t level_dpb(uint8_t level)
+{
+    switch(level) {
+    case 10:return 396;case 11:return 900;
+    case 12:case 13:case 20:return 2376;
+    case 21:return 4752;case 22:case 30:return 8100;
+    case 31:return 18000;case 32:return 20480;
+    case 40:case 41:return 32768;case 42:return 34816;
+    case 50:return 110400;case 51:return 184320;
+    default:return 0;
+    }
+}
+static void video_limits(const Mp4AvcSps *sps,uint32_t signaled,uint32_t *level,uint32_t *buffering)
+{
+    uint64_t maps=(uint64_t)(sps->coded_width/16)*(sps->coded_height/(sps->frame_mbs_only?16:32));
+    uint32_t inferred=maps?(uint32_t)(level_dpb(sps->level)/maps):0;
+    if(inferred>15)inferred=15;
+    uint8_t result=sps->level;
+    uint32_t count=inferred;
+    if(!signaled) {
+        if(count<sps->max_ref_frames) {count=sps->max_ref_frames;result=raised_level(result);}
+    } else if(signaled<=inferred) {
+        count=signaled;if(signaled<inferred)result=raised_level(result);
+    }
+    if(count==1)result=raised_level(result);
+    *level=result;*buffering=count;
+}
+static bool metadata_skip(Mp4Bits *bits,unsigned count)
+{
+    uint32_t ignored;
+    while(count) {unsigned n=count>32?32:count;if(!mp4_bits_read(bits,n,&ignored))return false;count-=n;}
+    return true;
+}
+static bool metadata_hrd(Mp4Bits *bits)
+{
+    uint32_t count,value;
+    if(!mp4_bits_ue(bits,&count) || count>31 || !metadata_skip(bits,8))return false;
+    for(uint32_t i=0;i<=count;++i)
+        if(!mp4_bits_ue(bits,&value) || !mp4_bits_ue(bits,&value) || !metadata_skip(bits,1))return false;
+    return metadata_skip(bits,20);
+}
+/* Compatibility projection only: the provider's VUI reader consumes raw EBSP,
+ * uses integral ratios for table IDs, and skips eight raw timing bytes before
+ * two one-byte reads when aspect_idc is nonzero. The standard SPS parser stays
+ * independent. Truncated legacy reads leave safe default fields, never read
+ * beyond this SPS into the next parameter set or unrelated allocator memory. */
+static void metadata_vui(const uint8_t *nal,size_t size,const Mp4AvcSps *sps,uint64_t *aspect,uint32_t *buffering)
+{
+    *aspect=0;*buffering=0;
+    if(!sps->vui_present || sps->vui_byte>=size)return;
+    Mp4Bits bits={.data=nal,.size=size,.position=sps->vui_byte};uint32_t flag,value,idc=0;
+    if(!metadata_skip(&bits,sps->vui_bit))return;
+#define META_R(n,v) do {uint32_t item;if(!mp4_bits_read(&bits,(n),&item))return;(v)=item;}while(0)
+#define META_E(v) do {uint32_t item;if(!mp4_bits_ue(&bits,&item) || item>255)return;(v)=item;}while(0)
+    META_R(1,flag);
+    if(flag) {
+        META_R(8,idc);
+        if(idc==255) {
+            uint32_t width,height;META_R(16,width);META_R(16,height);
+            if(height) {volatile float ratio=(float)width/(float)height;volatile float scaled=ratio*1000000.0f;*aspect=(uint64_t)scaled;}
+        } else if(idc<=16) {
+            static const uint8_t integral_ratios[17]={1,1,1,0,1,1,2,1,2,2,1,1,1,1,1,1,2};
+            *aspect=(uint64_t)integral_ratios[idc]*1000000;
+        }
+    }
+    META_R(1,flag);if(flag && !metadata_skip(&bits,1))return;
+    META_R(1,flag);
+    if(flag) {if(!metadata_skip(&bits,4))return;META_R(1,flag);if(flag && !metadata_skip(&bits,24))return;}
+    META_R(1,flag);if(flag) {META_E(value);META_E(value);}
+    META_R(1,flag);
+    if(flag) {
+        if(!metadata_skip(&bits,idc?80:64) || !metadata_skip(&bits,1))return;
+    }
+    uint32_t nal_hrd,vcl_hrd;META_R(1,nal_hrd);if(nal_hrd && !metadata_hrd(&bits))return;
+    META_R(1,vcl_hrd);if(vcl_hrd && !metadata_hrd(&bits))return;
+    if((nal_hrd || vcl_hrd) && !metadata_skip(&bits,1))return;
+    if(!metadata_skip(&bits,1))return;
+    META_R(1,flag);
+    if(flag) {
+        if(!metadata_skip(&bits,1))return;
+        for(unsigned i=0;i<6;++i) {META_E(value);}
+        *buffering=value;
+    }
+#undef META_R
+#undef META_E
+}
+static void metadata_word(unsigned char *record,unsigned at,uint32_t value) {memcpy(record+at,&value,4);}
+static int stream_info(Mp4File *f,uint32_t index,unsigned char *record,bool named)
+{
+    const Mp4Movie *movie=mp4_session_movie(f->session);if(!movie || index>=movie->track_count)return -1;
+    Mp4Sample sample;Mp4SessionResult peek;
+    if(f->pending[index]) {Mp4PacketView packet;if(!mp4_packet_view(f->pending[index],&packet))return -1;sample=packet.sample;peek=MP4_SESSION_OK;}
+    else peek=mp4_session_peek(f->session,index,&sample);
+    if(peek!=MP4_SESSION_OK && peek!=MP4_SESSION_END)return -1;
+    Mp4CodecView codec,cached;uint32_t description=peek==MP4_SESSION_OK?sample.description_index:1;
+    if(peek==MP4_SESSION_END && f->codec[index] && mp4_codec_config_view(f->codec[index],&cached))description=cached.description_index;
+    if(!codec_for(f,index,description,&codec))return -1;
+    if(codec.kind==MP4_CODEC_AVC) {
+        const uint8_t *data=codec.data;
+        if(codec.size<8 || !(data[5]&31))return -1;
+        uint32_t length=(uint32_t)data[6]<<8|data[7];Mp4AvcSps sps;
+        if(length>codec.size-8 || mp4_avc_sps(data+8,length,&sps)!=MP4_SAMPLE_OK)return -1;
+        uint32_t count,level,buffering;uint64_t movie_ticks,interval;
+        if(!mp4_session_sample_count(f->session,index,&count) || !count || movie->duration_unknown ||
+           !mp4_time_rescale_u64(movie->duration,movie->timescale,10000,MP4_TIME_FLOOR,&movie_ticks))return -1;
+        uint64_t aspect;uint32_t legacy_buffering;metadata_vui(data+8,length,&sps,&aspect,&legacy_buffering);
+        interval=movie_ticks/count;video_limits(&sps,legacy_buffering,&level,&buffering);
+        metadata_word(record,0,0);metadata_word(record,4,1);
+        metadata_word(record,8,codec.metadata.avc.width);metadata_word(record,12,codec.metadata.avc.height);
+        metadata_word(record,16,sps.profile);metadata_word(record,20,level);
+        metadata_word(record,24,sps.max_ref_frames);metadata_word(record,28,buffering);metadata_word(record,32,1u<<20);
+        memcpy(record+40,&interval,8);
+        if(sps.vui_present)memcpy(record+48,&aspect,8);
+        else if(named) {
+            /* The provider copies an uninitialized local in this case.
+             * Keep a deterministic undefined-aspect value instead. */
+            aspect=0;memcpy(record+48,&aspect,8);
+        }
+    } else {
+        const Mp4AudioConfig *audio=&codec.metadata.audio;
+        uint32_t rate=audio->sample_rate_fixed>>16,channels=audio->channels,bits=audio->sample_size;
+        bool decoder_fields=true;
+        if(!rate || !channels || !bits) {
+            bits=16;
+            if(!codec.size) {rate=48000;channels=2;decoder_fields=false;}
+            else {
+                if(codec.size<2)return -1;
+                static const uint32_t rates[16]={96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350,0,0,0};
+                const uint8_t *data=codec.data;rate=rates[((data[0]&7)<<1)|(data[1]>>7)];channels=(data[1]&0x7f)>>3;
+            }
+        }
+        metadata_word(record,0,1);metadata_word(record,4,2);
+        unsigned at=named?56:8;metadata_word(record,at,rate);metadata_word(record,at+4,bits);metadata_word(record,at+20,channels);
+        if(decoder_fields) {
+            metadata_word(record,at+8,audio->max_bitrate);metadata_word(record,at+12,audio->average_bitrate);
+            metadata_word(record,at+16,audio->decoder_buffer_size);
+        }
+        /* With no DSI and no container format, the provider leaves codec
+         * length/data and bitrate fields unpopulated. Do not copy stack data. */
+        if(!decoder_fields)goto language;
+    }
+    if(codec.size<256) {
+        if(named) {record[84]=(uint8_t)codec.size;if(codec.size)memcpy(record+85,codec.data,codec.size);}
+        else {uint16_t length=(uint16_t)codec.size;memcpy(record+60,&length,2);if(codec.size)memcpy(record+62,codec.data,codec.size);}
+    }
+language:
+    {
+        unsigned at=named?80:56;uint16_t language=movie->tracks[index].language;
+        record[at]=(uint8_t)(0x60+((language>>10)&31));record[at+1]=(uint8_t)(0x60+((language>>5)&31));
+        record[at+2]=(uint8_t)(0x60+(language&31));record[at+3]=0;
+    }
+    return 0;
+}
+static int get_stream_info(uint32_t handle,int32_t index,void *info,bool named)
+{
+    size_t size=named?344:320;
+    if(index<0 || !guest_memory_range(info,size,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
+    Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
+    unsigned char record[344];memcpy(record,info,size);
+    int result=stream_info(slot->file,(uint32_t)index,record,named);
+    if(!result)memcpy(info,record,size);
+    end_operation(slot);return result;
+}
+EXPORT(SceMp4,0xD5B26179,int,sceMp4_D5B26179,uint32_t handle,int32_t index,void *info)
+{
+    return get_stream_info(handle,index,info,false);
+}
+EXPORT(SceMp4,0x8BE0E3D3,int,sceMp4GetStreamInfo,uint32_t handle,int32_t index,void *info)
+{
+    return get_stream_info(handle,index,info,true);
 }
 EXPORT(SceMp4,0x609E57AD,int,sceMp4EnableStream,uint32_t handle,int32_t index,uint32_t enable)
 {

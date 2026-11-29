@@ -50,7 +50,7 @@ static void make(bool v1,unsigned count)
         size_t mdhd=begin(MP4_FOURCC('m','d','h','d'));
         media_version=used; u32(v1?0x01000000:0); dates(v1); u32(i?48000:90000);
         if(v1) u64(i?UINT64_MAX:UINT64_C(0x200000007)); else u32(i?UINT32_MAX:270000);
-        u32(0); finish(mdhd);
+        u32((i?0x2a0e:0x15c7)<<16); finish(mdhd); /* jpn / eng */
         finish(mdia); finish(trak);
     }
     finish(moov);
@@ -86,6 +86,7 @@ int main(int argc,char **argv)
         assert(out.duration==(v1?UINT64_C(0x100000005):3000));
         assert(out.tracks[0].id==1 && out.tracks[0].flags==3);
         assert(out.tracks[0].timescale==90000 && out.tracks[1].timescale==48000);
+        assert(out.tracks[0].language==0x15c7 && out.tracks[1].language==0x2a0e);
         assert(out.tracks[0].handler==MP4_FOURCC('v','i','d','e'));
         assert(out.tracks[1].handler==MP4_FOURCC('s','o','u','n'));
         assert(out.tracks[0].width_fixed==960u<<16 && out.tracks[0].height_fixed==544u<<16);

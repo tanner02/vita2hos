@@ -30,12 +30,13 @@ static Mp4MovieResult header(const Mp4Reader *r,const Mp4Box *b,uint8_t *data,
     return MP4_MOVIE_OK;
 }
 static Mp4MovieResult timing(const Mp4Reader *r,const Mp4Box *b,bool movie,
-                             uint32_t *scale,uint64_t *duration,bool *unknown)
+                             uint32_t *scale,uint64_t *duration,bool *unknown,uint16_t *language)
 {
     uint8_t data[112];
     Mp4MovieResult result=header(r,b,data,movie?100:24,movie?112:36);
     if (result!=MP4_MOVIE_OK) return result;
     unsigned offset=data[0]?20:12;
+    if(language) {unsigned at=data[0]?32:20;*language=(uint16_t)((unsigned)data[at]<<8|data[at+1]);}
     *scale=word(data+offset);
     *duration=data[0]?longword(data+offset+4):word(data+offset+4);
     *unknown=*duration==(data[0]?UINT64_MAX:UINT32_MAX);
@@ -52,7 +53,7 @@ static Mp4MovieResult media(const Mp4Reader *r,const Mp4Box *parent,Mp4Track *t,
         if (b.type==MP4_FOURCC('m','d','h','d')) {
             if (seen&1) return MP4_MOVIE_INVALID;
             seen|=1;
-            result=timing(r,&b,false,&t->timescale,&t->media_duration,&t->media_duration_unknown);
+            result=timing(r,&b,false,&t->timescale,&t->media_duration,&t->media_duration_unknown,&t->language);
         } else if (b.type==MP4_FOURCC('h','d','l','r')) {
             if (seen&2) return MP4_MOVIE_INVALID;
             seen|=2;
@@ -103,7 +104,7 @@ static Mp4MovieResult movie(const Mp4Reader *r,const Mp4Box *parent,Mp4Movie *m,
         if (b.type==MP4_FOURCC('m','v','h','d')) {
             if (seen) return MP4_MOVIE_INVALID;
             seen=true;
-            result=timing(r,&b,true,&m->timescale,&m->duration,&m->duration_unknown);
+            result=timing(r,&b,true,&m->timescale,&m->duration,&m->duration_unknown,NULL);
         } else if (b.type==MP4_FOURCC('t','r','a','k')) {
             if (m->track_count==MP4_MAX_TRACKS) return MP4_MOVIE_LIMIT;
             Mp4Track *t=&m->tracks[m->track_count];

@@ -11,6 +11,10 @@ int sceMp4CloseFile(uint32_t handle);
 /* Parses metadata/sample tables after Open; duration uses 1/10000-second ticks.
  * This is container preparation, not codec playback or module availability. */
 int sceMp4StartFileStreaming(uint32_t handle,uint32_t *stream_count,uint64_t *duration);
+/* Compact (d5b26179) and named (8be0e3d3) layouts are distinct. Both retain
+ * caller bytes outside populated fields; capacities are 320 and 344 bytes. */
+int sceMp4_D5B26179(uint32_t handle,int32_t index,void *info);
+int sceMp4GetStreamInfo(uint32_t handle,int32_t index,void *info);
 /* Stream enable consumes its low byte. Reset restarts enabled streams only.
  * Unit is the fixed 52-byte guest record; its 32-bit data/capacity prefix may
  * supply writable storage. HLE-allocated unit storage expires at Close. */

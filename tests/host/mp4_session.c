@@ -43,6 +43,7 @@ static void recurse(File *f)
     Mp4Sample next;assert(mp4_session_peek(*f->owner,0,&next)==MP4_SESSION_BUSY);
     Mp4Packet *p=NULL;assert(mp4_session_read(*f->owner,0,&p)==MP4_SESSION_BUSY && !p);
     assert(!mp4_session_movie(*f->owner));
+    uint32_t count=123;assert(!mp4_session_sample_count(*f->owner,0,&count) && count==123);
     Mp4Timeline timeline;assert(mp4_session_timeline(*f->owner,0,&timeline)==MP4_SESSION_BUSY);
     Mp4Sample preview;assert(mp4_session_seek_dts(*f->owner,0,0,false,&preview)==MP4_SESSION_BUSY);
     Mp4CodecConfig *config=NULL;assert(mp4_session_codec_config(*f->owner,0,1,&config)==MP4_SESSION_BUSY && !config);
@@ -91,6 +92,7 @@ static void deferred_tests(void)
     Mp4Allocator a={&m,memory_allocate,memory_free};
     assert(mp4_session_connect("owned",&io,&a,&s)==MP4_SESSION_OK);
     assert(s && f.opens==1 && !f.reads && !f.closes && !mp4_session_movie(s));
+    uint32_t count=123;assert(!mp4_session_sample_count(s,0,&count) && count==123);
     Mp4Packet *p=NULL;Mp4Sample sample;Mp4Timeline timeline;Mp4CodecConfig *config=NULL;
     assert(mp4_session_read(s,0,&p)==MP4_SESSION_INVALID && !p);
     assert(mp4_session_reset(s,0)==MP4_SESSION_INVALID);
@@ -102,6 +104,8 @@ static void deferred_tests(void)
     assert(mp4_session_prepare(s)==MP4_SESSION_IO_ERROR && !mp4_session_movie(s) && !f.closes);
     f.fail_all=false;f.recursive=true;f.owner=&s;
     assert(mp4_session_prepare(s)==MP4_SESSION_OK && mp4_session_movie(s)->track_count==1);
+    assert(mp4_session_sample_count(s,0,&count) && count==2);
+    assert(!mp4_session_sample_count(s,1,&count) && count==2 && !mp4_session_sample_count(s,0,NULL));
     f.recursive=false;
     Mp4Sample again;assert(mp4_session_peek(s,0,&sample)==MP4_SESSION_OK && mp4_session_peek(s,0,&again)==MP4_SESSION_OK);
     assert(sample.offset==again.offset && sample.dts==0);

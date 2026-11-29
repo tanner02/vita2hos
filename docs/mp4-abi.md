@@ -450,6 +450,62 @@ duration and resets its cached table state. This has not been attributed to
 real-worker or hardware behavior and is not claimed as full Reset conformance.
 Extreme/malformed timing, stream filtering, edit semantics, reader scheduling,
 metadata variants, reference reads, JumpPTS and private options still require
-integration/verification. Both stream-info exports remain unimplemented;
+further verification. Both stream-info exports below are implemented;
 normal MP4 module availability stays gated. No new Switch run or gameplay
 performance claim follows from these host/ARM comparisons.
+
+
+## Shared stream metadata exports
+
+`d5b26179(handle, index, info)` uses a 320-byte compact record;
+`8be0e3d3` / GetStreamInfo uses a distinct 344-byte record. Both require
+prepared metadata and a complete readable/writable output mapping. Failures
+leave output untouched; queries neither enable nor consume a stream. Callback
+reentry cannot close the active file. Unpopulated caller bytes are preserved.
+
+Offsets here are hexadecimal. Common type/codec words are at `00/04`
+(video 0/AVC 1, audio 1/MPEG4 audio 2). Video words at `08..20` are sample-entry
+width/height, SPS profile, reported level, reference count, reported buffering
+and a 1 MiB read hint. `24` is preserved. The 64-bit interval at `28` is
+floor(movie duration in 10000 ticks / sample count); `30` is the private
+aspect value scaled by 1000000. Audio rate, sample bits, maximum/average
+bitrate, decoder buffer size and channel count occupy `08..1c` in compact
+records, `38..4c` in named records. Compact language text is at `38..3b`,
+16-bit config length at `3c`, raw config bytes at `3e`. Named language is at
+`50..53`, one-byte length at `54`, config bytes at `55`. Config lengths of
+256 or greater leave length/data untouched. Language expands the three raw
+mdhd five-bit values plus 0x60, then NUL; zero produces three backticks.
+Both mdhd versions are supported.
+
+Audio uses nonzero container rate/channels/sample bits first. If any is
+missing, sample bits become 16 and the first two DSI bytes supply the raw
+frequency index and channel field. This is not full ASC decoding: explicit
+frequency and extension object types are not reinterpreted. Missing DSI uses
+48000 Hz/stereo and leaves bitrate/config fields untouched. Truncated DSI
+fails safely rather than reading outside the descriptor.
+
+The bounded shared SPS reader independently parses EBSP escapes, scaling
+lists, cropping, VUI aspect/timing, HRD and restrictions. Standard geometry,
+level and aspect match ffprobe on nine owned clips. Provider metadata applies
+separate legacy conventions: inferred DPB cap 15, reported level adjustment,
+integer-truncated table aspect ratios, and a raw-EBSP timing skip dependent
+on aspect id. These stay at the guest ABI boundary and do not change standard
+SPS fields or decoder support. Legacy reads stay bounded to the SPS. Absent
+VUI preserves compact aspect bytes; named aspect is defined zero because the
+provider copies an uninitialized local. No stack contents are reproduced.
+
+Bounded execution of the actual provider against 87 owned metadata cases
+matches complete records on host and ARM, apart from that documented undefined
+named aspect field. Cases cover container/DSI priority and fallback, frequency
+and channel variations, level changes, NAL length variants, absent VUI and two
+genuine SAR clips. Config mutations test metadata, not playable media. The
+execution model retains the demux/allocator/mutex limits described above.
+Relevant REA evidence includes
+`ev_23cdf8d15a0e919b4b4948e9e22cde9e538188cef7ef6231356185fcafd72301`,
+`ev_41d1b52c7e434081cb0c0c3c1a953e3d1c578e820b496975301937f2887e3a41`
+and `ev_aea09c8c97ef477c569b0fcb61ff47d19137d4adeb7c0f7d03786cdc57783ba0`.
+Fifteen of 21 exports have implementations, including three verified constant
+failures. Reference variants, global JumpPTS and three controls remain absent.
+Stream filtering, multiple descriptions, malformed/extreme metadata, real
+worker scheduling and playback need further validation. The normal gate stays
+closed. These checks establish neither Switch playback nor frame rate.

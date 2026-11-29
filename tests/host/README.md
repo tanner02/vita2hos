@@ -745,3 +745,11 @@ handle with the seven-word signature and untouched guards. Valid-path Open/Close
 behavior is tested separately. The SDK caller checks only for zero, so generic
 negative errors must never be returned as failed-open handles. Remaining MP4
 streaming/layout/time contracts are recorded in the ABI evidence document.
+
+The MP4 SPS fixture independently writes baseline/high-profile syntax, scaling
+lists, HRD and escaped bytes, checks crop/SAR/timing fields, and rejects every
+byte truncation without partial output. Metadata export tests cover both
+layouts, container/DSI priority, language expansion, partial mappings, callback
+reentry, untouched gaps and non-consuming queries. The movie fixture checks
+packed language in both mdhd versions. Provider and ffprobe crosschecks are
+separate private validation; neither establishes Switch playback or frame rate.

@@ -1,4 +1,5 @@
 #include "mp4_avc.h"
+#include "mp4_bits.h"
 #include <string.h>
 
 static uint16_t avc16(const uint8_t *p) { return (uint16_t)((unsigned)p[0]<<8|p[1]); }
@@ -23,7 +24,7 @@ static Mp4SampleResult parameters(const Mp4Reader *r,const Mp4Box *b,uint64_t *p
 static bool extended_profile(unsigned profile)
 {
     switch(profile) {
-    case 100:case 110:case 122:case 144:case 44:case 83:case 86:
+    case 100:case 110:case 122:case 144:case 244:case 44:case 83:case 86:
     case 118:case 128:case 138:case 139:case 134:case 135:return true;
     default:return false;
     }
@@ -142,4 +143,118 @@ Mp4SampleResult mp4_avc_parameter_prefix(const void *avcc,size_t size,void *outp
         if(!group)count=src[p++];
     }
     *written=q;return MP4_SAMPLE_OK;
+}
+
+static bool sps_scaling(Mp4Bits *bits,unsigned count)
+{
+    int last=8,next=8;
+    for(unsigned i=0;i<count;++i) {
+        if(next) {
+            int32_t delta;if(!mp4_bits_se(bits,&delta) || delta<-128 || delta>127)return false;
+            next=(last+delta+256)%256;
+        }
+        if(next)last=next;
+    }
+    return true;
+}
+static bool sps_hrd(Mp4Bits *bits)
+{
+    uint32_t count,ignored;
+    if(!mp4_bits_ue(bits,&count) || count>31 || !mp4_bits_read(bits,8,&ignored))return false;
+    for(uint32_t i=0;i<=count;++i)
+        if(!mp4_bits_ue(bits,&ignored) || !mp4_bits_ue(bits,&ignored) || !mp4_bits_read(bits,1,&ignored))return false;
+    return mp4_bits_read(bits,20,&ignored);
+}
+Mp4SampleResult mp4_avc_sps(const void *nal,size_t size,Mp4AvcSps *out)
+{
+    if(!nal || !out || size<2)return MP4_SAMPLE_INVALID;
+    if(size>(1u<<20))return MP4_SAMPLE_LIMIT;
+    const uint8_t *data=nal;
+    if((data[0]&0x80) || (data[0]&31)!=7 || !(data[0]&0x60))return MP4_SAMPLE_INVALID;
+    Mp4Bits bits={.data=data+1,.size=size-1,.escaped=true};
+    Mp4AvcSps info={.chroma_format=1,.bit_depth_luma=8,.bit_depth_chroma=8};
+    uint32_t value,flag,order,width,height,separate=0;int32_t signed_value;
+#define SPS_U(n,v) do {uint32_t item;if(!mp4_bits_read(&bits,(n),&item))return MP4_SAMPLE_INVALID;(v)=item;}while(0)
+#define SPS_E(v) do {uint32_t item;if(!mp4_bits_ue(&bits,&item))return MP4_SAMPLE_INVALID;(v)=item;}while(0)
+    SPS_U(8,info.profile);SPS_U(8,info.compatibility);SPS_U(8,info.level);SPS_E(value);
+    if(value>31 || (info.compatibility&3))return MP4_SAMPLE_INVALID;
+    info.id=(uint8_t)value;
+    if(extended_profile(info.profile)) {
+        SPS_E(value);if(value>3)return MP4_SAMPLE_INVALID;info.chroma_format=(uint8_t)value;
+        if(value==3)SPS_U(1,separate);
+        SPS_E(value);if(value>6)return MP4_SAMPLE_UNSUPPORTED;info.bit_depth_luma=(uint8_t)(8+value);
+        SPS_E(value);if(value>6)return MP4_SAMPLE_UNSUPPORTED;info.bit_depth_chroma=(uint8_t)(8+value);
+        SPS_U(1,value);SPS_U(1,flag);
+        if(flag)for(unsigned i=0;i<(info.chroma_format==3?12u:8u);++i) {
+            SPS_U(1,value);if(value && !sps_scaling(&bits,i<6?16:64))return MP4_SAMPLE_INVALID;
+        }
+    }
+    SPS_E(value);if(value>12)return MP4_SAMPLE_INVALID;
+    SPS_E(order);if(order>2)return MP4_SAMPLE_INVALID;
+    if(!order) {SPS_E(value);if(value>12)return MP4_SAMPLE_INVALID;}
+    else if(order==1) {
+        SPS_U(1,value);
+        if(!mp4_bits_se(&bits,&signed_value) || !mp4_bits_se(&bits,&signed_value))return MP4_SAMPLE_INVALID;
+        SPS_E(value);if(value>255)return MP4_SAMPLE_LIMIT;
+        for(uint32_t i=0;i<value;++i)if(!mp4_bits_se(&bits,&signed_value))return MP4_SAMPLE_INVALID;
+    }
+    SPS_E(info.max_ref_frames);if(info.max_ref_frames>16)return MP4_SAMPLE_UNSUPPORTED;
+    SPS_U(1,value);SPS_E(width);SPS_E(height);SPS_U(1,info.frame_mbs_only);
+    if(!info.frame_mbs_only)SPS_U(1,value);
+    uint64_t wide=((uint64_t)width+1)*16,high=((uint64_t)height+1)*16*(info.frame_mbs_only?1:2);
+    if(wide>UINT32_MAX || high>UINT32_MAX)return MP4_SAMPLE_LIMIT;
+    info.coded_width=info.width=(uint32_t)wide;info.coded_height=info.height=(uint32_t)high;
+    SPS_U(1,value);SPS_U(1,flag);
+    if(flag) {
+        uint32_t left,right,top,bottom;SPS_E(left);SPS_E(right);SPS_E(top);SPS_E(bottom);
+        uint32_t chroma=separate?0:info.chroma_format;
+        unsigned x=chroma==1 || chroma==2?2:1;
+        unsigned y=(chroma==1?2u:1u)*(info.frame_mbs_only?1u:2u);
+        uint64_t horizontal=((uint64_t)left+right)*x,vertical=((uint64_t)top+bottom)*y;
+        if(horizontal>=wide || vertical>=high)return MP4_SAMPLE_INVALID;
+        info.width-=(uint32_t)horizontal;info.height-=(uint32_t)vertical;
+    }
+    SPS_U(1,info.vui_present);
+    if(info.vui_present) {
+        info.vui_byte=(uint32_t)(bits.position+(bits.left?0:1));info.vui_bit=bits.left?(uint8_t)(8-bits.left):0;
+        SPS_U(1,info.aspect_present);
+        if(info.aspect_present) {
+            static const uint16_t ratios[17][2]={{0,0},{1,1},{12,11},{10,11},{16,11},{40,33},{24,11},{20,11},
+                {32,11},{80,33},{18,11},{15,11},{64,33},{160,99},{4,3},{3,2},{2,1}};
+            SPS_U(8,value);
+            if(value==255) {
+                SPS_U(16,info.sar_num);SPS_U(16,info.sar_den);
+                if(!info.sar_num || !info.sar_den)return MP4_SAMPLE_INVALID;
+            } else {
+                if(value>16)return MP4_SAMPLE_UNSUPPORTED;
+                info.sar_num=ratios[value][0];info.sar_den=ratios[value][1];
+            }
+        }
+        SPS_U(1,flag);if(flag)SPS_U(1,value);
+        SPS_U(1,flag);
+        if(flag) {SPS_U(4,value);SPS_U(1,flag);if(flag) {SPS_U(24,value);}}
+        SPS_U(1,flag);if(flag) {SPS_E(value);if(value>5)return MP4_SAMPLE_INVALID;SPS_E(value);if(value>5)return MP4_SAMPLE_INVALID;}
+        SPS_U(1,info.timing_present);
+        if(info.timing_present) {
+            SPS_U(32,info.num_units_in_tick);SPS_U(32,info.time_scale);SPS_U(1,info.fixed_frame_rate);
+            if(!info.num_units_in_tick || !info.time_scale)return MP4_SAMPLE_INVALID;
+        }
+        uint32_t nal_hrd,vcl_hrd;SPS_U(1,nal_hrd);if(nal_hrd && !sps_hrd(&bits))return MP4_SAMPLE_INVALID;
+        SPS_U(1,vcl_hrd);if(vcl_hrd && !sps_hrd(&bits))return MP4_SAMPLE_INVALID;
+        if(nal_hrd || vcl_hrd)SPS_U(1,value);
+        SPS_U(1,value);SPS_U(1,info.bitstream_restriction);
+        if(info.bitstream_restriction) {
+            SPS_U(1,value);
+            for(unsigned i=0;i<4;++i) {SPS_E(value);if(value>16)return MP4_SAMPLE_INVALID;}
+            SPS_E(info.num_reorder_frames);SPS_E(info.max_dec_frame_buffering);
+            if(info.max_dec_frame_buffering>16 || info.num_reorder_frames>info.max_dec_frame_buffering ||
+               info.max_ref_frames>info.max_dec_frame_buffering)return MP4_SAMPLE_INVALID;
+        }
+    }
+    SPS_U(1,value);if(value!=1)return MP4_SAMPLE_INVALID;
+    while(bits.left) {SPS_U(1,value);if(value)return MP4_SAMPLE_INVALID;}
+    if(bits.position!=bits.size)return MP4_SAMPLE_INVALID;
+    *out=info;return MP4_SAMPLE_OK;
+#undef SPS_U
+#undef SPS_E
 }
