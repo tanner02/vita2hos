@@ -47,6 +47,7 @@ Mp4SessionResult mp4_session_open(const char *path,const SceAvPlayerFileReplacem
                                  const Mp4Allocator *allocator,Mp4Session **out);
 bool mp4_session_sample_count(const Mp4Session *session,uint32_t track,uint32_t *out);
 bool mp4_session_sample_index(const Mp4Session *session,uint32_t track,uint32_t *out);
+bool mp4_session_has_sync_table(const Mp4Session *session,uint32_t track,bool *out);
 const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until close */
 /* One raw indexed sample of the selected track. No Annex B conversion,
  * edit-list application, timestamp rescaling or codec support is implied.
@@ -56,6 +57,10 @@ const Mp4Movie *mp4_session_movie(const Mp4Session *session); /* borrowed until 
  * previews cache their table work through retries, until read/reset/seek. */
 Mp4SessionResult mp4_session_peek(Mp4Session *session,uint32_t track,Mp4Sample *out);
 Mp4SessionResult mp4_session_read(Mp4Session *session,uint32_t track,Mp4Packet **out);
+/* Read an indexed packet lease without changing any cursor or preview cache.
+ * Same allocation/lifetime limits and callback BUSY rule as consuming read. */
+Mp4SessionResult mp4_session_read_index(Mp4Session *session,uint32_t track,uint32_t index,Mp4Packet **out);
+Mp4SessionResult mp4_session_index_dts(Mp4Session *session,uint32_t track,uint64_t target,uint32_t *out);
 Mp4SessionResult mp4_session_reset(Mp4Session *session,uint32_t track);
 Mp4SessionResult mp4_session_find_sync(Mp4Session *session,uint32_t track,uint32_t index,
                                       Mp4SyncDirection direction,uint32_t *out);

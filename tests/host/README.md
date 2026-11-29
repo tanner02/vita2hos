@@ -761,3 +761,13 @@ Every metadata-read failure must preserve outputs. Multi-track transaction
 tests use real two/32-track structural metadata, exercise callback reentry and
 request-array mutation, preserve both cursors and cached previews on every
 injected I/O failure, and retain held packet data after reposition and close.
+
+MP4 reference-export fixtures use original structural configuration and dummy
+NAL payloads, not playable codec media. They check dispatcher NIDs, keyframe
+selection, sample-zero prefix repetition, non-consuming cursors, last-enabled
+video, pending ordinary-retry replacement, and guard bytes. Every I/O failure
+in both one- and two-track reference operations must preserve caller records,
+cursors, cached previews, last output and buffer budget. Allocation/range
+failures and callback close attempts are also covered. Indexed packet leases
+preserve cursor/cache state through failures and retain data after Close;
+the shared 64-object limit is checked without consuming a sample.

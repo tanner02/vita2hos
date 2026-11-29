@@ -21,6 +21,10 @@ int sceMp4GetStreamInfo(uint32_t handle,int32_t index,void *info);
 int sceMp4EnableStream(uint32_t handle,int32_t index,uint32_t enable);
 int sceMp4Reset(uint32_t handle);
 int sceMp4GetNextUnit(uint32_t handle,void *unit);
+/* Reference variants select the last enabled video, reposition companion
+ * tracks and return the listed keyframe without consuming its cursor. */
+int sceMp4GetNextUnit2Ref(uint32_t handle,void *unit);
+int sceMp4GetNextUnit3Ref(uint32_t handle,void *unit);
 int sceMp4GetNextUnitData(uint32_t handle,void *destination);
 /* Observed provider operation: clear the first 12 record bytes. The handle
  * is ignored, including after CloseFile; no allocation is freed here. */

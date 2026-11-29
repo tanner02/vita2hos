@@ -504,8 +504,8 @@ Relevant REA evidence includes
 `ev_23cdf8d15a0e919b4b4948e9e22cde9e538188cef7ef6231356185fcafd72301`,
 `ev_41d1b52c7e434081cb0c0c3c1a953e3d1c578e820b496975301937f2887e3a41`
 and `ev_aea09c8c97ef477c569b0fcb61ff47d19137d4adeb7c0f7d03786cdc57783ba0`.
-Fifteen of 21 exports have implementations, including three verified constant
-failures. Reference variants, global JumpPTS and three controls remain absent.
+Seventeen of 21 exports have implementations, including three verified constant
+failures. Global JumpPTS and three controls remain absent.
 Stream filtering, multiple descriptions, malformed/extreme metadata, real
 worker scheduling and playback need further validation. The normal gate stays
 closed. These checks establish neither Switch playback nor frame rate.
@@ -531,8 +531,8 @@ returns BUSY. Failure injection at every metadata read checks that an error
 in a later track cannot leave an earlier track moved. Real structural two-track
 and 32-track fixtures cover the highest mask bit and a full-width EOF mask.
 
-These are internal primitives, not completed private guest reference or
-JumpPTS exports. New bounded actual-provider reference probes include missing
+These internal primitives define neither private reference-read policy nor
+the JumpPTS ABI. Reference exports are implemented separately below. New bounded actual-provider reference probes include missing
 stss, repeated keyframes, mono audio, AVC/AAC and two video tracks; none execute
 the original Open worker or kernel/device services. Observed private policy
 selects the last enabled video and also repositions disabled companion tracks.
@@ -544,3 +544,59 @@ can assign a companion index beyond its sample count after EOF through cached
 timing state. This remains a documented behavior to resolve at the guest ABI
 boundary; internal APIs never expose an out-of-range cursor. No private policy
 is silently replaced with the existing preceding-DTS seek operation.
+
+
+## Shared reference-read exports
+
+GetNextUnit2Ref (`32a15788`) selects a strictly later listed keyframe;
+GetNextUnit3Ref (`40c64dc0`) selects the previous adjacent listed keyframe,
+falling back to the first outside those adjacent pairs, including after EOF.
+Both choose the last enabled AVC stream. No enabled video returns -1; no
+qualifying reference returns 1 without changing the caller record. An absent
+sync table returns 1 for these private operations, independently of the ISO
+sample iterator's all-sync interpretation. Success returns a real converted
+unit, updates GetNextUnitData, and leaves the selected logical cursor on that
+same sample. Companion tracks reposition by the selected private PTS, including
+disabled tracks. A retained ordinary-read retry packet counts as its logical
+unconsumed position and is replaced only after successful repositioning.
+
+Indexed packet leases share the normal checked byte/object budget and lifetime
+rules, but never consume a cursor or invalidate a cached preview. The unit
+serializer stages conversions, ranges and newly allocated buffers before the
+atomic multi-track reposition. It publishes payload and caller record only
+after positioning succeeds. Failed output preparation or metadata/payload I/O
+leaves cursors, pending packets, last unit and caller record intact; staged
+buffer storage is freed. Packet/config inputs remain immutable during the
+deterministic serializer stores, and file callbacks cannot close an active call.
+
+AVC parameter prefixes are repeated for every delivery of sample zero, including
+a non-consuming reference followed by an ordinary read of zero. The first-ever
+nonzero reference receives the initial prefix; subsequent nonzero reads use the
+ordinary bootstrap state. This behavior belongs to the shared serializer.
+
+Companion alignment uses the provider's float conversion from private PTS back
+to source ticks, then a checked decode-interval index. Exact end maps to EOF;
+out-of-duration targets preserve the companion position. The modeled provider
+can instead produce an index beyond sample count after EOF through cached
+timing state. The HLE deliberately retains valid cursors and recomputes table
+indices. Variable timing/composition-run behavior and real reader-worker
+scheduling require further validation; these calls do not enable normal MP4
+availability or establish playback. Global JumpPTS and three controls remain.
+
+Relevant provider REA evidence:
+`ev_2ef8339cba905610dc4b10cbdeaf7bc9f5ddd901b8f25890dee39220a1ea1991`,
+`ev_76071dfdcf5db1e2c9f74852c15ed5476a91173e609991115bc3de43a6429fca`,
+`ev_4e469767deca0b4e5f36789a0dae161e4620f09d31db97615f3df9ce3b50786d`.
+
+Validation covers 224 sequences / 1344 steps across 14 owned fixtures on host
+and ARM. 215 sequences match the original bounded provider model exactly
+(allocation pointer/capacity excluded). Nine differ after backward/EOF timing
+history, including companion indices beyond sample count and a zero duration;
+following packet order can consequently differ. Raw discrepancies are retained,
+not classified as full provider conformance. Fresh execution of the actual
+timing helper agrees with all seven divergent alignment targets, and a fresh
+v1 reference reports the correct 15000-tick duration. Independently expanded
+ISO timing/sync tables, ffprobe packet extents, source payload bytes and a
+Python float32 projection validate all 1344 HLE steps under the checked
+stateless positioning policy. This separates modeled cache history from source
+data; it does not prove original-worker or hardware equivalence.

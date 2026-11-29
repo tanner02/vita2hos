@@ -131,6 +131,11 @@ bool mp4_session_sample_index(const Mp4Session *s,uint32_t track,uint32_t *out)
     if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
     *out=s->cursors[track].index;return true;
 }
+bool mp4_session_has_sync_table(const Mp4Session *s,uint32_t track,bool *out)
+{
+    if(!s || !out || s->busy || s->closed || !s->prepared || track>=s->movie.track_count)return false;
+    *out=s->samples[track].has_sync;return true;
+}
 Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
@@ -145,6 +150,19 @@ Mp4SessionResult mp4_session_peek(Mp4Session *s,uint32_t track,Mp4Sample *out)
     }
     s->busy=false;return result;
 }
+/* Called only with the owner operation marked busy. */
+static Mp4SessionResult packet_at(Mp4Session *s,uint32_t track,Mp4Sample sample,Mp4Packet **out)
+{
+    if(sample.size>BYTE_LIMIT || atomic_load(&s->bytes)>BYTE_LIMIT-sample.size || atomic_load(&s->packets)>=PACKET_LIMIT)return MP4_SESSION_LIMIT;
+    Mp4Packet *packet=allocate(&s->allocator,_Alignof(Mp4Packet),sizeof(*packet)+sample.size);
+    if(!packet)return MP4_SESSION_MEMORY;
+    if(!s->input.reader.read_at(s->input.reader.context,sample.offset,packet->data,sample.size)) {
+        s->allocator.deallocate(s->allocator.object,packet);return MP4_SESSION_IO_ERROR;
+    }
+    packet->owner=s;packet->sample=sample;packet->track=track;
+    atomic_fetch_add(&s->bytes,sample.size);atomic_fetch_add(&s->packets,1);atomic_fetch_add(&s->references,1);
+    *out=packet;return MP4_SESSION_OK;
+}
 Mp4SessionResult mp4_session_read(Mp4Session *s,uint32_t track,Mp4Packet **out)
 {
     if(!s || !out)return MP4_SESSION_INVALID;
@@ -156,18 +174,28 @@ Mp4SessionResult mp4_session_read(Mp4Session *s,uint32_t track,Mp4Packet **out)
     if(s->preview_mask&bit) {cursor=s->preview_cursors[track];sample=s->previews[track];result=MP4_SESSION_OK;}
     else {cursor=s->cursors[track];result=sample_result(mp4_sample_next(&s->samples[track],&cursor,&sample));}
     if(result!=MP4_SESSION_OK)goto done;
-    if(sample.size>BYTE_LIMIT || atomic_load(&s->bytes)>BYTE_LIMIT-sample.size || atomic_load(&s->packets)>=PACKET_LIMIT) {
-        result=MP4_SESSION_LIMIT;goto done;
-    }
-    Mp4Packet *packet=allocate(&s->allocator,_Alignof(Mp4Packet),sizeof(*packet)+sample.size);
-    if(!packet) {result=MP4_SESSION_MEMORY;goto done;}
-    if(!s->input.reader.read_at(s->input.reader.context,sample.offset,packet->data,sample.size)) {
-        s->allocator.deallocate(s->allocator.object,packet);result=MP4_SESSION_IO_ERROR;goto done;
-    }
-    packet->owner=s;packet->sample=sample;packet->track=track;
-    atomic_fetch_add(&s->bytes,sample.size);atomic_fetch_add(&s->packets,1);atomic_fetch_add(&s->references,1);
-    s->cursors[track]=cursor;s->preview_mask&=~bit;*out=packet;
+    result=packet_at(s,track,sample,out);
+    if(result==MP4_SESSION_OK) {s->cursors[track]=cursor;s->preview_mask&=~bit;}
 done:
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_read_index(Mp4Session *s,uint32_t track,uint32_t index,Mp4Packet **out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;Mp4SampleCursor cursor;Mp4Sample sample;
+    Mp4SessionResult result=sample_result(mp4_sample_seek_index(&s->samples[track],index,&cursor,&sample));
+    if(result==MP4_SESSION_OK)result=packet_at(s,track,sample,out);
+    s->busy=false;return result;
+}
+Mp4SessionResult mp4_session_index_dts(Mp4Session *s,uint32_t track,uint64_t target,uint32_t *out)
+{
+    if(!s || !out)return MP4_SESSION_INVALID;
+    if(s->busy)return MP4_SESSION_BUSY;
+    if(s->closed || !s->prepared || track>=s->movie.track_count)return MP4_SESSION_INVALID;
+    s->busy=true;
+    Mp4SessionResult result=sample_result(mp4_sample_index_dts(&s->samples[track],target,out));
     s->busy=false;return result;
 }
 Mp4SessionResult mp4_session_reset(Mp4Session *s,uint32_t track)

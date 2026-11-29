@@ -54,6 +54,10 @@ typedef enum {
  * same sample. END at or beyond sample_count; outputs unchanged. */
 Mp4SampleResult mp4_sample_seek_index(const Mp4Samples *samples,uint32_t index,
                                      Mp4SampleCursor *cursor,Mp4Sample *preview);
+/* Decode-interval index only, without payload or media-extent access. Exact
+ * end of decode duration returns sample_count; later times return END.
+ * This is raw DTS, not PTS, edit-list or private time-conversion policy. */
+Mp4SampleResult mp4_sample_index_dts(const Mp4Samples *samples,uint64_t target,uint32_t *out);
 /* Binary search for a sync sample relative to a zero-based index (the EOF
  * index sample_count is allowed). Absent stss means every sample is sync;
  * an explicitly empty table means none. BEFORE/AFTER are strict; AT_OR modes

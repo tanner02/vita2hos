@@ -463,6 +463,83 @@ static bool packet_ticks(int64_t value,uint32_t scale,int64_t *out)
     if(!(checked>=-9223372036854775808.0 && checked<9223372036854775808.0))return false;
     *out=(int64_t)converted;return true;
 }
+typedef struct {
+    Mp4PacketView packet;Mp4CodecView codec;
+    Mp4UnitBuffer *buffer;
+    void *data;uint32_t capacity,needed;
+    size_t prefix,payload;bool avc;
+} Mp4PreparedUnit;
+static void discard_unit(Mp4File *f,Mp4PreparedUnit *p)
+{
+    if(p->buffer) {guest_deallocate(f,p->buffer->data);free(p->buffer);p->buffer=NULL;}
+}
+static bool sample_times(Mp4Sample sample,uint32_t scale,int64_t *pts,int64_t *dts,int64_t *duration)
+{
+    int64_t composition;
+    if(sample.dts>INT64_MAX || sample.pts<INT64_MIN+(int64_t)sample.dts || sample.duration>INT32_MAX ||
+       !packet_ticks((int64_t)sample.dts,scale,dts) ||
+       !packet_ticks(sample.pts-(int64_t)sample.dts,scale,&composition) ||
+       !packet_ticks(sample.duration,scale,duration) ||
+       (composition>0 && *dts>INT64_MAX-composition))return false;
+    *pts=*dts+composition;return true;
+}
+static bool logical_index(Mp4File *f,uint32_t track,uint32_t *out)
+{
+    uint32_t index;if(!mp4_session_sample_index(f->session,track,&index))return false;
+    /* A failed ordinary output retains a raw packet whose internal read has
+     * advanced. That packet is still the next logical sample for this API. */
+    if(f->pending[track]) {if(!index)return false;--index;}
+    *out=index;return true;
+}
+static int prepare_unit(Mp4File *f,uint32_t selected,uint32_t index,Mp4PacketView packet,
+                        Mp4CodecView codec,unsigned char record[52],void *unit,Mp4PreparedUnit *p)
+{
+    *p=(Mp4PreparedUnit){.packet=packet,.codec=codec,.payload=packet.sample.size,.avc=codec.kind==MP4_CODEC_AVC};
+    const Mp4Movie *movie=mp4_session_movie(f->session);if(!movie)return -1;
+    int64_t pts,dts,duration;
+    if(!sample_times(packet.sample,movie->tracks[selected].timescale,&pts,&dts,&duration))return -1;
+    if(p->avc) {
+        if(mp4_avc_annexb(packet.data,packet.sample.size,codec.metadata.avc.nal_length_size,NULL,0,&p->payload)!=MP4_SAMPLE_OK)return -1;
+        if((!index || !f->delivered[selected] || f->bootstrap[selected]) &&
+           mp4_avc_parameter_prefix(codec.data,codec.size,NULL,0,&p->prefix)!=MP4_SAMPLE_OK)return -1;
+    }
+    if(p->prefix>MP4_UNIT_BYTES || p->payload>MP4_UNIT_BYTES-p->prefix)return -1;
+    p->needed=(uint32_t)(p->prefix+p->payload);p->capacity=unit_word(record,4);
+    p->data=(void *)(uintptr_t)unit_word(record,0);
+    if(p->needed && (!p->data || p->capacity<p->needed)) {
+        if(p->needed>MP4_UNIT_BYTES-64 || f->buffer_bytes>MP4_UNIT_BYTES-p->needed-64)return -1;
+        Mp4UnitBuffer *buffer=calloc(1,sizeof(*buffer));if(!buffer)return -1;
+        p->capacity=p->needed+64;p->data=guest_allocate(f,16,p->capacity);
+        if(!p->data || (uintptr_t)p->data>UINT32_MAX || (uintptr_t)p->data%16) {
+            if(p->data)guest_deallocate(f,p->data);
+            free(buffer);return -1;
+        }
+        memset(p->data,0,p->capacity);buffer->data=p->data;p->buffer=buffer;
+    }
+    if(p->needed && (!guest_memory_range(p->data,p->needed,GUEST_MEMORY_WRITE) ||
+        ranges_overlap(p->data,p->needed,unit,52) || ranges_overlap(p->data,p->needed,packet.data,packet.sample.size) ||
+        ranges_overlap(p->data,p->needed,codec.data,codec.size))) {discard_unit(f,p);return -1;}
+    unit_store(record,0,(uint32_t)(uintptr_t)p->data);unit_store(record,4,p->capacity);unit_store(record,8,p->needed);
+    memcpy(record+0x10,&pts,8);memcpy(record+0x18,&dts,8);memcpy(record+0x20,&duration,8);
+    unit_store(record,0x28,packet.sample.sync);unit_store(record,0x2c,selected);record[0x30]=p->avc;
+    return 0;
+}
+static void publish_unit(Mp4File *f,uint32_t selected,Mp4PreparedUnit *p)
+{
+    /* Immutable packet/config bytes, lengths, conversions and disjoint output
+     * ranges have all been validated. These deterministic stores cannot fail;
+     * no guest callback occurs between positioning and these payload writes. */
+    if(p->avc) {
+        size_t written;
+        if(p->prefix)(void)mp4_avc_parameter_prefix(p->codec.data,p->codec.size,p->data,p->prefix,&written);
+        if(p->payload)(void)mp4_avc_annexb(p->packet.data,p->packet.sample.size,p->codec.metadata.avc.nal_length_size,
+                          (unsigned char *)p->data+p->prefix,p->payload,&written);
+    } else if(p->needed)memcpy(p->data,p->packet.data,p->needed);
+    if(p->buffer) {
+        p->buffer->next=f->buffers;f->buffers=p->buffer;p->buffer=NULL;f->buffer_bytes+=p->capacity;
+    }
+    ++f->delivered[selected];f->bootstrap[selected]=false;
+}
 static int next_unit(Mp4File *f,unsigned char record[52],void *unit)
 {
     const Mp4Movie *movie=mp4_session_movie(f->session);if(!movie)return -1;
@@ -478,56 +555,83 @@ static int next_unit(Mp4File *f,unsigned char record[52],void *unit)
         if(selected==MP4_MAX_TRACKS || sample.offset<chosen.offset) {selected=i;chosen=sample;}
     }
     if(selected==MP4_MAX_TRACKS)return 1;
-    Mp4CodecView codec;if(!codec_for(f,selected,chosen.description_index,&codec))return -1;
-    int64_t pts,dts,duration,composition;
-    uint32_t scale=movie->tracks[selected].timescale;
-    if(chosen.dts>INT64_MAX || chosen.pts<INT64_MIN+(int64_t)chosen.dts || chosen.duration>INT32_MAX ||
-       !packet_ticks((int64_t)chosen.dts,scale,&dts) ||
-       !packet_ticks(chosen.pts-(int64_t)chosen.dts,scale,&composition) ||
-       !packet_ticks(chosen.duration,scale,&duration) ||
-       (composition>0 && dts>INT64_MAX-composition))return -1;
-    pts=dts+composition;
+    uint32_t index;Mp4CodecView codec;
+    if(!logical_index(f,selected,&index) || !codec_for(f,selected,chosen.description_index,&codec))return -1;
     if(!f->pending[selected] && mp4_session_read(f->session,selected,&f->pending[selected])!=MP4_SESSION_OK)return -1;
     Mp4PacketView packet;if(!mp4_packet_view(f->pending[selected],&packet))return -1;
-    size_t prefix=0,payload=chosen.size;
-    bool avc=codec.kind==MP4_CODEC_AVC;
-    if(avc) {
-        if(mp4_avc_annexb(packet.data,chosen.size,codec.metadata.avc.nal_length_size,NULL,0,&payload)!=MP4_SAMPLE_OK)return -1;
-        if((!f->delivered[selected] || f->bootstrap[selected]) && mp4_avc_parameter_prefix(codec.data,codec.size,NULL,0,&prefix)!=MP4_SAMPLE_OK)return -1;
-    }
-    if(prefix>MP4_UNIT_BYTES || payload>MP4_UNIT_BYTES-prefix)return -1;
-    uint32_t needed=(uint32_t)(prefix+payload),capacity=unit_word(record,4);
-    void *data=(void *)(uintptr_t)unit_word(record,0);
-    if(needed && (!data || capacity<needed)) {
-        /* Returned buffers belong to this file until Close. ReleaseBuffer
-         * clears the caller record only. Supplied sufficient buffers remain
-         * caller-owned and are never freed or resized by the HLE. */
-        if(needed>MP4_UNIT_BYTES-64 ||
-           f->buffer_bytes>MP4_UNIT_BYTES-needed-64)return -1;
-        Mp4UnitBuffer *buffer=calloc(1,sizeof(*buffer));if(!buffer)return -1;
-        capacity=needed+64;data=guest_allocate(f,16,capacity);
-        if(!data || (uintptr_t)data>UINT32_MAX || (uintptr_t)data%16) {
-            if(data)guest_deallocate(f,data);
-            free(buffer);return -1;
-        }
-        memset(data,0,capacity);buffer->data=data;buffer->next=f->buffers;f->buffers=buffer;
-        f->buffer_bytes+=capacity;
-    }
-    if(needed && (!guest_memory_range(data,needed,GUEST_MEMORY_WRITE) ||
-        ranges_overlap(data,needed,unit,52) || ranges_overlap(data,needed,packet.data,chosen.size) ||
-        ranges_overlap(data,needed,codec.data,codec.size)))return -1;
-    /* Validate both conversions and all ranges before the first payload store. */
-    if(avc) {
-        size_t written;
-        if(prefix && mp4_avc_parameter_prefix(codec.data,codec.size,data,prefix,&written)!=MP4_SAMPLE_OK)return -1;
-        if(payload && mp4_avc_annexb(packet.data,chosen.size,codec.metadata.avc.nal_length_size,
-                          (unsigned char *)data+prefix,payload,&written)!=MP4_SAMPLE_OK)return -1;
-    } else if(needed)memcpy(data,packet.data,needed);
-    unit_store(record,0,(uint32_t)(uintptr_t)data);unit_store(record,4,capacity);unit_store(record,8,needed);
-    memcpy(record+0x10,&pts,8);memcpy(record+0x18,&dts,8);memcpy(record+0x20,&duration,8);
-    unit_store(record,0x28,chosen.sync);unit_store(record,0x2c,selected);record[0x30]=avc;
-    ++f->delivered[selected];f->bootstrap[selected]=false;mp4_packet_release(&f->pending[selected]);return 0;
+    Mp4PreparedUnit prepared;
+    if(prepare_unit(f,selected,index,packet,codec,record,unit,&prepared))return -1;
+    publish_unit(f,selected,&prepared);mp4_packet_release(&f->pending[selected]);return 0;
 }
+static bool source_ticks(int64_t pts,uint32_t scale,int64_t *out)
+{
+    if(!scale || scale>INT32_MAX)return false;
+    volatile float ratio=90000.0f/(float)scale;
+    volatile double integer=(double)pts;volatile float rounded=(float)integer;
+    volatile float converted=rounded/ratio;double checked=converted;
+    if(!(checked>=-9223372036854775808.0 && checked<9223372036854775808.0))return false;
+    *out=(int64_t)converted;return true;
+}
+static int reference_unit(Mp4File *f,unsigned char record[52],void *unit,bool forward)
+{
+    const Mp4Movie *movie=mp4_session_movie(f->session);if(!movie)return -1;
+    uint32_t selected=MP4_MAX_TRACKS;
+    for(uint32_t i=0;i<movie->track_count;++i)if(f->enabled&(UINT32_C(1)<<i)) {
+        Mp4CodecView codec;
+        if(!mp4_codec_config_view(f->codec[i],&codec))return -1;
+        if(codec.kind==MP4_CODEC_AVC)selected=i;
+    }
+    if(selected==MP4_MAX_TRACKS)return -1;
+    bool explicit_sync;uint32_t count,current,first,last,target;
+    if(!mp4_session_has_sync_table(f->session,selected,&explicit_sync) ||
+       !mp4_session_sample_count(f->session,selected,&count) || !logical_index(f,selected,&current))return -1;
+    if(!explicit_sync)return 1;
+    Mp4SessionResult result=mp4_session_find_sync(f->session,selected,0,MP4_SYNC_AT_OR_AFTER,&first);
+    if(result!=MP4_SESSION_OK)return result==MP4_SESSION_END?1:-1;
+    result=mp4_session_find_sync(f->session,selected,count,MP4_SYNC_BEFORE,&last);
+    if(result!=MP4_SESSION_OK)return result==MP4_SESSION_END?1:-1;
+    if(forward) {
+        if(current<first)return 1;
+        result=mp4_session_find_sync(f->session,selected,current,MP4_SYNC_AFTER,&target);
+        if(result!=MP4_SESSION_OK)return result==MP4_SESSION_END?1:-1;
+    } else if(current<=first || current>last)target=first;
+    else {
+        result=mp4_session_find_sync(f->session,selected,current,MP4_SYNC_BEFORE,&target);
+        if(result!=MP4_SESSION_OK)return -1;
+    }
+    Mp4Packet *lease=NULL;Mp4PreparedUnit prepared={0};int status=-1;
+    if(mp4_session_read_index(f->session,selected,target,&lease)!=MP4_SESSION_OK)return -1;
+    Mp4PacketView packet;Mp4CodecView codec;
+    if(!mp4_packet_view(lease,&packet) || !codec_for(f,selected,packet.sample.description_index,&codec) ||
+       prepare_unit(f,selected,target,packet,codec,record,unit,&prepared))goto done;
+    uint32_t indices[MP4_MAX_TRACKS],mask=UINT32_C(1)<<selected;indices[selected]=target;
+    int64_t pts;memcpy(&pts,record+0x10,8);
+    for(uint32_t i=0;i<movie->track_count;++i)if(i!=selected) {
+        int64_t media;if(!source_ticks(pts,movie->tracks[i].timescale,&media))goto done;
+        if(media<0)continue;
+        result=mp4_session_index_dts(f->session,i,(uint64_t)media,&indices[i]);
+        if(result==MP4_SESSION_END)continue;
+        if(result!=MP4_SESSION_OK)goto done;
+        mask|=UINT32_C(1)<<i;
+    }
+    if(mp4_session_reposition(f->session,mask,indices)!=MP4_SESSION_OK)goto done;
+    publish_unit(f,selected,&prepared);
+    for(uint32_t i=0;i<movie->track_count;++i)if(mask&(UINT32_C(1)<<i))mp4_packet_release(&f->pending[i]);
+    unit_store(record,0x28,1);status=0;
+done:
+    discard_unit(f,&prepared);mp4_packet_release(&lease);return status;
+}
+static int get_reference(uint32_t handle,void *unit,bool forward)
+{
+    if(!guest_memory_range(unit,52,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;
+    Mp4Slot *slot=begin_operation(handle);if(!slot)return -1;
+    unsigned char record[52];memcpy(record,unit,sizeof(record));
+    int result=reference_unit(slot->file,record,unit,forward);
+    if(!result) {memcpy(unit,record,sizeof(record));slot->file->last_unit=unit;}
+    end_operation(slot);return result;
+}
+EXPORT(SceMp4,0x32A15788,int,sceMp4GetNextUnit2Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,true);}
+EXPORT(SceMp4,0x40C64DC0,int,sceMp4GetNextUnit3Ref,uint32_t handle,void *unit) {return get_reference(handle,unit,false);}
 EXPORT(SceMp4,0x20A01112,int,sceMp4GetNextUnit,uint32_t handle,void *unit)
 {
     if(!guest_memory_range(unit,52,GUEST_MEMORY_READ|GUEST_MEMORY_WRITE))return -1;

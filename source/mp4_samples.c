@@ -355,18 +355,25 @@ Mp4SampleResult mp4_sample_seek_index(const Mp4Samples *s,uint32_t index,Mp4Samp
     result=mp4_sample_next(s,&after,&sample);if(result!=MP4_SAMPLE_OK)return result;
     *out=cursor;*preview=sample;return MP4_SAMPLE_OK;
 }
-Mp4SampleResult mp4_sample_seek_dts(const Mp4Samples *s,uint64_t target,bool sync,Mp4SampleCursor *out,Mp4Sample *preview)
+Mp4SampleResult mp4_sample_index_dts(const Mp4Samples *s,uint64_t target,uint32_t *out)
 {
-    if(!s || !out || !preview || !s->reader.read_at)return MP4_SAMPLE_INVALID;
-    uint64_t time=target;uint32_t index=0;bool found=false;uint8_t data[8];
+    if(!s || !out || !s->reader.read_at)return MP4_SAMPLE_INVALID;
+    uint64_t time=target;uint32_t index=0;uint8_t data[8];
     for(uint32_t i=0;i<s->timing.count;++i) {
         Mp4SampleResult result=entry(s,s->timing,i,data);if(result!=MP4_SAMPLE_OK)return result;
         uint32_t count=s32(data),delta=s32(data+4);uint64_t duration=(uint64_t)count*delta;
-        if(time<duration) {index+=(uint32_t)(time/delta);found=true;break;}
+        if(time<duration) {*out=index+(uint32_t)(time/delta);return MP4_SAMPLE_OK;}
         time-=duration;index+=count;
     }
-    if(!found || index>=s->sample_count)return MP4_SAMPLE_END;
-    Mp4SampleResult result;
+    if(time)return MP4_SAMPLE_END;
+    *out=index;return MP4_SAMPLE_OK;
+}
+Mp4SampleResult mp4_sample_seek_dts(const Mp4Samples *s,uint64_t target,bool sync,Mp4SampleCursor *out,Mp4Sample *preview)
+{
+    if(!s || !out || !preview || !s->reader.read_at)return MP4_SAMPLE_INVALID;
+    uint32_t index;Mp4SampleResult result=mp4_sample_index_dts(s,target,&index);
+    if(result!=MP4_SAMPLE_OK)return result;
+    if(index>=s->sample_count)return MP4_SAMPLE_END;
     if(sync) {result=mp4_sample_find_sync(s,index,MP4_SYNC_AT_OR_BEFORE,&index);if(result!=MP4_SAMPLE_OK)return result;}
     return mp4_sample_seek_index(s,index,out,preview);
 }

@@ -54,6 +54,8 @@ typedef struct {
     atomic_uint opens,closes,reads,allocations,frees;
     bool bad_allocation,fail_allocation,readonly_allocation,failed_open,failed_close,reenter,mutate,close_on_read,close_on_allocate;
     unsigned busy_closes;
+    unsigned fail_read;
+    unsigned fail_allocate_at;
     const unsigned char *data;size_t data_size;bool low_allocations,misaligned_allocation;pthread_barrier_t *gate;atomic_bool blocked;
     uint32_t handle;SceAvPlayerFileReplacement *original;
 } Source;
@@ -75,7 +77,8 @@ static int source_close(void *object)
 }
 static int source_read(void *object,uint8_t *data,uint64_t offset,uint32_t size)
 {
-    Source *s=object;atomic_fetch_add(&s->reads,1);
+    Source *s=object;unsigned read=atomic_fetch_add(&s->reads,1)+1;
+    if(read==s->fail_read)return -1;
     if(s->gate && !atomic_exchange(&s->blocked,true)) {
         (void)pthread_barrier_wait(s->gate);(void)pthread_barrier_wait(s->gate);
     }
@@ -90,6 +93,7 @@ static void *source_allocate(void *object,uint32_t alignment,uint32_t size)
     Source *s=object;assert(alignment && !(alignment&(alignment-1)) && alignment<=(s->low_allocations?16:_Alignof(max_align_t)));
     if(s->close_on_allocate){assert(sceMp4CloseFile(s->handle)<0 && SceMp4_finish()<0);++s->busy_closes;}
     if(s->fail_allocation)return NULL;
+    if(s->fail_allocate_at && atomic_load(&s->allocations)+1==s->fail_allocate_at)return NULL;
     if(s->bad_allocation)return (void *)1;
     if(s->readonly_allocation)return (void *)fixture;
     void *p;
@@ -222,6 +226,72 @@ static void unit_tests(void)
     sceMp4ReleaseBuffer(h,unit);assert(!unit_word(unit,0) && copy(h,data)<0);
     (void)codec_avc;(void)codec_audio_nodsi;(void)config_avc;(void)config_audio;(void)config_audio_nodsi;
 }
+static void reference_tests(void)
+{
+    __typeof__(&sceMp4GetNextUnit2Ref) ref2=module_get_func_export(0x8feacabd,0x32a15788);
+    __typeof__(&sceMp4GetNextUnit3Ref) ref3=module_get_func_export(0x8feacabd,0x40c64dc0);
+    assert(ref2==sceMp4GetNextUnit2Ref && ref3==sceMp4GetNextUnit3Ref);
+    Source source={.data=codec_avc_refs,.data_size=sizeof(codec_avc_refs),.low_allocations=true};
+    SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+    uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0,index;uint64_t duration=0;assert(h);source.handle=h;
+    unsigned char unit[56]={0},trial[56],old[56];memset(unit+12,0xa5,44);
+    memcpy(old,unit,56);assert(ref2(h,unit)<0 && ref3(h,unit)<0 && !memcmp(old,unit,56));
+    assert(!sceMp4StartFileStreaming(h,&count,&duration) && count==1);
+    assert(ref2(h,unit)<0 && ref3(h,unit)<0 && !memcmp(old,unit,56));
+    assert(!sceMp4EnableStream(h,0,1));Mp4File *f=file_for(h);
+    unsigned reads=source.reads;assert(ref2(h,NULL)<0 && ref3(h,(void *)fixture)<0 && source.reads==reads);
+    source.close_on_read=source.close_on_allocate=true;source.reads=0;
+    assert(!ref2(h,unit) && source.busy_closes);unsigned calls=source.reads;
+    source.close_on_read=source.close_on_allocate=false;
+    assert(logical_index(f,0,&index) && index==1 && unit_word(unit,8)==19 && unit_word(unit,40)==1 && unit[48]==1);
+    assert(!memcmp((void *)(uintptr_t)unit_word(unit,0),"\0\0\1\x67",4));
+    uint32_t budget=f->buffer_bytes;assert(f->last_unit==unit);
+    for(unsigned n=1;n<=calls;++n) {
+        assert(!sceMp4Reset(h));Mp4Sample sample,again;assert(mp4_session_peek(f->session,0,&sample)==MP4_SESSION_OK);
+        memset(trial,0xa5,56);memset(trial,0,12);memcpy(old,trial,56);
+        source.reads=0;source.fail_read=n;
+        assert(ref2(h,trial)<0 && !memcmp(trial,old,56));source.fail_read=0;
+        assert(logical_index(f,0,&index) && !index && !f->pending[0] && f->last_unit==unit && f->buffer_bytes==budget);
+        reads=source.reads;assert(mp4_session_peek(f->session,0,&again)==MP4_SESSION_OK && again.offset==sample.offset && source.reads==reads);
+    }
+    source.fail_allocate_at=source.allocations+2;
+    memset(trial,0,12);memcpy(old,trial,56);assert(ref2(h,trial)<0 && !memcmp(trial,old,56));source.fail_allocate_at=0;
+    assert(logical_index(f,0,&index) && !index && f->buffer_bytes==budget);
+    unit_store(trial,0,1);unit_store(trial,4,UINT32_MAX);memcpy(old,trial,56);
+    assert(ref2(h,trial)<0 && !memcmp(trial,old,56) && logical_index(f,0,&index) && !index);
+    assert(sceMp4GetNextUnit(h,trial)<0 && !memcmp(trial,old,56) && f->pending[0] && logical_index(f,0,&index) && !index);
+    Mp4Packet *pending=f->pending[0];memset(trial,0,12);memcpy(old,trial,56);source.fail_allocation=true;
+    assert(ref2(h,trial)<0 && !memcmp(trial,old,56) && f->pending[0]==pending && logical_index(f,0,&index) && !index);
+    source.fail_allocation=false;
+    assert(!ref2(h,trial) && !f->pending[0] && logical_index(f,0,&index) && index==1 && unit_word(trial,8)==19);
+    assert(!sceMp4GetNextUnit(h,trial) && unit_word(trial,8)==6 && logical_index(f,0,&index) && index==2);
+    assert(!ref3(h,trial) && unit_word(trial,8)==19 && logical_index(f,0,&index) && !index);
+    assert(!sceMp4GetNextUnit(h,trial) && unit_word(trial,8)==19 && logical_index(f,0,&index) && index==1);
+    assert(trial[52]==0xa5 && trial[55]==0xa5 && !sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
+}
+static void reference_two_track_tests(void)
+{
+    Source source={.data=codec_avc_refs_two,.data_size=sizeof(codec_avc_refs_two),.low_allocations=true};
+    SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator allocator=allocator_for(&source);
+    uint32_t h=sceMp4OpenFile("owned",&io,&allocator,0,0,0,0),count=0,index;uint64_t duration=0;
+    assert(h && !sceMp4StartFileStreaming(h,&count,&duration) && count==2 && !sceMp4EnableStream(h,0,1) && !sceMp4EnableStream(h,1,1));
+    Mp4File *f=file_for(h);unsigned char unit[56]={0},trial[56],old[56];memset(unit+12,0xa5,44);
+    source.reads=0;assert(!sceMp4GetNextUnit2Ref(h,unit));unsigned calls=source.reads;
+    assert(unit_word(unit,44)==1 && logical_index(f,0,&index) && !index && logical_index(f,1,&index) && index==1);
+    uint32_t budget=f->buffer_bytes;
+    for(unsigned n=1;n<=calls;++n) {
+        assert(!sceMp4Reset(h));Mp4Sample a,b,again;
+        assert(mp4_session_peek(f->session,0,&a)==MP4_SESSION_OK && mp4_session_peek(f->session,1,&b)==MP4_SESSION_OK);
+        memset(trial,0xa5,56);memset(trial,0,12);memcpy(old,trial,56);source.reads=0;source.fail_read=n;
+        assert(sceMp4GetNextUnit2Ref(h,trial)<0 && !memcmp(trial,old,56));source.fail_read=0;
+        assert(logical_index(f,0,&index) && !index && logical_index(f,1,&index) && !index && f->buffer_bytes==budget && f->last_unit==unit);
+        unsigned reads=source.reads;
+        assert(mp4_session_peek(f->session,0,&again)==MP4_SESSION_OK && again.offset==a.offset);
+        assert(mp4_session_peek(f->session,1,&again)==MP4_SESSION_OK && again.offset==b.offset && source.reads==reads);
+    }
+    assert(!sceMp4GetNextUnit2Ref(h,trial) && unit_word(trial,44)==1);
+    assert(!sceMp4CloseFile(h) && source.allocations==source.frees && !SceMp4_finish());
+}
 static void metadata_tests(void)
 {
     __typeof__(&sceMp4_D5B26179) compact=module_get_func_export(0x8feacabd,0xd5b26179);
@@ -290,6 +360,39 @@ static int metadata_file(const char *path)
     }
     assert(!sceMp4CloseFile(h) && !SceMp4_finish() && source.allocations==source.frees);free(bytes);puts("METADATA PASS");return 0;
 }
+static int references_file(const char *path,const char *mode,const char *sequence)
+{
+    FILE *file=fopen(path,"rb");assert(file && !fseeko(file,0,SEEK_END));off_t length=ftello(file);
+    assert(length>0 && length<16*1024*1024 && !fseeko(file,0,SEEK_SET));unsigned char *bytes=malloc((size_t)length);
+    assert(bytes && fread(bytes,1,(size_t)length,file)==(size_t)length && !fclose(file));
+    Source source={.data=bytes,.data_size=(size_t)length,.low_allocations=true};SceAvPlayerFileReplacement io=io_for(&source);Mp4Allocator a=allocator_for(&source);
+    uint32_t h=sceMp4OpenFile("owned",&io,&a,0,0,0,0),count=0;uint64_t duration=0;
+    assert(h && !sceMp4StartFileStreaming(h,&count,&duration));
+    for(uint32_t i=0;i<count;++i) {
+        unsigned char info[320]={0};assert(!sceMp4_D5B26179(h,(int32_t)i,info));uint32_t type=unit_word(info,0);
+        if(!strcmp(mode,"all") || (!strcmp(mode,"video-only") && !type) || (!strcmp(mode,"audio-only") && type==1))assert(!sceMp4EnableStream(h,(int32_t)i,1));
+    }
+    unsigned char unit[56];memset(unit,0xa5,sizeof(unit));memset(unit,0,12);
+    char *commands=strdup(sequence);assert(commands);
+    for(char *name=strtok(commands,",");name;name=strtok(NULL,",")) {
+        int result;unsigned k=0;
+        if(!strcmp(name,"drain")) {for(;k<1000;++k) {result=sceMp4GetNextUnit(h,unit);if(result)break;}assert(k<1000);}
+        else if(!strcmp(name,"ref2"))result=sceMp4GetNextUnit2Ref(h,unit);
+        else if(!strcmp(name,"ref3"))result=sceMp4GetNextUnit3Ref(h,unit);
+        else {assert(!strcmp(name,"next"));result=sceMp4GetNextUnit(h,unit);}
+        printf("REF %s %d %u %u",name,result,k,count);
+        for(uint32_t i=0;i<count;++i) {uint32_t index;assert(logical_index(file_for(h),i,&index));printf(" %u",index);}
+        printf(" RECORD ");for(unsigned i=0;i<sizeof(unit);++i)printf("%02x",unit[i]);
+        printf(" DATA ");
+        if(!result && strcmp(name,"drain")) {
+            uint32_t size=unit_word(unit,8);const unsigned char *data=(void *)(uintptr_t)unit_word(unit,0);
+            unsigned char *copy=malloc(size?size:1);assert(copy && !sceMp4GetNextUnitData(h,copy) && !memcmp(copy,data,size));free(copy);
+            for(uint32_t i=0;i<size;++i)printf("%02x",data[i]);
+        } else putchar('-');
+        putchar('\n');
+    }
+    free(commands);assert(!sceMp4CloseFile(h) && !SceMp4_finish() && source.allocations==source.frees);free(bytes);puts("REFERENCES PASS");return 0;
+}
 static int stream_file(const char *path,bool native)
 {
     FILE *file=fopen(path,"rb");assert(file && !fseeko(file,0,SEEK_END));off_t length=ftello(file);
@@ -350,6 +453,7 @@ static void release_record_tests(uint32_t stale)
 }
 int main(int argc,char **argv)
 {
+    if(argc==5 && !strcmp(argv[2],"references"))return references_file(argv[1],argv[3],argv[4]);
     if(argc==2)return stream_file(argv[1],false);
     if(argc==3 && !strcmp(argv[2],"metadata"))return metadata_file(argv[1]);
     if(argc==3 && !strcmp(argv[2],"default"))return stream_file(argv[1],true);
@@ -411,7 +515,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MP4_FILES;++i){held[i]=opened("owned",NULL,NULL,0,0,0,0);assert(held[i]);}
     assert(!opened("owned",NULL,NULL,0,0,0,0));
     for(unsigned i=0;i<MP4_FILES;++i)assert(!closed(held[i]));
-    start_race_test();start_duration_tests();unit_tests();metadata_tests();
+    start_race_test();start_duration_tests();unit_tests();metadata_tests();reference_tests();reference_two_track_tests();
     Source concurrent={0};pthread_t threads[4];
     for(unsigned i=0;i<4;++i)assert(!pthread_create(&threads[i],NULL,parallel,&concurrent));
     for(unsigned i=0;i<4;++i)assert(!pthread_join(threads[i],NULL));
