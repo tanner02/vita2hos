@@ -109,7 +109,7 @@ esac
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
 if [ "$test" = gxm_draw_capture ]; then
-    for mode in disabled bytes collision stream-fail write-fail concurrent; do
+    for mode in disabled bytes collision stream-fail write-fail concurrent inputs; do
         "$build_dir/$test" "$mode"
     done
 fi

@@ -85,10 +85,17 @@ void gxm_draw_capture_hash_identity(const char *identity,char output[40])
     vita_sha1_finish(&sha,hash);static const char hex[]="0123456789abcdef";
     for(unsigned i=0;i<20;++i){output[i*2]=hex[hash[i]>>4];output[i*2+1]=hex[hash[i]&15];}
 }
-void gxm_draw_capture_record(const GxmDrawCaptureState *state,const uint32_t call[5],
-    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size)
+void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint32_t call[5],
+    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size,
+    const GxmDrawCaptureInput *inputs,unsigned input_count)
 {
     if(!state || !call || !gxm_draw_capture_active())return;
+    if(input_count>19 || (input_count && !inputs))return;
+    size_t input_cost=input_count?24U:0;
+    for(unsigned i=0;i<input_count;++i) {
+        if(!inputs[i].kind || inputs[i].kind>4 || (inputs[i].size && !inputs[i].data))return;
+        input_cost+=16U+(inputs[i].size>PREFIX_LIMIT?PREFIX_LIMIT:inputs[i].size);
+    }
     uint32_t vs=vertex_size>PREFIX_LIMIT?PREFIX_LIMIT:vertex_size;
     uint32_t fs=fragment_size>PREFIX_LIMIT?PREFIX_LIMIT:fragment_size;
     if((vs && !vertex) || (fs && !fragment) || state->vertex_layout.size!=vertex_size ||
@@ -98,7 +105,7 @@ void gxm_draw_capture_record(const GxmDrawCaptureState *state,const uint32_t cal
     for(unsigned i=0;i<attempted;++i)if(!memcmp(keys[i],metadata,sizeof(metadata))) {
         mutexUnlock(&capture_lock);return;
     }
-    size_t cost=60U+sizeof(metadata)+(size_t)vs+fs;
+    size_t cost=60U+sizeof(metadata)+(size_t)vs+fs+input_cost;
     if(attempted>=GXM_DRAW_CAPTURE_RECORDS || cost>GXM_DRAW_CAPTURE_BYTES-charged_bytes) {
         mutexUnlock(&capture_lock);return;
     }
@@ -120,7 +127,34 @@ void gxm_draw_capture_record(const GxmDrawCaptureState *state,const uint32_t cal
             } else close(fd);
         }
     }
+    if(okay && input_count) {
+        n=snprintf(path,sizeof(path),"%s/%016" PRIx64 "-%04u.inputs",GXM_DRAW_CAPTURE_DIRECTORY,epoch,index);
+        okay=n>0 && (size_t)n<sizeof(path);
+        int fd=okay?open(path,O_WRONLY|O_CREAT|O_EXCL,0600):-1;
+        okay=false;
+        if(fd>=0) {
+            FILE *file=fdopen(fd,"wb");
+            if(file) {
+                unsigned char h[24];Encoder e={h,sizeof(h),0,true};put(&e,"V2GXI001",8);
+                words(&e,ticks,2);uint32_t fields[]={index,input_count};words(&e,fields,2);
+                okay=fwrite(h,1,sizeof(h),file)==sizeof(h);
+                for(unsigned i=0;okay && i<input_count;++i) {
+                    uint32_t stored=(inputs[i].size>PREFIX_LIMIT?PREFIX_LIMIT:inputs[i].size);
+                    unsigned char descriptor[16];Encoder d={descriptor,sizeof(descriptor),0,true};
+                    uint32_t fields[]={inputs[i].kind,inputs[i].unit,inputs[i].size,stored};words(&d,fields,4);
+                    okay=fwrite(descriptor,1,sizeof(descriptor),file)==sizeof(descriptor) &&
+                        (!stored || fwrite(inputs[i].data,1,stored,file)==stored);
+                }
+                if(fclose(file))okay=false;
+            } else close(fd);
+        }
+    }
     mutexUnlock(&capture_lock);
     LOG("GXM_DRAW_STATE_CAPTURE epoch=%016" PRIx64 " index=%u vertex=%08x fragment=%08x saved=%u",
         epoch,index,state->vertex_program,state->fragment_program,(unsigned)okay);
+}
+void gxm_draw_capture_record(const GxmDrawCaptureState *state,const uint32_t call[5],
+    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size)
+{
+    gxm_draw_capture_record_inputs(state,call,vertex,vertex_size,fragment,fragment_size,NULL,0);
 }

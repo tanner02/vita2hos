@@ -2533,7 +2533,8 @@ static int context_flush_dirty_state(SceGxmContext *context,DkMemBlock snapshots
 }
 
 static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
-    const DkMemBlock snapshots[2],const DkScissor *scissors,unsigned scissor_count)
+    const DkMemBlock snapshots[2],const DkScissor *scissors,unsigned scissor_count,
+    const void *index_data)
 {
     if(!gxm_draw_capture_active() || scissor_count>4)return;
     GxmDrawCaptureState s={0};
@@ -2580,8 +2581,33 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
     s.scissor_count=scissor_count;
     for(unsigned i=0;i<scissor_count;++i){uint32_t rect[]={scissors[i].x,scissors[i].y,scissors[i].width,scissors[i].height};memcpy(s.scissors[i],rect,sizeof(rect));}
     s.vertex_layout=vp->uniform_layout;s.fragment_layout=fp->uniform_layout;
-    gxm_draw_capture_record(&s,call,snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL,s.vertex_layout.size,
-        snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL,s.fragment_layout.size);
+    GxmDrawCaptureInput inputs[19];unsigned count=0;
+    for(unsigned i=0;i<vp->streamCount && i<16;++i)if(vp->used_streams&(1U<<i)) {
+        const void *data=context->state.vertex_streams[i];
+        VitaMemBlockInfo *block=SceSysmem_get_vita_memblock_info_for_addr(data);
+        if(!block || (uintptr_t)data<(uintptr_t)block->base)continue;
+        uintptr_t offset=(uintptr_t)data-(uintptr_t)block->base;
+        if(offset>=block->size)continue;
+        inputs[count++]=(GxmDrawCaptureInput){1,i,block->size-offset,data};
+    }
+    VitaMemBlockInfo *ib=SceSysmem_get_vita_memblock_info_for_addr(index_data);
+    uint64_t index_bytes=(uint64_t)call[2]*(call[1]==SCE_GXM_INDEX_FORMAT_U16?2U:4U);
+    if(ib && (uintptr_t)index_data>=(uintptr_t)ib->base) {
+        uintptr_t offset=(uintptr_t)index_data-(uintptr_t)ib->base;
+        if(offset<=ib->size && index_bytes<=ib->size-offset)
+            inputs[count++]=(GxmDrawCaptureInput){2,0,(uint32_t)index_bytes,index_data};
+    }
+    /* Reconstruct the exact pushed values; CPU reads of their GPU-updated
+     * memory blocks can still contain a previous draw's contents. */
+    GXMRenderVertUniformBlock vert;DkViewport viewport;
+    gxm_viewport_translate(&context->state.viewport,s.width,s.height,&viewport,&vert);
+    bool color_enabled;
+    GXMRenderFragUniformBlock frag=gxm_fragment_control_uniform(&context->state.fragment_control,
+        context->state.two_sided_mode,&color_enabled);
+    inputs[count++]=(GxmDrawCaptureInput){3,2,sizeof(vert),&vert};
+    inputs[count++]=(GxmDrawCaptureInput){4,3,sizeof(frag),&frag};
+    gxm_draw_capture_record_inputs(&s,call,snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL,s.vertex_layout.size,
+        snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL,s.fragment_layout.size,inputs,count);
 }
 static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
                         SceGxmIndexFormat indexType, const void *indexData,
@@ -2698,7 +2724,7 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
             dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
         }
     }
-    if(scissor_count && (!framebuffer_read || (ordered.primitives && instances))){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count);}
+    if(scissor_count && (!framebuffer_read || (ordered.primitives && instances))){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count,indexData);}
     context->timing.draws++;
 
     return 0;

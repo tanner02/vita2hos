@@ -60,6 +60,25 @@ int main(int argc,char **argv)
             state.vertex_layout.size=state.vertex_layout.bytes[0]=sizeof(vertex);
             for(unsigned i=0;i<3;++i){state.context=i+1;emit();}
             assert(attempted==2); /* Byte budget reached before record-count cap. */
+        } else if(!strcmp(mode,"inputs")) {
+            GxmDrawCaptureInput inputs[]={{1,3,sizeof(vertex),vertex},{2,0,16,fragment}};
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,NULL,1);assert(!attempted);
+            inputs[0].data=NULL;
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,2);assert(!attempted);
+            inputs[0].data=vertex;
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,2);
+            assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+32+65536+16);
+            memset(vertex,0xff,sizeof(vertex));
+            char path[768];assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0000.inputs",directory)>0);
+            FILE *f=fopen(path,"rb");assert(f);unsigned char h[40];
+            assert(fread(h,1,sizeof(h),f)==sizeof(h) && !memcmp(h,"V2GXI001",8));
+            assert(h[20]==2 && h[24]==1 && h[28]==3);
+            assert(h[32]==0x70 && h[33]==0x11 && h[34]==1); /* full 70000 */
+            assert(h[36]==0 && h[37]==0 && h[38]==1); /* stored 65536 */
+            for(unsigned i=0;i<65536;++i)assert(fgetc(f)==0x31);
+            assert(fread(h,1,16,f)==16 && h[0]==2 && h[8]==16 && h[12]==16);
+            for(unsigned i=0;i<16;++i)assert(fgetc(f)==0x72);
+            assert(fgetc(f)==EOF && !fclose(f));
         } else if(!strcmp(mode,"collision")) {
             assert(!mkdir(directory,0700));char path[768];path_for(path,sizeof(path),0);
             FILE *f=fopen(path,"wb");assert(f && fputs("sentinel",f)>=0 && !fclose(f));emit();
