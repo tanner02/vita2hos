@@ -29,6 +29,7 @@ static constexpr uint32_t packed[8]={0x00003c00,0x3c000000,0x38003400,0x00003400
                                    0x3c003c00,0x80003c00,0x00000000,0x3c003800};
 static constexpr unsigned values[8][2]={{16,0},{0,16},{4,8},{4,0},{16,16},{16,0},{0,0},{8,16}};
 static std::atomic<bool> gpu_error;
+static unsigned math_optimization=3;
 static void debug(void *,const char *context,DkResult result,const char *message)
 {
     if(result!=DkResult_Success)gpu_error.store(true);
@@ -59,9 +60,9 @@ static DkMemBlock memory(DkDevice device,uint32_t size)
     maker.flags=DkMemBlockFlags_CpuUncached|DkMemBlockFlags_GpuCached;
     return dkMemBlockCreate(&maker);
 }
-static bool shader(Resources &r,pipeline_stage stage,const char *source,DkShader &output)
+static bool shader(Resources &r,pipeline_stage stage,const char *source,DkShader &output,unsigned optimization=3)
 {
-    DekoCompiler compiler(stage,3);uint32_t size=0,written=0;
+    DekoCompiler compiler(stage,optimization);uint32_t size=0,written=0;
     if(!compiler.CompileGlsl(source) || !v2h_uam_output(compiler,nullptr,0,&size) || size>8U*1024U*1024U)return false;
     std::unique_ptr<void,decltype(&std::free)> bytes(std::malloc(size),std::free);
     if(!bytes || !v2h_uam_output(compiler,bytes.get(),size,&written) || written!=size || !uam_dksh_valid(bytes.get(),size))return false;
@@ -108,7 +109,7 @@ void main(){
     result_data.values[int(gl_FragCoord.x)]=floatBitsToUint(value);color=vec4(0,1,0,1);
 })GLSL";
     uint32_t original=fpscr();bool compiled;
-    {CompileEnvironment environment;compiled=shader(r,pipeline_stage_vertex,vertex,r.vertex) && shader(r,pipeline_stage_fragment,fragment,r.fragment) && shader(r,pipeline_stage_fragment,constant,r.constant);}
+    {CompileEnvironment environment;compiled=shader(r,pipeline_stage_vertex,vertex,r.vertex) && shader(r,pipeline_stage_fragment,fragment,r.fragment,math_optimization) && shader(r,pipeline_stage_fragment,constant,r.constant);}
     uint32_t restored=fpscr();
     if(!compiled || original!=restored || !report(false,"FP original=%08" PRIx32 " restored=%08" PRIx32 " compile_fz=0 compile_round=nearest\n",original,restored))return -1;
     if(!dk_surface_create(r.device,&r.color,8,1,DkImageFormat_RGBA8_Unorm,DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine))return -1;
@@ -117,6 +118,7 @@ void main(){
     DkCmdBufMaker commands;dkCmdBufMakerDefaults(&commands,r.device);r.commands=dkCmdBufCreate(&commands);
     if(!r.commands)return -1;
     auto *bytes=static_cast<unsigned char *>(dkMemBlockGetCpuAddr(r.data));
+    if(!report(false,"MEM input=%016" PRIx64 " result=%016" PRIx64 "\n",dkMemBlockGetGpuAddr(r.data),dkMemBlockGetGpuAddr(r.data)+512))return -1;
     for(unsigned pass=0;pass<5;++pass){
         bool baseline=pass<2;unsigned mode=baseline?0:pass-2;
         if(!report(false,"BEGIN pass=%u\n",pass))return -1;
@@ -168,8 +170,15 @@ void main(){
 }
 extern "C" int gxm_shader_math_probe(void)
 {
-    FILE *flag=std::fopen(FLAG,"rb");if(!flag)return 0;if(std::fclose(flag))return -1;
-    if(!report(true,"shader-math-probe-v1 modes=3 pixels=24 baselines=2\n"))return -1;
+    FILE *flag=std::fopen(FLAG,"rb");if(!flag)return 0;
+    char setting[16]={0};size_t length=std::fread(setting,1,sizeof(setting)-1,flag);bool read_error=std::ferror(flag)!=0;
+    if(std::fclose(flag) || read_error)return -1;
+    math_optimization=3;
+    if(length>=3 && !std::memcmp(setting,"opt=",3)){
+        if(length<4 || setting[3]<'0' || setting[3]>'3')return -1;
+        math_optimization=(unsigned)(setting[3]-'0');
+    }
+    if(!report(true,"shader-math-probe-v1 modes=3 pixels=24 baselines=2 opt=%u\n",math_optimization))return -1;
     Resources r;int result=run(r);
     if(result==-2 || r.pending)return -2;
     if(r.commands)dkCmdBufDestroy(r.commands);

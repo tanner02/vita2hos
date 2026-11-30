@@ -23,12 +23,16 @@ def verify(raw):
     if len(raw) > 16384 or b'\r' in raw or not raw.endswith(b'\n'):
         raise ValueError('Invalid report extent or encoding')
     lines = raw.decode('ascii')[:-1].split('\n')
-    if len(lines) != 37 or lines[0] != 'shader-math-probe-v1 modes=3 pixels=24 baselines=2':
+    header = re.fullmatch(r'shader-math-probe-v1 modes=3 pixels=24 baselines=2 opt=([0-3])', lines[0] if lines else '')
+    if len(lines) != 38 or not header:
         raise ValueError('Wrong header or record count')
     fp = re.fullmatch(r'FP original=([0-9a-f]{8}) restored=([0-9a-f]{8}) compile_fz=0 compile_round=nearest', lines[1])
     if not fp or fp[1] != fp[2]:
         raise ValueError('Compile environment was not restored')
-    row = 2
+    memory = re.fullmatch(r'MEM input=([0-9a-f]{16}) result=([0-9a-f]{16})', lines[2])
+    if not memory or int(memory[2],16) != int(memory[1],16)+512:
+        raise ValueError('Invalid readback buffer offsets')
+    row = 3
     for baseline in range(2):
         if lines[row:row+2] != [f'BEGIN pass={baseline}', f'BASELINE pass={baseline} pixels=8 rgba=ffff00ff guards=1']:
             raise ValueError('Missing clear/draw baseline')
@@ -48,7 +52,7 @@ def verify(raw):
         row += 1
     if lines[row] != 'PASS complete modes=3 pixels=24 guards=3 baselines=2':
         raise ValueError('Incomplete GPU probe')
-    return dict(status='PASS', modes=3, result_vectors=24, component_samples=96, guards=3, baseline_samples=16,
+    return dict(status='PASS', modes=3, optimization=int(header[1]), result_vectors=24, component_samples=96, guards=3, baseline_samples=16,
                 compile_fpscr_restored=True, report_sha256=hashlib.sha256(raw).hexdigest(),
                 scope='Owned native GLSL half-carrier operations; no Vita shader equivalence or game rendering claim')
 
