@@ -130,17 +130,19 @@ void main(){
         DkImageRect rect={0,0,0,8,1,1};DkCopyBuf output={dkMemBlockGetGpuAddr(r.data)+256,64,64};
         dkCmdBufBarrier(r.commands,DkBarrier_Full,0);dkCmdBufCopyImageToBuffer(r.commands,&r.color.view,&rect,&output,0);
         dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
-        if(gpu_error.load())return -1;
+        if(gpu_error.load()){(void)report(false,"ERROR before_submit pass=%u\n",pass);return -1;}
         dkQueueSubmitCommands(r.queue,dkCmdBufFinishList(r.commands));r.pending=true;
         DkFence fence{};dkQueueSignalFence(r.queue,&fence,true);
         dkQueueFlush(r.queue);
         DkResult waited=dkFenceWait(&fence,5000000000LL);
         if(waited!=DkResult_Success){LOG("SHADER_MATH_FENCE pass=%u result=%d queue_error=%u",pass,(int)waited,(unsigned)dkQueueIsInErrorState(r.queue));return -2;}
         r.pending=false;
-        for(unsigned i=64;i<4096;++i)if((i<256 || i>=320) && bytes[i]!=0xa5)return -1;
+        for(unsigned i=64;i<4096;++i)if((i<256 || i>=320) && bytes[i]!=0xa5){
+            (void)report(false,"ERROR guard pass=%u offset=%u actual=%02x\n",pass,i,(unsigned)bytes[i]);return -1;
+        }
         for(unsigned i=0;i<8;++i){
             uint32_t actual;std::memcpy(&actual,bytes+256+i*4,4);uint32_t wanted=baseline?0xffbf8040U:expected(mode,i);
-            if(baseline){if(actual!=wanted){LOG("SHADER_MATH_BASELINE pass=%u pixel=%u expected=%08" PRIx32 " actual=%08" PRIx32,pass,i,wanted,actual);return -1;}continue;}
+            if(baseline){if(actual!=wanted){(void)report(false,"ERROR baseline pass=%u pixel=%u expected=%08" PRIx32 " actual=%08" PRIx32 "\n",pass,i,wanted,actual);return -1;}continue;}
             if(!report(false,"PIXEL mode=%u index=%u packed=%08" PRIx32 " expected=%08" PRIx32 " actual=%08" PRIx32 "\n",mode,i,packed[i],wanted,actual) || actual!=wanted)return -1;
         }
         if(baseline){if(!report(false,"BASELINE pass=%u pixels=8 rgba=ffbf8040 guards=1\n",pass))return -1;}
