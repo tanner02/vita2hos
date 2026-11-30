@@ -106,26 +106,47 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
     if (!glsl_source || !buffer || !size || !capacity)
         return false;
 #ifdef __SWITCH__
+    uint64_t entered=armGetSystemTick(),flag_ticks=0,lookup_ticks=0;
     CompilerGuard guard;
+    uint64_t lock_ticks=armGetSystemTick()-entered;
 #else
     CompilerGuard guard(compiler_lock);
 #endif
 #ifndef UAM_DISABLE_DISK_CACHE
     /* Explicit compiler-input diagnostics must execute the compiler even when
-     * this input is already cached, so their timing/evidence stays meaningful. */
-    if (access(UAM_CAPTURE_PREFIX ".enabled", F_OK) != 0) {
+     * this input is already cached, so their timing/evidence stays meaningful.
+     * Sample once per call, rather than opening an absent flag again after a
+     * cache miss. A subsequent call still observes a newly created flag. */
+#ifdef __SWITCH__
+    uint64_t flag_start=armGetSystemTick();
+#endif
+    const bool capture_requested=access(UAM_CAPTURE_PREFIX ".enabled",F_OK)==0;
+#ifdef __SWITCH__
+    flag_ticks=armGetSystemTick()-flag_start;
+#endif
+    if (!capture_requested) {
 #ifdef __SWITCH__
         uint64_t cache_start=armGetSystemTick();
 #endif
-        if (uam_cache_load(UAM_CACHE_DIRECTORY,UAM_CACHE_REVISION,(uint32_t)stage,
-                           glsl_source,capacity,buffer,size)) {
+        bool hit=uam_cache_load(UAM_CACHE_DIRECTORY,UAM_CACHE_REVISION,(uint32_t)stage,
+                                glsl_source,capacity,buffer,size);
 #ifdef __SWITCH__
-            LOG("UAM_CACHE_HIT stage=%d bytes=%u load_us=%" PRIu64,(int)stage,*size,
-                armTicksToNs(armGetSystemTick()-cache_start)/1000);
+        lookup_ticks=armGetSystemTick()-cache_start;
+#endif
+        if (hit) {
+#ifdef __SWITCH__
+            LOG("UAM_CACHE_HIT stage=%d bytes=%u load_us=%" PRIu64 " lock_us=%" PRIu64 " flag_us=%" PRIu64,
+                (int)stage,*size,armTicksToNs(lookup_ticks)/1000,
+                armTicksToNs(lock_ticks)/1000,armTicksToNs(flag_ticks)/1000);
 #endif
             return true;
         }
     }
+#else
+    const bool capture_requested=true;
+#endif
+#ifdef __SWITCH__
+    uint64_t capture_start=armGetSystemTick();
 #endif
     struct CaptureCleanup {
         bool captured, success = false;
@@ -135,8 +156,9 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
                 unlink(UAM_CAPTURE_PREFIX ".txt");
             }
         }
-    } capture{capture_input(stage, glsl_source)};
+    } capture{capture_requested && capture_input(stage, glsl_source)};
 #ifdef __SWITCH__
+    uint64_t capture_ticks=armGetSystemTick()-capture_start;
     LOG("UAM_COMPILE_ENTER stage=%d captured=%u", (int)stage, (unsigned)capture.captured);
 #endif
 #ifdef __SWITCH__
@@ -144,15 +166,23 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
      * emission, cache persistence and compiler teardown. Both phases
      * are wall times and can include preemption by other guest threads. */
     struct PhaseTiming {
-        uint64_t start = armGetSystemTick(), compiled = 0;
+        uint64_t start = armGetSystemTick(), compiled = 0, submit_ticks = 0;
+        uint64_t entered,lock_ticks,flag_ticks,lookup_ticks,capture_ticks;
         bool success = false;
         ~PhaseTiming() {
             if (success)
-                LOG("UAM_PHASE_TIMING compile_us=%" PRIu64 " output_cleanup_us=%" PRIu64,
+                LOG("UAM_PHASE_TIMING compile_us=%" PRIu64 " output_cleanup_us=%" PRIu64
+                    " lock_us=%" PRIu64 " flag_us=%" PRIu64 " lookup_us=%" PRIu64
+                    " capture_us=%" PRIu64 " submit_us=%" PRIu64 " total_us=%" PRIu64,
                     armTicksToNs(compiled - start) / 1000,
-                    armTicksToNs(armGetSystemTick() - compiled) / 1000);
+                    armTicksToNs(armGetSystemTick() - compiled) / 1000,
+                    armTicksToNs(lock_ticks)/1000,armTicksToNs(flag_ticks)/1000,
+                    armTicksToNs(lookup_ticks)/1000,armTicksToNs(capture_ticks)/1000,
+                    armTicksToNs(submit_ticks)/1000,armTicksToNs(armGetSystemTick()-entered)/1000);
         }
     } timing;
+    timing.entered=entered;timing.lock_ticks=lock_ticks;timing.flag_ticks=flag_ticks;
+    timing.lookup_ticks=lookup_ticks;timing.capture_ticks=capture_ticks;
 #endif
     /* The build links UAM with preserved indirect metadata in IR clones,
      * allowing its normal optimization level without the SSBO emitLDG fault. */
@@ -178,8 +208,14 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
     *buffer = data.release();
     *size = length;
 #ifndef UAM_DISABLE_DISK_CACHE
+#ifdef __SWITCH__
+    uint64_t submit_start=armGetSystemTick();
+#endif
     uam_cache_store(UAM_CACHE_DIRECTORY,UAM_CACHE_REVISION,(uint32_t)stage,
                     glsl_source,*buffer,*size);
+#ifdef __SWITCH__
+    timing.submit_ticks=armGetSystemTick()-submit_start;
+#endif
 #endif
     capture.success = true;
 #ifdef __SWITCH__
