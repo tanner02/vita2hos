@@ -34,4 +34,16 @@ for candidate in bad:
         raise AssertionError('Malformed sidecar accepted')
 state['call'] = dict(index_format=0x01000000, index_count=3)
 decoder.decode_inputs(build([(2, 0, 12, struct.pack('<3I', 0, 70000, 2))]), state)
+state['textures'] = [dict(slot=15, layout=[0, 1, 2, 2, 2, 1, 1024, 2048, 2097152, 1])]
+metadata, payloads = decoder.decode_inputs(build([(5, 15, 2097152, bytes(65536))]), state)
+assert metadata[0]['truncated'] and metadata[0]['kind'] == 'texture-source'
+for candidate in [build([(5, 14, 2097152, bytes(65536))]),
+                  build([(5, 15, 65536, bytes(65536))]),
+                  build([(5, 32, 2097152, bytes(65536))])]:
+    try:
+        decoder.decode_inputs(candidate, state)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Invalid texture descriptor correlation accepted')
 print('PASS input prefixes, U16/U32 requests, correlation and 12 malformed sidecars')

@@ -90,10 +90,10 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
     const GxmDrawCaptureInput *inputs,unsigned input_count)
 {
     if(!state || !call || !gxm_draw_capture_active())return;
-    if(input_count>19 || (input_count && !inputs))return;
+    if(input_count>51 || (input_count && !inputs))return;
     size_t input_cost=input_count?24U:0;
     for(unsigned i=0;i<input_count;++i) {
-        if(!inputs[i].kind || inputs[i].kind>4 || (inputs[i].size && !inputs[i].data))return;
+        if(!inputs[i].kind || inputs[i].kind>5 || (inputs[i].size && !inputs[i].data))return;
         input_cost+=16U+(inputs[i].size>PREFIX_LIMIT?PREFIX_LIMIT:inputs[i].size);
     }
     uint32_t vs=vertex_size>PREFIX_LIMIT?PREFIX_LIMIT:vertex_size;

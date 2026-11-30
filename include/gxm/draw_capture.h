@@ -22,11 +22,12 @@ bool gxm_draw_capture_active(void);
 void gxm_draw_capture_hash_identity(const char *,char output[40]);
 /* First occurrence of each metadata state only. Uniform values and draw counts
  * do not participate in deduplication. Captures are optional and never mutate
- * the supplied state or GPU-owned staging buffers. Texture pixels are omitted. */
+ * the supplied state or GPU-owned staging buffers. */
 void gxm_draw_capture_record(const GxmDrawCaptureState *,const uint32_t call[5],
     const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size);
 /* Sidecar input kinds: 1 vertex stream, 2 original index request, 3 vertex
- * common uniform, 4 fragment common uniform. Sources must already be validated.
+ * common uniform, 4 fragment common uniform, 5 raw texture source (unit 0..31).
+ * Sources must already be validated.
  * Each stores at most 64 KiB; size is the complete validated source span. */
 typedef struct { uint32_t kind,unit,size; const void *data; } GxmDrawCaptureInput;
 void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *,const uint32_t call[5],

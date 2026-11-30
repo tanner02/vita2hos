@@ -2581,7 +2581,7 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
     s.scissor_count=scissor_count;
     for(unsigned i=0;i<scissor_count;++i){uint32_t rect[]={scissors[i].x,scissors[i].y,scissors[i].width,scissors[i].height};memcpy(s.scissors[i],rect,sizeof(rect));}
     s.vertex_layout=vp->uniform_layout;s.fragment_layout=fp->uniform_layout;
-    GxmDrawCaptureInput inputs[19];unsigned count=0;
+    GxmDrawCaptureInput inputs[51];unsigned count=0;
     for(unsigned i=0;i<vp->streamCount && i<16;++i)if(vp->used_streams&(1U<<i)) {
         const void *data=context->state.vertex_streams[i];
         VitaMemBlockInfo *block=SceSysmem_get_vita_memblock_info_for_addr(data);
@@ -2606,6 +2606,17 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
         context->state.two_sided_mode,&color_enabled);
     inputs[count++]=(GxmDrawCaptureInput){3,2,sizeof(vert),&vert};
     inputs[count++]=(GxmDrawCaptureInput){4,3,sizeof(frag),&frag};
+    for(unsigned i=0;i<32;++i)if((s.used_textures|s.expected_textures)&(1U<<i)) {
+        const SceGxmTextureInner *texture=&context->state.textures[i];
+        if(!texture->data_addr || s.texture_layouts[i][0] || !s.texture_layouts[i][8])continue;
+        const void *data=gxm_texture_get_data(texture);
+        VitaMemBlockInfo *block=SceSysmem_get_vita_memblock_info_for_addr(data);
+        if(!block || (uintptr_t)data<(uintptr_t)block->base)continue;
+        uintptr_t offset=(uintptr_t)data-(uintptr_t)block->base;
+        uint32_t size=s.texture_layouts[i][8];
+        if(offset>block->size || size>block->size-offset)continue;
+        inputs[count++]=(GxmDrawCaptureInput){5,i,size,data};
+    }
     gxm_draw_capture_record_inputs(&s,call,snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL,s.vertex_layout.size,
         snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL,s.fragment_layout.size,inputs,count);
 }

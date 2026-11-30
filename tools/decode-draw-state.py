@@ -9,19 +9,19 @@ import struct
 
 METADATA_SIZE, PREFIX_LIMIT = 2600, 65536
 MAX_SIZE = 60 + METADATA_SIZE + 2 * PREFIX_LIMIT
-MAX_INPUT_SIZE = 24 + 19 * (16 + PREFIX_LIMIT)
+MAX_INPUT_SIZE = 24 + 51 * (16 + PREFIX_LIMIT)
 
 
 def decode_inputs(raw, state):
     if not 24 <= len(raw) <= MAX_INPUT_SIZE:
         raise ValueError("Invalid input sidecar size")
     magic, epoch, index, count = struct.unpack_from('<8sQII', raw)
-    if magic != b'V2GXI001' or not 1 <= count <= 19 or index >= 128:
+    if magic != b'V2GXI001' or not 1 <= count <= 51 or index >= 128:
         raise ValueError("Invalid input sidecar header")
     if f'{epoch:016x}' != state['epoch'] or index != state['index']:
         raise ValueError("Input sidecar belongs to another draw")
     cursor, entries, payloads, seen = 24, [], [], set()
-    names = {1: 'vertex-stream', 2: 'indices', 3: 'vertex-common', 4: 'fragment-common'}
+    names = {1: 'vertex-stream', 2: 'indices', 3: 'vertex-common', 4: 'fragment-common', 5: 'texture-source'}
     for _ in range(count):
         if cursor + 16 > len(raw):
             raise ValueError("Truncated input descriptor")
@@ -42,6 +42,10 @@ def decode_inputs(raw, state):
             raise ValueError("Unexpected vertex common-uniform layout")
         if kind == 4 and full != 20:
             raise ValueError("Unexpected fragment common-uniform layout")
+        if kind == 5:
+            texture = next((t for t in state.get('textures', []) if t['slot'] == unit), None)
+            if unit >= 32 or texture is None or texture['layout'][0] or not full or full != texture['layout'][8]:
+                raise ValueError("Texture prefix disagrees with captured layout")
         data = raw[cursor:cursor + stored]
         cursor += stored
         seen.add((kind, unit))
@@ -131,7 +135,7 @@ def main():
     if args.inputs:
         with args.inputs.open('rb') as source:
             metadata['inputs'], payloads = decode_inputs(source.read(MAX_INPUT_SIZE + 1), metadata)
-        metadata['input_scope'] = 'CPU prefixes at first metadata occurrence; common uniforms reconstructed from current state; no textures or GPU-consumption proof'
+        metadata['input_scope'] = 'CPU prefixes at first metadata occurrence; common uniforms reconstructed from current state; raw texture prefixes may be incomplete; no GPU-consumption proof'
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "state.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (args.output / "vertex-uniforms.bin").write_bytes(vertex)
