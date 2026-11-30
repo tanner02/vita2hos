@@ -1,0 +1,53 @@
+"""Validate native packed-half GPU results against a separate IEEE half oracle."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+
+INPUTS = [0x00003c00, 0x3c000000, 0x38003400, 0x00003400,
+          0x3c003c00, 0x80003c00, 0, 0x3c003800]
+
+
+def rgba(mode, word):
+    red, green = struct.unpack('<ee', struct.pack('<I', word))
+    if mode == 2:
+        # Round through half precision independently of the fixture's integer table.
+        red, green = struct.unpack('<ee', struct.pack('<ee', red * .5 + .25, green * .25 + .5))
+    channels = [red, green, 1 if mode == 1 else 0, 0 if mode == 1 else 1]
+    return int.from_bytes(bytes(round(value * 255) for value in channels), 'little')
+
+
+def verify(raw):
+    if len(raw) > 16384 or b'\r' in raw or not raw.endswith(b'\n'):
+        raise ValueError('Invalid report extent or encoding')
+    lines = raw.decode('ascii')[:-1].split('\n')
+    if len(lines) != 30 or lines[0] != 'shader-math-probe-v1 modes=3 pixels=24':
+        raise ValueError('Wrong header or record count')
+    fp = re.fullmatch(r'FP original=([0-9a-f]{8}) restored=([0-9a-f]{8}) compile_fz=0 compile_round=nearest', lines[1])
+    if not fp or fp[1] != fp[2]:
+        raise ValueError('Compile environment was not restored')
+    row = 2
+    for mode in range(3):
+        for index, word in enumerate(INPUTS):
+            wanted = rgba(mode, word)
+            expected = f'PIXEL mode={mode} index={index} packed={word:08x} expected={wanted:08x} actual={wanted:08x}'
+            if lines[row] != expected:
+                raise ValueError(f'GPU result differs from half oracle at mode {mode}, pixel {index}')
+            row += 1
+        if lines[row] != f'GUARDS mode={mode} pass=1':
+            raise ValueError('Missing or failed buffer guards')
+        row += 1
+    if lines[row] != 'PASS complete modes=3 pixels=24 guards=3':
+        raise ValueError('Incomplete GPU probe')
+    return dict(status='PASS', modes=3, pixel_samples=24, guards=3,
+                compile_fpscr_restored=True, report_sha256=hashlib.sha256(raw).hexdigest(),
+                scope='Owned native GLSL half-carrier operations; no Vita shader equivalence or game rendering claim')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('report', type=Path)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.report.read_bytes()), indent=2))

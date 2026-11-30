@@ -180,6 +180,7 @@ add_executable(vita2hos
     source/netlog.c
     source/uam_compiler_iface_c.cpp
     source/uam_output_probe.cpp
+    source/gxm_shader_math_probe.cpp
     source/util.c
     source/vita3k_shader_recompiler_iface_c.cpp
     source/modules/SceCtrl.c
@@ -222,6 +223,10 @@ set_source_files_properties(source/gxm_texture_layout.c PROPERTIES
 # Keep the existing soft-float argument ABI while enabling bounded NEON loads
 # in this object, as for the conversion helpers above.
 set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
+    COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
+# The optional native fixture saves/restores FPSCR; retain the core-register
+# argument ABI while enabling its explicit VFP register instructions.
+set_source_files_properties(source/gxm_shader_math_probe.cpp PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
 # Specialize only the two owned cache writers' stream creation. The adapter

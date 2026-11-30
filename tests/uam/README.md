@@ -105,3 +105,26 @@ captured fragment shaders. Host ASan/UBSan and emulated ARM UBSan wrapper tests
 passed allocation/capacity/cache failure contracts. Real-backend leak detection
 still reports 7,089 bytes in 70 allocations in the file-only baseline as well;
 the explicitly leak-disabled bounds result does not resolve those upstream leaks.
+
+## Native packed-half arithmetic fixture
+
+`/vita2hos/shader-math-probe.enabled` selects a startup-only 8-by-1 offscreen
+render with owned GLSL, before any Vita executable runs. Three passes check
+SSBO-loaded packed-half carriers (including encodings that are subnormal as
+float32), a decimal carrier literal, and half pack/unpack around exact fractional
+arithmetic. The probe saves FPSCR, disables flush-to-zero/default-NaN and selects
+nearest rounding only while compiling its shaders, then restores the complete
+register. Normal launches do not change the floating-point environment.
+
+The report is `/vita2hos/shader-math-probe-v1.txt`. Validate it with
+`python3 tests/uam/verify-shader-math.py /private/shader-math-probe-v1.txt`.
+The independent Python oracle decodes IEEE half values rather than copying the
+fixture's integer reference table. It requires 24 exact RGBA8 pixels and all
+three buffer-guard checks. This tests the native GLSL compiler/backend, not Vita
+GXP equivalence or complete game rendering. Native execution is still required;
+compiling the fixture alone does not establish a passing GPU result.
+
+GPU work must finish its fence before any resources are freed. A failed or
+timed-out fence returns the dedicated process-exit result with allocations still
+mapped, so Horizon reclaims them together. Probe flags/reports must be backed up
+and restored, and HOME must be observed before replacing active SD files.

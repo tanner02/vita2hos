@@ -29,6 +29,7 @@
 #include "gxm/cache_async.h"
 #include "gxm/cache_async_probe.h"
 #include "uam_output_probe.h"
+#include "gxm/shader_math_probe.h"
 #include "netcheck_dialog.h"
 #include "thread_probe.h"
 #include "media_probe.h"
@@ -326,6 +327,13 @@ int main(int argc, char *argv[])
     LOG("Starting at %s", timestr);
     LOG("HOST_CONTROL status=%d",SceNet_host_ready()?host_control_start(remote_stop_process):-1);
 
+    int math_probe=gxm_shader_math_probe();
+    if(math_probe) {
+        if(math_probe==-2)remote_stop_process();
+        LOG("SHADER_MATH_PROBE result=%d",math_probe);
+        if(host_control_finish()<0)remote_stop_process();
+        return math_probe<0?1:0;
+    }
     int output_probe=uam_output_probe();
     if(output_probe) {
         LOG("UAM_OUTPUT_PROBE result=%d",output_probe);
