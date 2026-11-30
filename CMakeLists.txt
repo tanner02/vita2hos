@@ -50,6 +50,7 @@ target_compile_definitions(vita_mspace PRIVATE ONLY_MSPACES=1 USE_LOCKS=0
     HAVE_MMAP=0 HAVE_MORECORE=0 NO_MALLOC_STATS=1)
 
 option(VITA2HOS_SHADER_REPLAY_PROBE "Replace optional math probe with fixed-layout private shader replay" OFF)
+option(VITA2HOS_CACHE_STORE_TIMING "Emit bounded per-store phase timing records to netlog" OFF)
 add_executable(vita2hos
     source/savedata_identity.c
     source/savedata_mount.c
@@ -236,6 +237,10 @@ set_source_files_properties(source/gxm_shader_math_probe.cpp tests/native/shader
 # Keep those implementation inputs and both binary compatibility keys intact.
 set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
     PROPERTY COMPILE_DEFINITIONS fdopen=v2h_cache_fdopen)
+if(VITA2HOS_CACHE_STORE_TIMING)
+    set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
+        PROPERTY COMPILE_DEFINITIONS VITA2HOS_CACHE_STORE_TIMING=1)
+endif()
 # Storage scheduling only: keep compiler output and the validated atomic disk
 # format unchanged, using the existing bounded background cache worker.
 set_property(SOURCE source/uam_compiler_iface_c.cpp APPEND PROPERTY COMPILE_DEFINITIONS

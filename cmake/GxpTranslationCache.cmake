@@ -13,6 +13,7 @@ function(vita2hos_gxp_translation_cache target nx_root)
         "${CMAKE_SOURCE_DIR}/include/gxm/shader_identity.h"
         "${CMAKE_SOURCE_DIR}/source/gxm_compiled_cache.c"
         "${CMAKE_SOURCE_DIR}/source/uam_shader_cache.c"
+        "${CMAKE_SOURCE_DIR}/include/cache_store_timing.h"
         "${CMAKE_SOURCE_DIR}/include/cache_directory_scan.h"
         "${CMAKE_SOURCE_DIR}/include/uam_dksh.h"
         "${CMAKE_SOURCE_DIR}/cmake/GxpTranslationCache.cmake"
