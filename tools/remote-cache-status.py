@@ -12,6 +12,17 @@ spec.loader.exec_module(native_stop)
 COUNTERS = ('enqueued', 'completed', 'discarded', 'deduplicated', 'pending_hits',
             'disk_reads', 'bytes', 'peak_bytes', 'jobs', 'start_result', 'wait_result',
             'foreground_calls', 'quiet_ns')
+STORE_FIELDS = ('phase', 'scan_entries', 'owned_entries', 'error')
+
+
+def validate_store(value):
+    if not isinstance(value, dict):
+        raise ValueError('Invalid cache store diagnostics')
+    if any(type(value.get(k)) is not int or not 0 <= value[k] < 2**32 for k in STORE_FIELDS):
+        raise ValueError('Invalid cache store counter')
+    if value['phase'] > 12:
+        raise ValueError('Invalid cache store phase')
+    return {k: value[k] for k in STORE_FIELDS}
 
 
 def build_request(status):
@@ -27,6 +38,8 @@ def parse_reply(raw):
             reply['protocol'] != 1 or reply.get('kind') != 'cache' or
             type(reply.get('busy')) is not bool):
         raise ValueError('Invalid cache reply')
+    stores = {name: validate_store(reply.get(name)) for name in ('uam_store', 'gxp_store')}
+    result = {'protocol': reply['protocol'], 'kind': reply['kind'], 'busy': reply['busy'], **stores}
     if not reply['busy']:
         if any(type(reply.get(k)) is not int or not 0 <= reply[k] < 2**64 for k in COUNTERS):
             raise ValueError('Invalid cache counter')
@@ -34,8 +47,8 @@ def parse_reply(raw):
             raise ValueError('Invalid cache state')
         if any(reply[k] >= 2**32 for k in ('start_result', 'wait_result', 'foreground_calls')):
             raise ValueError('Invalid native counter width')
-        return {k: reply[k] for k in ('protocol', 'kind', 'busy', *COUNTERS, 'active', 'accepting')}
-    return {k: reply[k] for k in ('protocol', 'kind', 'busy')}
+        result.update({k: reply[k] for k in (*COUNTERS, 'active', 'accepting')})
+    return result
 
 
 def request_status(host, status, timeout=2.0):

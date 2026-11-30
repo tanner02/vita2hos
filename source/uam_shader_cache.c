@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -22,6 +23,36 @@
 #define PATH_SIZE 768U
 
 static struct { char directory[PATH_SIZE];uint64_t bytes;unsigned entries;bool ready; } budget;
+
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "cache progress requires lock-free 32-bit atomics");
+static atomic_uint store_phase = ATOMIC_VAR_INIT(UAM_CACHE_STORE_IDLE);
+static atomic_uint store_scan_entries = ATOMIC_VAR_INIT(0);
+static atomic_uint store_owned_entries = ATOMIC_VAR_INIT(0);
+static atomic_uint store_error = ATOMIC_VAR_INIT(UAM_CACHE_STORE_ERROR_NONE);
+
+static void progress_phase(uint32_t phase)
+{ atomic_store_explicit(&store_phase,phase,memory_order_relaxed); }
+static void progress_finish(uint32_t phase,uint32_t error)
+{
+    atomic_store_explicit(&store_error,error,memory_order_relaxed);
+    progress_phase(phase);
+}
+static void progress_increment(atomic_uint *counter)
+{
+    unsigned value=atomic_load_explicit(counter,memory_order_relaxed);
+    while(value!=UINT32_MAX&&!atomic_compare_exchange_weak_explicit(
+        counter,&value,value+1,memory_order_relaxed,memory_order_relaxed)) {}
+}
+void uam_cache_store_progress_get(UamCacheStoreProgress *progress)
+{
+    if(!progress)return;
+    progress->phase=atomic_load_explicit(&store_phase,memory_order_relaxed);
+    progress->scan_entries=atomic_load_explicit(&store_scan_entries,memory_order_relaxed);
+    progress->owned_entries=atomic_load_explicit(&store_owned_entries,memory_order_relaxed);
+    progress->error=atomic_load_explicit(&store_error,memory_order_relaxed);
+}
+static bool scan_failure(uint32_t error)
+{ progress_finish(UAM_CACHE_STORE_FAILED,error);return false; }
 static void digest(const void *data,size_t size,unsigned char out[20])
 { VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,data,size);vita_sha1_finish(&sha,out); }
 static void put32(unsigned char *p,uint32_t n)
@@ -92,15 +123,23 @@ static bool owned_temporary(const char *name)
 }
 static bool scan_budget(const char *directory)
 {
-    if(budget.ready&&!strcmp(budget.directory,directory))return true;
+    progress_phase(UAM_CACHE_STORE_SCAN_OPEN);
+    if(budget.ready&&!strcmp(budget.directory,directory)) {
+        atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
+        return true;
+    }
     budget.ready=false;budget.bytes=0;budget.entries=0;
-    if(strlen(directory)>=sizeof(budget.directory))return false;
-    DIR *dir=opendir(directory);if(!dir)return false;
+    if(strlen(directory)>=sizeof(budget.directory))
+        return scan_failure(UAM_CACHE_STORE_ERROR_PATH);
+    DIR *dir=opendir(directory);
+    if(!dir)return scan_failure((uint32_t)errno);
     struct dirent *entry;
     int read_error=0;
     for(;;) {
+        progress_phase(UAM_CACHE_STORE_SCAN_READ);
         errno=0;entry=readdir(dir);
         if(!entry){read_error=errno;break;}
+        progress_increment(&store_scan_entries);
         /* Calls are serialized and this scan precedes creation of our temp
          * file, so these are abandoned writes from an interrupted process. */
         if(!owned_name(entry->d_name)&&!owned_temporary(entry->d_name))continue;
@@ -108,51 +147,104 @@ static bool scan_budget(const char *directory)
         struct stat info;
         if(n<=0||(unsigned)n>=sizeof(path))continue;
         if(owned_temporary(entry->d_name)&&!unlink(path))continue;
+        progress_phase(UAM_CACHE_STORE_SCAN_STAT);
         if(stat(path,&info)) {
             if(errno==ENOENT)continue;
-            closedir(dir);return false;
+            int error=errno;progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
+            return scan_failure((uint32_t)error);
         }
         if(!S_ISREG(info.st_mode)||info.st_size<0)continue;
-        if(budget.bytes>UINT64_MAX-(uint64_t)info.st_size){closedir(dir);return false;}
+        if(budget.bytes>UINT64_MAX-(uint64_t)info.st_size) {
+            progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
+            return scan_failure(UAM_CACHE_STORE_ERROR_BUDGET);
+        }
         budget.bytes+=(uint64_t)info.st_size;
-        if(budget.entries==UINT32_MAX){closedir(dir);return false;}
+        if(budget.entries==UINT32_MAX) {
+            progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
+            return scan_failure(UAM_CACHE_STORE_ERROR_BUDGET);
+        }
         budget.entries++;
+        atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
     }
-    if(closedir(dir)||read_error)return false;
+    progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);
+    bool close_failed=closedir(dir)!=0;
+    int close_error=close_failed?errno:0;
+    if(close_failed||read_error) {
+        uint32_t error=(uint32_t)UAM_CACHE_STORE_ERROR_CLOSE;
+        if(read_error)error=(uint32_t)read_error;
+        if(close_error)error=(uint32_t)close_error;
+        return scan_failure(error);
+    }
     strcpy(budget.directory,directory);budget.ready=true;return true;
 }
 
 void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
     const char *source,const void *data,uint32_t size)
 {
-    if(size>BINARY_LIMIT||!uam_dksh_valid(data,size))return;
+    progress_phase(UAM_CACHE_STORE_VALIDATE);
+    atomic_store_explicit(&store_scan_entries,0,memory_order_relaxed);
+    atomic_store_explicit(&store_owned_entries,0,memory_order_relaxed);
+    atomic_store_explicit(&store_error,UAM_CACHE_STORE_ERROR_NONE,memory_order_relaxed);
+    if(size>BINARY_LIMIT||!uam_dksh_valid(data,size)) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_INVALID_DATA);return;
+    }
     char path[PATH_SIZE];size_t length;unsigned char rev[20],src[20],header[HEADER_SIZE]={0};
-    if(!cache_key(directory,revision,stage,source,path,&length,rev,src))return;
-    if(mkdir(directory,0700)&&errno!=EEXIST)return;
+    if(!cache_key(directory,revision,stage,source,path,&length,rev,src)) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_INVALID_KEY);return;
+    }
+    progress_phase(UAM_CACHE_STORE_MKDIR);
+    if(mkdir(directory,0700)&&errno!=EEXIST) {
+        int error=errno;progress_finish(UAM_CACHE_STORE_FAILED,(uint32_t)error);return;
+    }
     if(!scan_budget(directory))return;
+    progress_phase(UAM_CACHE_STORE_SCAN_STAT);
     struct stat previous;bool exists=!stat(path,&previous)&&S_ISREG(previous.st_mode)&&previous.st_size>=0;
     uint64_t old_size=exists?(uint64_t)previous.st_size:0;
     uint64_t retained=budget.bytes>=old_size?budget.bytes-old_size:budget.bytes;
     uint64_t entry_size=HEADER_SIZE+(uint64_t)length+size;
     if(retained>UAM_CACHE_MAX_BYTES||entry_size>UAM_CACHE_MAX_BYTES-retained||
-        (!exists&&budget.entries>=UAM_CACHE_MAX_ENTRIES))return;
+        (!exists&&budget.entries>=UAM_CACHE_MAX_ENTRIES)) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_BUDGET);return;
+    }
     char temporary[PATH_SIZE+16];
     int n=snprintf(temporary,sizeof(temporary),"%s.tmp-XXXXXX",path);
-    if(n<=0||(unsigned)n>=sizeof(temporary))return;
-    int fd=mkstemp(temporary);if(fd<0)return;
-    FILE *file=fdopen(fd,"wb");if(!file){close(fd);unlink(temporary);return;}
+    if(n<=0||(unsigned)n>=sizeof(temporary)) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_PATH);return;
+    }
+    progress_phase(UAM_CACHE_STORE_TEMP_OPEN);
+    int fd=mkstemp(temporary);
+    if(fd<0) {int error=errno;progress_finish(UAM_CACHE_STORE_FAILED,(uint32_t)error);return;}
+    FILE *file=fdopen(fd,"wb");
+    if(!file) {
+        int error=errno;close(fd);unlink(temporary);progress_finish(UAM_CACHE_STORE_FAILED,(uint32_t)error);return;
+    }
     memcpy(header,"V2SHDC01",8);put32(header+8,stage);put32(header+12,(uint32_t)length);put32(header+16,size);
     memcpy(header+20,rev,20);memcpy(header+40,src,20);digest(data,size,header+60);
+    progress_phase(UAM_CACHE_STORE_WRITE);
+    errno=0;
     bool ok=fwrite(header,1,sizeof(header),file)==sizeof(header)&&
         fwrite(source,1,length,file)==length&&fwrite(data,1,size,file)==size;
-    if(fclose(file))ok=false;
-    if(ok&&rename(temporary,path)) {
-        /* Some SD filesystem backends cannot replace an existing name. */
-        if(errno==EEXIST&&exists&&!unlink(path)) {
-            budget.bytes=retained;if(budget.entries)budget.entries--;exists=false;
-            ok=rename(temporary,path)==0;
-        } else ok=false;
+    uint32_t error=ok?UAM_CACHE_STORE_ERROR_NONE:
+        (errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_WRITE);
+    progress_phase(UAM_CACHE_STORE_CLOSE);
+    errno=0;
+    if(fclose(file)) {ok=false;error=errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_CLOSE;}
+    if(ok) {
+        progress_phase(UAM_CACHE_STORE_RENAME);
+        if(rename(temporary,path)) {
+            int rename_error=errno;
+            /* Some SD filesystem backends cannot replace an existing name. */
+            if(rename_error==EEXIST&&exists&&!unlink(path)) {
+                budget.bytes=retained;if(budget.entries)budget.entries--;exists=false;
+                if(rename(temporary,path)) {ok=false;error=errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_RENAME;}
+            } else {ok=false;error=rename_error?(uint32_t)rename_error:UAM_CACHE_STORE_ERROR_RENAME;}
+        }
     }
-    if(ok){budget.bytes=retained+entry_size;if(!exists)budget.entries++;}
-    else unlink(temporary);
+    if(ok) {
+        budget.bytes=retained+entry_size;if(!exists)budget.entries++;
+        atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
+        progress_finish(UAM_CACHE_STORE_DONE,UAM_CACHE_STORE_ERROR_NONE);
+    } else {
+        unlink(temporary);progress_finish(UAM_CACHE_STORE_FAILED,error);
+    }
 }

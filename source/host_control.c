@@ -12,6 +12,8 @@
 #include "config.h"
 #include "host_control.h"
 #include "gxm/cache_async.h"
+#include "gxm/compiled_cache.h"
+#include "uam_shader_cache.h"
 
 #ifndef HOST_CONTROL_FLAG
 #define HOST_CONTROL_FLAG VITA2HOS_ROOT_PATH "/host-control.enabled"
@@ -44,19 +46,32 @@ static bool valid_request(const void *data,size_t size)
 { return valid_message(data,size,stop_request,sizeof(stop_request)); }
 static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
 {
-    V2hGxpCacheStats s;char reply[768];int n;
+    V2hGxpCacheStats s;UamCacheStoreProgress uam,gxp;char reply[768];int n;
+    /* These diagnostics are independent lock-free snapshots. They are useful
+     * even when the queue mutex is busy, and intentionally do not take it. */
+    uam_cache_store_progress_get(&uam);
+    gxm_compiled_cache_store_progress(&gxp);
     if(!v2h_gxp_cache_try_stats(&s))
-        n=snprintf(reply,sizeof(reply),"{\"protocol\":1,\"kind\":\"cache\",\"busy\":true}\n");
+        n=snprintf(reply,sizeof(reply),
+            "{\"protocol\":1,\"kind\":\"cache\",\"busy\":true,"
+            "\"uam_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "},"
+            "\"gxp_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "}}\n",
+            uam.phase,uam.scan_entries,uam.owned_entries,uam.error,
+            gxp.phase,gxp.scan_entries,gxp.owned_entries,gxp.error);
     else n=snprintf(reply,sizeof(reply),
         "{\"protocol\":1,\"kind\":\"cache\",\"busy\":false,"
         "\"enqueued\":%" PRIu64 ",\"completed\":%" PRIu64 ",\"discarded\":%" PRIu64 ","
         "\"deduplicated\":%" PRIu64 ",\"pending_hits\":%" PRIu64 ",\"disk_reads\":%" PRIu64 ","
         "\"bytes\":%" PRIu64 ",\"peak_bytes\":%" PRIu64 ",\"jobs\":%" PRIu64 ","
         "\"start_result\":%" PRIu32 ",\"wait_result\":%" PRIu32 ",\"foreground_calls\":%" PRIu32 ",\"quiet_ns\":%" PRIu64 ","
-        "\"active\":%s,\"accepting\":%s}\n",
+        "\"active\":%s,\"accepting\":%s,"
+        "\"uam_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "},"
+        "\"gxp_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "}}\n",
         s.enqueued,s.completed,s.discarded,s.deduplicated,s.pending_hits,s.disk_reads,
         s.bytes,s.peak_bytes,s.jobs,s.start_result,s.wait_result,s.foreground_calls,s.quiet_ns,
-        s.active?"true":"false",s.accepting?"true":"false");
+        s.active?"true":"false",s.accepting?"true":"false",
+        uam.phase,uam.scan_entries,uam.owned_entries,uam.error,
+        gxp.phase,gxp.scan_entries,gxp.owned_entries,gxp.error);
     if(n>0 && (size_t)n<sizeof(reply))
         (void)sendto(control_socket,reply,(size_t)n,0,(const struct sockaddr *)sender,length);
 }

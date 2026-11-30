@@ -12,15 +12,29 @@ s.loader.exec_module(m)
 
 
 class StatusTests(unittest.TestCase):
+    def store(self):
+        return dict(phase=0, scan_entries=0, owned_entries=0, error=0)
+
     def reply(self):
         return dict(protocol=1, kind='cache', busy=False, active=True, accepting=True,
-                    **{k: 0 for k in m.COUNTERS})
+                    **{k: 0 for k in m.COUNTERS}, uam_store=self.store(), gxp_store=self.store())
 
     def test_values_and_busy(self):
         v = self.reply();v['enqueued'] = 2**64-1
         self.assertEqual(m.parse_reply(json.dumps(v).encode()), v)
-        self.assertEqual(m.parse_reply(b'{"protocol":1,"kind":"cache","busy":true}'),
-                         dict(protocol=1, kind='cache', busy=True))
+        busy = dict(protocol=1, kind='cache', busy=True,
+                    uam_store=self.store(), gxp_store=self.store())
+        self.assertEqual(m.parse_reply(json.dumps(busy).encode()), busy)
+
+    def test_maximum_reply_fits_server_buffer(self):
+        v = self.reply()
+        for key in m.COUNTERS:
+            v[key] = 2**32-1 if key in ('start_result', 'wait_result', 'foreground_calls') else 2**64-1
+        for name in ('uam_store', 'gxp_store'):
+            v[name] = dict(phase=12, scan_entries=2**32-1, owned_entries=2**32-1, error=2**32-1)
+        raw = json.dumps(v, separators=(',', ':')).encode() + b'\n'
+        self.assertLess(len(raw), 768)
+        self.assertEqual(m.parse_reply(raw), v)
 
     def test_invalid(self):
         for key, bad in [('protocol', True), ('busy', 1), ('kind', 'other'),
@@ -28,6 +42,18 @@ class StatusTests(unittest.TestCase):
                          ('enqueued', 2**64), ('start_result', 2**32), ('quiet_ns', 1.5)]:
             v = self.reply();v[key] = bad
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                m.parse_reply(json.dumps(v).encode())
+        for store, key, bad in [('uam_store', 'phase', True), ('uam_store', 'phase', 13),
+                                 ('gxp_store', 'scan_entries', True), ('gxp_store', 'owned_entries', 2**32),
+                                 ('gxp_store', 'error', 2**32)]:
+            v = self.reply();v[store][key] = bad
+            with self.subTest(store=store, key=key, bad=bad), self.assertRaises(ValueError):
+                m.parse_reply(json.dumps(v).encode())
+        for store in ('uam_store', 'gxp_store'):
+            v = dict(protocol=1, kind='cache', busy=True,
+                     uam_store=self.store(), gxp_store=self.store())
+            v[store] = {'phase': 0, 'scan_entries': 0, 'owned_entries': 0, 'error': True}
+            with self.subTest(busy_store=store), self.assertRaises(ValueError):
                 m.parse_reply(json.dumps(v).encode())
         v = self.reply();del v['jobs']
         for raw in [b'', b'x'*769, b'[]', b'null', b'{', json.dumps(v).encode()]:

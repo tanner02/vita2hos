@@ -9,14 +9,17 @@
 #define GXM_COMPILED_CACHE_BYPASS VITA2HOS_ROOT_PATH "/uam-pending.enabled"
 #endif
 
-/* Instantiate the existing exact-input/integrity/atomic-write implementation
- * with independent symbols and static budget. Keep the compiler implementation
- * unchanged so its existing backend revision and warm GLSL cache stay valid. */
+/* Instantiate the exact-input/integrity/atomic-write implementation with
+ * independent symbols, progress atomics and static budget. Keep the compiler
+ * implementation unchanged. A revision update for cache-source changes can
+ * legitimately invalidate entries and incur a cold-cache rebuild. */
 #define uam_cache_load gxm_cache_load_owned
 #define uam_cache_store gxm_cache_store_owned
+#define uam_cache_store_progress_get gxm_cache_store_progress_get_owned
 #include "uam_shader_cache.c"
 #undef uam_cache_load
 #undef uam_cache_store
+#undef uam_cache_store_progress_get
 
 static Mutex cache_lock;
 bool gxm_compiled_cache_load(const char *revision,uint32_t stage,const char *identity,
@@ -37,4 +40,9 @@ void gxm_compiled_cache_store(const char *revision,uint32_t stage,const char *id
     if(access(GXM_COMPILED_CACHE_BYPASS,F_OK)!=0)
         gxm_cache_store_owned(GXM_COMPILED_CACHE_DIRECTORY,revision,stage,identity,data,size);
     mutexUnlock(&cache_lock);
+}
+
+void gxm_compiled_cache_store_progress(UamCacheStoreProgress *progress)
+{
+    gxm_cache_store_progress_get_owned(progress);
 }

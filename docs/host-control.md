@@ -67,6 +67,17 @@ scope depth, and elapsed nanoseconds since the last foreground scope ended.
 scope is active, elapsed time is not a quiet period. These counters diagnose
 scheduling versus persistence failures; cache-file validation is still needed.
 
+Every status reply, including `busy:true`, also contains `uam_store` and
+`gxp_store` objects with `phase`, `scan_entries`, `owned_entries`, and `error`.
+These progress values are read through lock-free atomic getters, outside the
+queue mutex. Each field is an independent atomic read, so neither object is a
+coherent snapshot. `phase` values map to: 0 idle, 1 validate, 2 mkdir, 3 scan
+open, 4 scan read, 5 scan stat, 6 scan close, 7 temporary open, 8 write, 9
+close, 10 rename, 11 done, and 12 failed. `error` is zero for no error, an
+errno value for system failures, or a high-bit logical rejection code. Store
+progress reports the most recent store activity and does not establish that a
+write reached durable storage.
+
 The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
 and normal completion. Hardware verification must show rejection of an invalid
 token, a valid stop returning to HOME, token rotation on relaunch, and clean
