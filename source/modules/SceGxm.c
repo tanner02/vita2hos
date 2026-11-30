@@ -15,6 +15,8 @@
 #include "log.h"
 #include "module.h"
 #include "uam_compiler_iface_c.h"
+#include "native_fpscr.h"
+#include "gxm/shader_input_capture.h"
 #include "util.h"
 #include "vita3k_shader_recompiler_iface_c.h"
 
@@ -667,9 +669,12 @@ static int translate_shader_inner(DkShader *shader, const SceGxmProgram *program
 #endif
 
         LOG("Converting shader (%s) to GLSL...", prefix);
+        bool capture_text=v2h_shader_input_capture_active();uint32_t fp[4]={0};
+        if(capture_text)fp[0]=v2h_native_fpscr();
         uint64_t glsl_start=armGetSystemTick();
         ret = convert_gxp_to_glsl_c(&glsl, program, prefix, false, true, false, false, attributes,
                                     attributeCount, false, false, SHADER_DUMP_CB);
+        if(capture_text)fp[1]=v2h_native_fpscr();
         glsl_ticks=armGetSystemTick()-glsl_start;
         LOG("  ret: %d", ret);
 #if DUMP_SHADER_GLSL
@@ -684,8 +689,11 @@ static int translate_shader_inner(DkShader *shader, const SceGxmProgram *program
 
         LOG("UAM compiling shader (%s)...", prefix);
         uint64_t uam_start=armGetSystemTick();
+        if(capture_text)fp[2]=v2h_native_fpscr();
         ret = uam_compiler_compile_glsl_alloc(stage, glsl, &compiled, &shader_size);
+        if(capture_text)fp[3]=v2h_native_fpscr();
         uam_ticks=armGetSystemTick()-uam_start;
+        if(capture_text)v2h_shader_text_capture(identity,glsl,(uint32_t)stage,fp,ret && shader_size);
         LOG("  compile ret: %d, size: 0x%x", ret, shader_size);
         free(glsl);
         if (!ret || !shader_size) {

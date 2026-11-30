@@ -13,6 +13,7 @@
 
 #include "uam_compiler_iface_c.h"
 #include "config.h"
+#include "native_fpscr.h"
 #include "uam_dksh.h"
 #include "uam_memory_writer.h"
 #ifndef UAM_DISABLE_DISK_CACHE
@@ -107,6 +108,7 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
         return false;
 #ifdef __SWITCH__
     uint64_t entered=armGetSystemTick(),flag_ticks=0,lookup_ticks=0;
+    uint32_t entry_fpscr=v2h_native_fpscr();
     CompilerGuard guard;
     uint64_t lock_ticks=armGetSystemTick()-entered;
 #else
@@ -168,21 +170,23 @@ static bool compile_alloc(pipeline_stage stage, const char *glsl_source, void **
     struct PhaseTiming {
         uint64_t start = armGetSystemTick(), compiled = 0, submit_ticks = 0;
         uint64_t entered,lock_ticks,flag_ticks,lookup_ticks,capture_ticks;
+        uint32_t fpscr;
         bool success = false;
         ~PhaseTiming() {
             if (success)
                 LOG("UAM_PHASE_TIMING compile_us=%" PRIu64 " output_cleanup_us=%" PRIu64
                     " lock_us=%" PRIu64 " flag_us=%" PRIu64 " lookup_us=%" PRIu64
-                    " capture_us=%" PRIu64 " submit_us=%" PRIu64 " total_us=%" PRIu64,
+                    " capture_us=%" PRIu64 " submit_us=%" PRIu64 " total_us=%" PRIu64 " fpscr=%08" PRIx32,
                     armTicksToNs(compiled - start) / 1000,
                     armTicksToNs(armGetSystemTick() - compiled) / 1000,
                     armTicksToNs(lock_ticks)/1000,armTicksToNs(flag_ticks)/1000,
                     armTicksToNs(lookup_ticks)/1000,armTicksToNs(capture_ticks)/1000,
-                    armTicksToNs(submit_ticks)/1000,armTicksToNs(armGetSystemTick()-entered)/1000);
+                    armTicksToNs(submit_ticks)/1000,armTicksToNs(armGetSystemTick()-entered)/1000,fpscr);
         }
     } timing;
     timing.entered=entered;timing.lock_ticks=lock_ticks;timing.flag_ticks=flag_ticks;
     timing.lookup_ticks=lookup_ticks;timing.capture_ticks=capture_ticks;
+    timing.fpscr=entry_fpscr;
 #endif
     /* The build links UAM with preserved indirect metadata in IR clones,
      * allowing its normal optimization level without the SSBO emitLDG fault. */

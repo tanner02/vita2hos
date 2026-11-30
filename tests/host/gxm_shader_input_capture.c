@@ -80,6 +80,25 @@ int main(int argc,char **argv)
             char *small=call();verify_file(0,small);free(small);
             fixture(500);char *large=call();verify_file(1,large);free(large);
             fixture(156);free(call());assert(captures==2 && bytes==1458);
+        } else if(!strcmp(mode,"text")) {
+            const char source[]="#version 430\nvoid main(){}\n";
+            uint32_t fp[]={0x03000000,0x03000080,0x03000080,0x63000080};
+            v2h_shader_text_capture(NULL,source,0,fp,true);assert(!captures);
+            char *identity=call();
+            v2h_shader_text_capture(identity,source,6,fp,true);assert(captures==1);
+            v2h_shader_text_capture(identity,source,4,NULL,true);assert(captures==1);
+            v2h_shader_text_capture(identity,source,4,fp,true);assert(captures==2);
+            assert(bytes==strlen(identity)+88+strlen(source));
+            char path[768];assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0001.glslcap",directory)>0);
+            FILE *f=fopen(path,"rb");assert(f);unsigned char raw[256];size_t n=fread(raw,1,sizeof(raw),f);
+            assert(n==88+strlen(source) && !fclose(f));
+            assert(!memcmp(raw,"V2GXT001",8) && raw[16]==1 && raw[20]==4 && raw[24]==strlen(source));
+            assert(!memcmp(raw+28,fp,sizeof(fp)) && raw[44]==1 && !memcmp(raw+88,source,strlen(source)));
+            /* Text and identities consume one shared attempt/byte budget. */
+            v2h_shader_text_capture(identity,source,4,fp,false);
+            v2h_shader_text_capture(identity,source,4,fp,false);
+            v2h_shader_text_capture(identity,source,4,fp,false);assert(captures==4);
+            free(identity);
         } else if(!strcmp(mode,"collision")) {
             assert(!mkdir(directory,0700));char path[768];file_path(path,sizeof(path),0);
             FILE *f=fopen(path,"wb");assert(f && fputs("sentinel",f)>=0 && !fclose(f));

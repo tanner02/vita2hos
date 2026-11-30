@@ -92,6 +92,7 @@ uam_shader_cache) extra_objects="$build_dir/vita_sha1.o" ;;
 gxm_compiled_cache) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c" ;;
 gxm_cache_async) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c -pthread" ;;
 gxm_draw_capture) extra_objects="$build_dir/vita_sha1.o -pthread" ;;
+gxm_shader_input_capture) extra_objects="$build_dir/vita_sha1.o" ;;
 apputil_slots|savedata_slots) extra_objects="$build_dir/vita_sha1.o" ;;
 trophy_archive|vita_sha1) extra_objects="$build_dir/vita_sha1.o -lcrypto" ;;
 trophy_lifecycle|trophy_context|trophy_unlock)
@@ -114,7 +115,7 @@ if [ "$test" = gxm_draw_capture ]; then
     done
 fi
 if [ "$test" = gxm_shader_input_capture ]; then
-    for mode in disabled bytes collision stream-fail write-fail concurrent; do
+    for mode in disabled bytes collision stream-fail write-fail concurrent text; do
         "$build_dir/$test" "$mode"
     done
 fi
@@ -161,6 +162,7 @@ done
 "$build_dir/host_control"
 python3 tests/host/test_remote_stop.py
 python3 tests/host/test_draw_inputs.py
+python3 tests/host/test_shader_text.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude tests/host/guest_stack_candidates.c -o "$build_dir/guest_stack_candidates"
 "$build_dir/guest_stack_candidates"

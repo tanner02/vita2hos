@@ -167,6 +167,7 @@ add_executable(vita2hos
     source/host_control.c
     source/native_thread_context.c
     source/native_context_svc.s
+    source/native_fpscr.S
     source/thread_probe.c
     source/thread_probe_request.c
     source/load_layout.c
