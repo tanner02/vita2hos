@@ -133,6 +133,7 @@ void main(){
         if(gpu_error.load())return -1;
         dkQueueSubmitCommands(r.queue,dkCmdBufFinishList(r.commands));r.pending=true;
         DkFence fence{};dkQueueSignalFence(r.queue,&fence,true);
+        dkQueueFlush(r.queue);
         DkResult waited=dkFenceWait(&fence,5000000000LL);
         if(waited!=DkResult_Success){LOG("SHADER_MATH_FENCE pass=%u result=%d queue_error=%u",pass,(int)waited,(unsigned)dkQueueIsInErrorState(r.queue));return -2;}
         r.pending=false;
