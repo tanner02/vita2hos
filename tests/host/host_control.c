@@ -20,7 +20,11 @@ bool v2h_gxp_cache_try_stats(V2hGxpCacheStats *out)
         .bytes=UINT64_MAX,.peak_bytes=UINT64_MAX,.jobs=UINT64_MAX,
         .start_result=UINT32_MAX,.wait_result=UINT32_MAX,.foreground_calls=UINT32_MAX,
         .quiet_ns=UINT64_MAX,.backend_write_ns=UINT64_MAX,.backend_write_max_ns=UINT64_MAX,
-        .forced_attempts=UINT64_MAX,.active=true,.accepting=true};return true;
+        .forced_attempts=UINT64_MAX,
+        .writer_cpu={.sampled=false,.current=UINT32_MAX,.preferred=INT32_MIN,
+            .affinity=UINT64_MAX,.allowed=UINT64_MAX,
+            .affinity_result=UINT32_MAX,.allowed_result=UINT32_MAX},
+        .active=false,.accepting=false};return true;
 }
 void uam_cache_store_progress_get(UamCacheStoreProgress *out)
 { *out=(UamCacheStoreProgress){.phase=12,.scan_entries=UINT32_MAX,.owned_entries=UINT32_MAX,.error=UINT32_MAX}; }
@@ -98,7 +102,7 @@ static void get_cache_reply(int fd,bool busy)
     struct pollfd pending={.fd=fd,.events=POLLIN};assert(poll(&pending,1,2000)==1);
     char bytes[1025];ssize_t n=recv(fd,bytes,sizeof(bytes)-1,0);assert(n>0);bytes[n]=0;
     /* Largest supported counters and diagnostics fit the 1024-byte reply. */
-    assert((size_t)n<1024);
+    assert((size_t)n<1024 && n>=2 && bytes[n-2]=='}' && bytes[n-1]=='\n');
     assert(strstr(bytes,"\"kind\":\"cache\"") && strstr(bytes,busy?"\"busy\":true":"\"busy\":false"));
     assert(strstr(bytes,"\"uam_store\":{\"phase\":12,\"scan_entries\":4294967295,\"owned_entries\":4294967295,\"error\":4294967295}"));
     assert(strstr(bytes,"\"gxp_store\":{\"phase\":12,\"scan_entries\":4294967295,\"owned_entries\":4294967295,\"error\":4294967295}"));
@@ -107,7 +111,8 @@ static void get_cache_reply(int fd,bool busy)
         strstr(bytes,"\"foreground_calls\":4294967295") &&
         strstr(bytes,"\"backend_write_ns\":18446744073709551615") &&
         strstr(bytes,"\"backend_write_max_ns\":18446744073709551615") &&
-        strstr(bytes,"\"forced_attempts\":18446744073709551615"));
+        strstr(bytes,"\"forced_attempts\":18446744073709551615") &&
+        strstr(bytes,"\"writer_cpu\":{\"sampled\":false,\"current\":4294967295,\"preferred\":-2147483648,\"affinity\":18446744073709551615,\"allowed\":18446744073709551615,\"affinity_result\":4294967295,\"allowed_result\":4294967295}"));
 }
 int main(void)
 {

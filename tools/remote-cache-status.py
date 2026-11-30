@@ -13,6 +13,8 @@ COUNTERS = ('enqueued', 'completed', 'discarded', 'deduplicated', 'pending_hits'
             'disk_reads', 'bytes', 'peak_bytes', 'jobs', 'start_result', 'wait_result',
             'foreground_calls', 'quiet_ns')
 OPTIONAL_COUNTERS = ('backend_write_ns', 'backend_write_max_ns', 'forced_attempts')
+WRITER_CPU_FIELDS = ('sampled', 'current', 'preferred', 'affinity', 'allowed',
+                     'affinity_result', 'allowed_result')
 STORE_FIELDS = ('phase', 'scan_entries', 'owned_entries', 'error')
 
 
@@ -24,6 +26,22 @@ def validate_store(value):
     if value['phase'] > 12:
         raise ValueError('Invalid cache store phase')
     return {k: value[k] for k in STORE_FIELDS}
+
+
+def validate_writer_cpu(value):
+    if not isinstance(value, dict) or any(k not in value for k in WRITER_CPU_FIELDS):
+        raise ValueError('Invalid writer CPU diagnostics')
+    if type(value['sampled']) is not bool:
+        raise ValueError('Invalid writer CPU sample state')
+    for key in ('current', 'affinity_result', 'allowed_result'):
+        if type(value[key]) is not int or not 0 <= value[key] < 2**32:
+            raise ValueError('Invalid writer CPU counter')
+    if type(value['preferred']) is not int or not -(2**31) <= value['preferred'] < 2**31:
+        raise ValueError('Invalid preferred CPU')
+    for key in ('affinity', 'allowed'):
+        if type(value[key]) is not int or not 0 <= value[key] < 2**64:
+            raise ValueError('Invalid writer CPU mask')
+    return {k: value[k] for k in WRITER_CPU_FIELDS}
 
 
 def build_request(status):
@@ -46,6 +64,8 @@ def parse_reply(raw):
             if type(reply[key]) is not int or not 0 <= reply[key] < 2**64:
                 raise ValueError('Invalid optional cache counter')
             result[key] = reply[key]
+    if 'writer_cpu' in reply:
+        result['writer_cpu'] = validate_writer_cpu(reply['writer_cpu'])
     if not reply['busy']:
         if any(type(reply.get(k)) is not int or not 0 <= reply[k] < 2**64 for k in COUNTERS):
             raise ValueError('Invalid cache counter')

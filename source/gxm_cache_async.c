@@ -135,6 +135,9 @@ static void write_main(void *unused)
     Result affinity_result=v2h_native_get_thread_core_mask(&preferred_core,&affinity_mask,threadGetCurHandle());
     Result allowed_result=svcGetInfo(&allowed_core_mask,InfoType_CoreMask,CUR_PROCESS_HANDLE,0);
     u32 current_core=svcGetCurrentProcessorNumber();
+    V2hGxpCacheCpu cpu_snapshot={.sampled=true,.current=current_core,.preferred=preferred_core,
+        .affinity=affinity_mask,.allowed=allowed_core_mask,
+        .affinity_result=affinity_result,.allowed_result=allowed_result};
     LOG("GXP_CACHE_WRITER_CPU current=%" PRIu32
         " affinity_result=0x%08" PRIx32 " preferred=%" PRId32
         " affinity=0x%016" PRIx64 " allowed_result=0x%08" PRIx32
@@ -142,6 +145,9 @@ static void write_main(void *unused)
         current_core,affinity_result,preferred_core,affinity_mask,allowed_result,allowed_core_mask);
 #endif
     mutexLock(&queue_lock);
+#ifdef __SWITCH__
+    stats.writer_cpu=cpu_snapshot;
+#endif
     for(;;) {
         while(!stopping) {
             uint64_t wait=UINT64_MAX;

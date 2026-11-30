@@ -29,10 +29,13 @@ class StatusTests(unittest.TestCase):
         with self.assertRaises(ValueError):m.parse_reply(json.dumps(malformed_busy).encode())
 
     def test_maximum_reply_fits_server_buffer(self):
-        v = self.reply()
+        v = self.reply()|dict(active=False, accepting=False)
         for key in m.COUNTERS:
             v[key] = 2**32-1 if key in ('start_result', 'wait_result', 'foreground_calls') else 2**64-1
         for key in m.OPTIONAL_COUNTERS:v[key] = 2**64-1
+        v['writer_cpu'] = dict(sampled=False,current=2**32-1,preferred=-(2**31),
+                               affinity=2**64-1,allowed=2**64-1,
+                               affinity_result=2**32-1,allowed_result=2**32-1)
         for name in ('uam_store', 'gxp_store'):
             v[name] = dict(phase=12, scan_entries=2**32-1, owned_entries=2**32-1, error=2**32-1)
         raw = json.dumps(v, separators=(',', ':')).encode() + b'\n'
@@ -44,7 +47,8 @@ class StatusTests(unittest.TestCase):
                          ('active', 0), ('enqueued', True), ('enqueued', -1),
                          ('enqueued', 2**64), ('start_result', 2**32), ('quiet_ns', 1.5),
                          ('backend_write_ns', True), ('backend_write_max_ns', -1),
-                         ('forced_attempts', 2**64)]:
+                         ('forced_attempts', 2**64),
+                         ('writer_cpu', {'sampled': 1})]:
             v = self.reply();v[key] = bad
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
                 m.parse_reply(json.dumps(v).encode())
@@ -69,6 +73,23 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('backend_write_ns',m.parse_reply(json.dumps(old).encode()))
         current=old|dict(backend_write_ns=12,backend_write_max_ns=8,forced_attempts=3)
         self.assertEqual(m.parse_reply(json.dumps(current).encode())['forced_attempts'],3)
+
+    def test_writer_cpu_is_optional_strict_and_busy_safe(self):
+        old=self.reply()
+        self.assertNotIn('writer_cpu',m.parse_reply(json.dumps(old).encode()))
+        cpu=dict(sampled=False,current=0,preferred=-1,affinity=0,allowed=0,
+                 affinity_result=0,allowed_result=0)
+        current=old|dict(writer_cpu=cpu)
+        self.assertEqual(m.parse_reply(json.dumps(current).encode())['writer_cpu'],cpu)
+        for bad in [dict(cpu,preferred=2**31),dict(cpu,affinity=2**64),
+                    dict(cpu,current=True),dict(cpu,allowed_result=-1),
+                    {k:v for k,v in cpu.items() if k!='affinity'}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.parse_reply(json.dumps(old|dict(writer_cpu=bad)).encode())
+        busy=dict(protocol=1,kind='cache',busy=True,
+                  uam_store=self.store(),gxp_store=self.store(),
+                  writer_cpu=dict(cpu,sampled=1))
+        with self.assertRaises(ValueError):m.parse_reply(json.dumps(busy).encode())
 
     def test_bounded_udp_exchange(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
