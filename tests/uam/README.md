@@ -247,3 +247,22 @@ Eleven malformed mutations of an actual native sidecar were rejected. UDP
 coverage is incomplete, so sixteen is the validated subset, not a claim that
 all generated records were recovered. These checks validate the writer/decoder
 path; they do not establish full replay or the cause of game corruption.
+
+
+A bounded original-game capture on `a980e14` recovered 14 validated draw/input
+pairs and 60 shader identities from saved-record logs. All 14 draws matched
+vertex hints; all 55 inspected floating attribute ranges were covered by the
+saved prefixes, with no nonfinite source values. A 384-index UI draw contained
+regular glyph quads. An approximate CPU evaluation of that translated vertex
+shader's position expression produced a regular strip; this is neither full
+shader execution nor native GPU output validation. Eight of nine referenced
+shader identities were replayed through the source translator; one identity
+was not recovered. No rendering-equivalence claim follows from translation.
+
+The inspected glyph draw uses an R8_Unorm 1024-by-2048 atlas and a signed-distance
+field fragment shader. BC3 decoding therefore is not the immediate format
+path for this draw; other assets were not excluded. Atlas pixels and actual
+GPU outputs remain to be captured. The autosave glyph/geometry defects were
+still visible. Remote Stop and fresh HOME were verified, original settings
+restored, and both capture flags independently confirmed absent afterward.
+All captured game bytes and generated shaders remain outside the repository.
