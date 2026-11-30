@@ -23,13 +23,20 @@ def verify(raw):
     if len(raw) > 16384 or b'\r' in raw or not raw.endswith(b'\n'):
         raise ValueError('Invalid report extent or encoding')
     lines = raw.decode('ascii')[:-1].split('\n')
-    if len(lines) != 30 or lines[0] != 'shader-math-probe-v1 modes=3 pixels=24':
+    if len(lines) != 37 or lines[0] != 'shader-math-probe-v1 modes=3 pixels=24 baselines=2':
         raise ValueError('Wrong header or record count')
     fp = re.fullmatch(r'FP original=([0-9a-f]{8}) restored=([0-9a-f]{8}) compile_fz=0 compile_round=nearest', lines[1])
     if not fp or fp[1] != fp[2]:
         raise ValueError('Compile environment was not restored')
     row = 2
+    for baseline in range(2):
+        if lines[row:row+2] != [f'BEGIN pass={baseline}', f'BASELINE pass={baseline} pixels=8 rgba=ffbf8040 guards=1']:
+            raise ValueError('Missing clear/draw baseline')
+        row += 2
     for mode in range(3):
+        if lines[row] != f'BEGIN pass={mode+2}':
+            raise ValueError('Wrong GPU pass order')
+        row += 1
         for index, word in enumerate(INPUTS):
             wanted = rgba(mode, word)
             expected = f'PIXEL mode={mode} index={index} packed={word:08x} expected={wanted:08x} actual={wanted:08x}'
@@ -39,9 +46,9 @@ def verify(raw):
         if lines[row] != f'GUARDS mode={mode} pass=1':
             raise ValueError('Missing or failed buffer guards')
         row += 1
-    if lines[row] != 'PASS complete modes=3 pixels=24 guards=3':
+    if lines[row] != 'PASS complete modes=3 pixels=24 guards=3 baselines=2':
         raise ValueError('Incomplete GPU probe')
-    return dict(status='PASS', modes=3, pixel_samples=24, guards=3,
+    return dict(status='PASS', modes=3, pixel_samples=24, guards=3, baseline_samples=16,
                 compile_fpscr_restored=True, report_sha256=hashlib.sha256(raw).hexdigest(),
                 scope='Owned native GLSL half-carrier operations; no Vita shader equivalence or game rendering claim')
 

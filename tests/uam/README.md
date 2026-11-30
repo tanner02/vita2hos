@@ -118,7 +118,8 @@ register. Normal launches do not change the floating-point environment.
 
 The report is `/vita2hos/shader-math-probe-v1.txt`. Validate it with
 `python3 tests/uam/verify-shader-math.py /private/shader-math-probe-v1.txt`.
-The independent Python oracle decodes IEEE half values rather than copying the
+Two preceding eight-pixel clear/draw controls check the render/readback setup
+before the half operations. The independent Python oracle decodes IEEE half values rather than copying the
 fixture's integer reference table. It requires 24 exact RGBA8 pixels and all
 three buffer-guard checks. This tests the native GLSL compiler/backend, not Vita
 GXP equivalence or complete game rendering. Native execution is still required;

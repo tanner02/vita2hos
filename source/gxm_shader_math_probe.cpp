@@ -1,13 +1,19 @@
 #include <switch.h>
 #include <deko3d.h>
 #include <uam/compiler_iface.h>
+/* Mesa and the runtime logger use the same local macro names. */
+#undef MIN2
+#undef MAX2
+#undef UNUSED
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <atomic>
 #include "config.h"
+#include "log.h"
 #include "uam_memory_writer.h"
 #include "uam_dksh.h"
 #include "gxm/shader_math_probe.h"
@@ -21,6 +27,12 @@ extern "C" {
 static constexpr uint32_t packed[8]={0x00003c00,0x3c000000,0x38003400,0x00003400,
                                    0x3c003c00,0x80003c00,0x00000000,0x3c003800};
 static constexpr unsigned values[8][2]={{16,0},{0,16},{4,8},{4,0},{16,16},{16,0},{0,0},{8,16}};
+static std::atomic<bool> gpu_error;
+static void debug(void *,const char *context,DkResult result,const char *message)
+{
+    if(result!=DkResult_Success)gpu_error.store(true);
+    LOG("SHADER_MATH_DK context=%s result=%d message=%s",context,(int)result,message);
+}
 static bool report(bool fresh,const char *format,...)
 {
     FILE *file=std::fopen(REPORT,fresh?"wb":"ab");if(!file)return false;
@@ -38,7 +50,7 @@ struct CompileEnvironment {
 struct Resources {
     DkDevice device{};DkQueue queue{};DkCmdBuf commands{};
     DkMemBlock command_memory{},data{};GxmShaderCode *code{};
-    dk_surface_t color{};DkShader vertex{},fragment{};bool pending=false;
+    dk_surface_t color{};DkShader vertex{},fragment{},constant{};bool pending=false;
 };
 static DkMemBlock memory(DkDevice device,uint32_t size)
 {
@@ -65,11 +77,13 @@ static uint32_t expected(unsigned mode,unsigned index)
 }
 static int run(Resources &r)
 {
-    DkDeviceMaker device;dkDeviceMakerDefaults(&device);device.flags=DkDeviceFlags_YAxisPointsDown;
+    gpu_error.store(false);
+    DkDeviceMaker device;dkDeviceMakerDefaults(&device);device.flags=DkDeviceFlags_YAxisPointsDown;device.cbDebug=debug;
     r.device=dkDeviceCreate(&device);if(!r.device)return -1;
     DkQueueMaker queue;dkQueueMakerDefaults(&queue,r.device);queue.flags=DkQueueFlags_Graphics;
     r.queue=dkQueueCreate(&queue);if(!r.queue)return -1;
-    const char *vertex="#version 430\nvoid main(){const vec2 p[3]=vec2[3](vec2(-1,-1),vec2(3,-1),vec2(-1,3));gl_Position=vec4(p[gl_VertexID],0,1);}";
+    const char *vertex="#version 430\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}";
+    const char *constant="#version 430\nlayout(location=0) out vec4 color;void main(){color=vec4(.25,.5,.75,1);}";
     const char *fragment=R"GLSL(#version 430
 layout(std430,binding=0) readonly buffer Inputs {uint mode;uint words[8];} input_data;
 layout(location=0) out vec4 color;
@@ -83,7 +97,7 @@ void main(){
     else color=vec4(xy,0,1);
 })GLSL";
     uint32_t original=fpscr();bool compiled;
-    {CompileEnvironment environment;compiled=shader(r,pipeline_stage_vertex,vertex,r.vertex) && shader(r,pipeline_stage_fragment,fragment,r.fragment);}
+    {CompileEnvironment environment;compiled=shader(r,pipeline_stage_vertex,vertex,r.vertex) && shader(r,pipeline_stage_fragment,fragment,r.fragment) && shader(r,pipeline_stage_fragment,constant,r.constant);}
     uint32_t restored=fpscr();
     if(!compiled || original!=restored || !report(false,"FP original=%08" PRIx32 " restored=%08" PRIx32 " compile_fz=0 compile_round=nearest\n",original,restored))return -1;
     if(!dk_surface_create(r.device,&r.color,8,1,DkImageFormat_RGBA8_Unorm,DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine))return -1;
@@ -92,7 +106,9 @@ void main(){
     DkCmdBufMaker commands;dkCmdBufMakerDefaults(&commands,r.device);r.commands=dkCmdBufCreate(&commands);
     if(!r.commands)return -1;
     auto *bytes=static_cast<unsigned char *>(dkMemBlockGetCpuAddr(r.data));
-    for(unsigned mode=0;mode<3;++mode){
+    for(unsigned pass=0;pass<5;++pass){
+        bool baseline=pass<2;unsigned mode=baseline?0:pass-2;
+        if(!report(false,"BEGIN pass=%u\n",pass))return -1;
         std::memset(bytes,0xa5,4096);std::memcpy(bytes,&mode,4);std::memcpy(bytes+4,packed,sizeof(packed));
         dkCmdBufClear(r.commands);dkCmdBufAddMemory(r.commands,r.command_memory,0,65536);
         const DkImageView *view=&r.color.view;dkCmdBufBindRenderTargets(r.commands,&view,1,nullptr);
@@ -105,32 +121,36 @@ void main(){
         dkCmdBufBindColorState(r.commands,&color);dkCmdBufBindColorWriteState(r.commands,&write);dkCmdBufBindMultisampleState(r.commands,&multisample);
         DkViewport viewport={0,0,8,1,0,1};DkScissor scissor={0,0,8,1};
         dkCmdBufSetViewports(r.commands,0,&viewport,1);dkCmdBufSetScissors(r.commands,0,&scissor,1);
-        dkCmdBufClearColorFloat(r.commands,0,DkColorMask_RGBA,0,0,0,1);
-        const DkShader *shaders[]={&r.vertex,&r.fragment};
-        dkCmdBufBindShaders(r.commands,DkStageFlag_Vertex|DkStageFlag_Fragment,shaders,2);
-        dkCmdBufBindStorageBuffer(r.commands,DkStage_Fragment,0,dkMemBlockGetGpuAddr(r.data),36);
+        dkCmdBufClearColorFloat(r.commands,0,DkColorMask_RGBA,pass==0?.25f:0,pass==0?.5f:0,pass==0?.75f:0,1);
+        const DkShader *shaders[]={&r.vertex,baseline?&r.constant:&r.fragment};
+        if(pass)dkCmdBufBindShaders(r.commands,DkStageFlag_Vertex|DkStageFlag_Fragment,shaders,2);
+        if(!baseline)dkCmdBufBindStorageBuffer(r.commands,DkStage_Fragment,0,dkMemBlockGetGpuAddr(r.data),36);
         dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
-        dkCmdBufDraw(r.commands,DkPrimitive_Triangles,3,1,0,0);
+        if(pass)dkCmdBufDraw(r.commands,DkPrimitive_Triangles,3,1,0,0);
         DkImageRect rect={0,0,0,8,1,1};DkCopyBuf output={dkMemBlockGetGpuAddr(r.data)+256,64,64};
         dkCmdBufBarrier(r.commands,DkBarrier_Full,0);dkCmdBufCopyImageToBuffer(r.commands,&r.color.view,&rect,&output,0);
         dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
+        if(gpu_error.load())return -1;
         dkQueueSubmitCommands(r.queue,dkCmdBufFinishList(r.commands));r.pending=true;
         DkFence fence{};dkQueueSignalFence(r.queue,&fence,true);
-        if(dkFenceWait(&fence,5000000000LL)!=DkResult_Success)return -2;
+        DkResult waited=dkFenceWait(&fence,5000000000LL);
+        if(waited!=DkResult_Success){LOG("SHADER_MATH_FENCE pass=%u result=%d queue_error=%u",pass,(int)waited,(unsigned)dkQueueIsInErrorState(r.queue));return -2;}
         r.pending=false;
         for(unsigned i=64;i<4096;++i)if((i<256 || i>=320) && bytes[i]!=0xa5)return -1;
         for(unsigned i=0;i<8;++i){
-            uint32_t actual;std::memcpy(&actual,bytes+256+i*4,4);uint32_t wanted=expected(mode,i);
+            uint32_t actual;std::memcpy(&actual,bytes+256+i*4,4);uint32_t wanted=baseline?0xffbf8040U:expected(mode,i);
+            if(baseline){if(actual!=wanted){LOG("SHADER_MATH_BASELINE pass=%u pixel=%u expected=%08" PRIx32 " actual=%08" PRIx32,pass,i,wanted,actual);return -1;}continue;}
             if(!report(false,"PIXEL mode=%u index=%u packed=%08" PRIx32 " expected=%08" PRIx32 " actual=%08" PRIx32 "\n",mode,i,packed[i],wanted,actual) || actual!=wanted)return -1;
         }
-        if(!report(false,"GUARDS mode=%u pass=1\n",mode))return -1;
+        if(baseline){if(!report(false,"BASELINE pass=%u pixels=8 rgba=ffbf8040 guards=1\n",pass))return -1;}
+        else if(!report(false,"GUARDS mode=%u pass=1\n",mode))return -1;
     }
     return 1;
 }
 extern "C" int gxm_shader_math_probe(void)
 {
     FILE *flag=std::fopen(FLAG,"rb");if(!flag)return 0;if(std::fclose(flag))return -1;
-    if(!report(true,"shader-math-probe-v1 modes=3 pixels=24\n"))return -1;
+    if(!report(true,"shader-math-probe-v1 modes=3 pixels=24 baselines=2\n"))return -1;
     Resources r;int result=run(r);
     if(result==-2 || r.pending)return -2;
     if(r.commands)dkCmdBufDestroy(r.commands);
@@ -140,5 +160,5 @@ extern "C" int gxm_shader_math_probe(void)
     if(r.command_memory)dkMemBlockDestroy(r.command_memory);
     if(r.device)dkDeviceDestroy(r.device);
     if(result<0){(void)report(false,"FAIL\n");return -1;}
-    return report(false,"PASS complete modes=3 pixels=24 guards=3\n")?1:-1;
+    return report(false,"PASS complete modes=3 pixels=24 guards=3 baselines=2\n")?1:-1;
 }
