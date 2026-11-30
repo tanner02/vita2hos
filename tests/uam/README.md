@@ -211,3 +211,39 @@ Persistent texture caching stayed enabled. ASLR and warmed-cache populations
 differed, and compilation continued in both runs, so this is a visual isolation
 result, not an FPS comparison or proof about every vertex artifact. Both runs
 were stopped through authenticated native control and fresh HOME was observed.
+
+
+## Bounded draw-input sidecars
+
+Opt-in draw-state capture now also writes a correlated `.inputs` sidecar.
+Decode a pair with `python3 tools/decode-draw-state.py example.draw
+--inputs example.inputs --output /private/decoded`. The original `.draw`
+format is unchanged. The sidecar uses `V2GXI001`, the same epoch/index, and
+up to 19 descriptors containing kind, unit, full byte count and stored byte
+count, followed by the stored bytes. Each input is limited to 64 KiB and
+charged against the existing shared capture quota before writing.
+
+Inputs comprise validated guest vertex-stream allocation prefixes, the
+original index request, and common vertex/fragment uniforms reconstructed
+from current CPU state. They are first-metadata-occurrence observations,
+not proof of later GPU consumption. Vertex spans are allocation remainders,
+not computed indexed-fetch extents. A prefix can omit referenced vertices;
+the decoder marks truncation explicitly. Common uniforms describe intended
+current values, not readback of a previous PushConstants command. Texture
+pixels are not captured. Full replay therefore needs additional evidence.
+
+The decoder rejects mismatched epoch/index, duplicate kind/unit pairs,
+invalid units, inconsistent prefixes, wrong index-request byte counts,
+unknown common-uniform layouts and trailing bytes. Independent host checks
+cover U16/U32 index formats and twelve malformed sidecars. Native validation
+is required before claiming a complete hardware capture/replay path.
+
+
+Runtime `a980e14` passed the owned 18-case/72-pixel rendering fixture with
+capture enabled, with zero native process/launch/close results and observed
+HOME. Sixteen saved draw/input pairs recovered from this run's UDP logs passed
+the decoder's correlation, extent, index-request and common-uniform checks.
+Eleven malformed mutations of an actual native sidecar were rejected. UDP
+coverage is incomplete, so sixteen is the validated subset, not a claim that
+all generated records were recovered. These checks validate the writer/decoder
+path; they do not establish full replay or the cause of game corruption.
