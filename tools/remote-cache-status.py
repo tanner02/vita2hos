@@ -12,6 +12,7 @@ spec.loader.exec_module(native_stop)
 COUNTERS = ('enqueued', 'completed', 'discarded', 'deduplicated', 'pending_hits',
             'disk_reads', 'bytes', 'peak_bytes', 'jobs', 'start_result', 'wait_result',
             'foreground_calls', 'quiet_ns')
+OPTIONAL_COUNTERS = ('backend_write_ns', 'backend_write_max_ns', 'forced_attempts')
 STORE_FIELDS = ('phase', 'scan_entries', 'owned_entries', 'error')
 
 
@@ -31,7 +32,7 @@ def build_request(status):
 
 
 def parse_reply(raw):
-    if not 1 <= len(raw) <= 768:
+    if not 1 <= len(raw) <= 1024:
         raise ValueError('Invalid cache reply extent')
     reply = json.loads(raw)
     if (not isinstance(reply, dict) or type(reply.get('protocol')) is not int or
@@ -40,6 +41,11 @@ def parse_reply(raw):
         raise ValueError('Invalid cache reply')
     stores = {name: validate_store(reply.get(name)) for name in ('uam_store', 'gxp_store')}
     result = {'protocol': reply['protocol'], 'kind': reply['kind'], 'busy': reply['busy'], **stores}
+    for key in OPTIONAL_COUNTERS:
+        if key in reply:
+            if type(reply[key]) is not int or not 0 <= reply[key] < 2**64:
+                raise ValueError('Invalid optional cache counter')
+            result[key] = reply[key]
     if not reply['busy']:
         if any(type(reply.get(k)) is not int or not 0 <= reply[k] < 2**64 for k in COUNTERS):
             raise ValueError('Invalid cache counter')

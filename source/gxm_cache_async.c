@@ -27,7 +27,7 @@
 #define ASYNC_DIRECTORY_LIMIT 768U
 #define ASYNC_QUIET_NS UINT64_C(250000000)
 #define ASYNC_FORCE_AGE_NS UINT64_C(2000000000)
-#define ASYNC_FORCE_COOLDOWN_NS UINT64_C(2000000000)
+#define ASYNC_FORCE_COOLDOWN_NS UINT64_C(250000000)
 typedef enum { CACHE_GXP, CACHE_UAM } CacheKind;
 
 /* This existing reader has no shared mutable budget/state. Atomic replacement
@@ -120,6 +120,8 @@ static uint64_t forced_wait_ns(uint64_t now)
     }
     return wait;
 }
+static uint64_t saturating_add(uint64_t a,uint64_t b)
+{ return UINT64_MAX-a<b?UINT64_MAX:a+b; }
 static void write_main(void *unused)
 {
     (void)unused;mutexLock(&queue_lock);
@@ -150,13 +152,22 @@ static void write_main(void *unused)
         bool forced=foreground_calls!=0 ||
             armTicksToNs(armGetSystemTick()-last_foreground_tick)<ASYNC_QUIET_NS;
         job->next=NULL;active=job;mutexUnlock(&queue_lock);
+        uint64_t write_start=armGetSystemTick();
         if(job->kind==CACHE_UAM)
             uam_cache_store(job->directory,job->revision,job->stage,job->identity,job->data,job->size);
         else
             gxm_compiled_cache_store(job->revision,job->stage,job->identity,job->data,job->size);
+        uint64_t write_end=armGetSystemTick();
+        uint64_t write_ns=armTicksToNs(write_end-write_start);
         mutexLock(&queue_lock);
         active=NULL;stats.bytes-=job->cost;--stats.jobs;++stats.completed;
-        if(forced) {forced_write_completed=true;last_forced_completion_tick=armGetSystemTick();}
+        stats.backend_write_ns=saturating_add(stats.backend_write_ns,write_ns);
+        if(write_ns>stats.backend_write_max_ns)stats.backend_write_max_ns=write_ns;
+        if(forced) {
+            stats.forced_attempts=saturating_add(stats.forced_attempts,1);
+            forced_write_completed=true;
+            last_forced_completion_tick=write_end;
+        }
         free(job);
     }
 }

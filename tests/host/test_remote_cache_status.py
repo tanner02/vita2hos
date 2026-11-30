@@ -25,21 +25,26 @@ class StatusTests(unittest.TestCase):
         busy = dict(protocol=1, kind='cache', busy=True,
                     uam_store=self.store(), gxp_store=self.store())
         self.assertEqual(m.parse_reply(json.dumps(busy).encode()), busy)
+        malformed_busy=busy|dict(forced_attempts=True)
+        with self.assertRaises(ValueError):m.parse_reply(json.dumps(malformed_busy).encode())
 
     def test_maximum_reply_fits_server_buffer(self):
         v = self.reply()
         for key in m.COUNTERS:
             v[key] = 2**32-1 if key in ('start_result', 'wait_result', 'foreground_calls') else 2**64-1
+        for key in m.OPTIONAL_COUNTERS:v[key] = 2**64-1
         for name in ('uam_store', 'gxp_store'):
             v[name] = dict(phase=12, scan_entries=2**32-1, owned_entries=2**32-1, error=2**32-1)
         raw = json.dumps(v, separators=(',', ':')).encode() + b'\n'
-        self.assertLess(len(raw), 768)
+        self.assertLess(len(raw), 1024)
         self.assertEqual(m.parse_reply(raw), v)
 
     def test_invalid(self):
         for key, bad in [('protocol', True), ('busy', 1), ('kind', 'other'),
                          ('active', 0), ('enqueued', True), ('enqueued', -1),
-                         ('enqueued', 2**64), ('start_result', 2**32), ('quiet_ns', 1.5)]:
+                         ('enqueued', 2**64), ('start_result', 2**32), ('quiet_ns', 1.5),
+                         ('backend_write_ns', True), ('backend_write_max_ns', -1),
+                         ('forced_attempts', 2**64)]:
             v = self.reply();v[key] = bad
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
                 m.parse_reply(json.dumps(v).encode())
@@ -56,8 +61,14 @@ class StatusTests(unittest.TestCase):
             with self.subTest(busy_store=store), self.assertRaises(ValueError):
                 m.parse_reply(json.dumps(v).encode())
         v = self.reply();del v['jobs']
-        for raw in [b'', b'x'*769, b'[]', b'null', b'{', json.dumps(v).encode()]:
+        for raw in [b'', b'x'*1025, b'[]', b'null', b'{', json.dumps(v).encode()]:
             with self.assertRaises(ValueError):m.parse_reply(raw)
+
+    def test_optional_metrics_are_backward_compatible(self):
+        old=self.reply()
+        self.assertNotIn('backend_write_ns',m.parse_reply(json.dumps(old).encode()))
+        current=old|dict(backend_write_ns=12,backend_write_max_ns=8,forced_attempts=3)
+        self.assertEqual(m.parse_reply(json.dumps(current).encode())['forced_attempts'],3)
 
     def test_bounded_udp_exchange(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:

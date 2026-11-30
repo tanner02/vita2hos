@@ -304,19 +304,21 @@ static void forced_test(const unsigned char *a,const unsigned char *b)
     hold();serial=advance(2000000000);entered();
     assert(snapshot().active && snapshot().jobs==2 && snapshot().completed==0);
     advance(3000000000);release();
-    /* Keep foreground activity open. The old second job must wait until two
-     * seconds after the first forced write completes, not burst immediately. */
+    /* Keep foreground activity open. The old second job must wait until the
+     * 250 ms cooldown after the first forced write completes, not burst. */
     for(unsigned i=0;i<2000 && snapshot().active;++i)pause_tick();
     assert(!snapshot().active && snapshot().completed==1 && snapshot().jobs==1);
-    serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);serial=advance(4999999999);wait_again(serial,1);
+    assert(snapshot().forced_attempts==1 && snapshot().backend_write_ns==1000000000 &&
+           snapshot().backend_write_max_ns==1000000000);
+    serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);serial=advance(3249999999);wait_again(serial,1);
     assert(!snapshot().active && snapshot().completed==1);
-    hold();serial=advance(5000000000);entered();
+    hold();serial=advance(3250000000);entered();
     assert(snapshot().active && snapshot().completed==1);
     release();
     for(unsigned i=0;i<2000 && snapshot().active;++i)pause_tick();
-    assert(!snapshot().active && snapshot().completed==2 && !snapshot().jobs);
+    assert(!snapshot().active && snapshot().completed==2 && !snapshot().jobs && snapshot().forced_attempts==2);
     v2h_gxp_cache_foreground_end();assert(!v2h_gxp_cache_finish());cleanup();
-    puts("Async cache: aged forced write under foreground load and 2 s post-completion cooldown PASS");
+    puts("Async cache: aged forced write under foreground load and 250 ms post-completion cooldown PASS");
 }
 static void forced_shutdown_test(const unsigned char *a,const unsigned char *b)
 {
@@ -339,6 +341,7 @@ static void forced_shutdown_test(const unsigned char *a,const unsigned char *b)
 int main(int argc,char **argv)
 {
     alarm(20);
+    assert(saturating_add(UINT64_MAX-2,3)==UINT64_MAX && saturating_add(5,7)==12);
     V2hGxpCacheStats observed,unchanged;memset(&observed,0xa5,sizeof(observed));unchanged=observed;
     mutexLock(&queue_lock);
     assert(!v2h_gxp_cache_try_stats(&observed) && !memcmp(&observed,&unchanged,sizeof(observed)));

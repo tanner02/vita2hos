@@ -46,7 +46,7 @@ static bool valid_request(const void *data,size_t size)
 { return valid_message(data,size,stop_request,sizeof(stop_request)); }
 static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
 {
-    V2hGxpCacheStats s;UamCacheStoreProgress uam,gxp;char reply[768];int n;
+    V2hGxpCacheStats s;UamCacheStoreProgress uam,gxp;char reply[1024];int n;
     /* These diagnostics are independent lock-free snapshots. They are useful
      * even when the queue mutex is busy, and intentionally do not take it. */
     uam_cache_store_progress_get(&uam);
@@ -64,11 +64,13 @@ static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
         "\"deduplicated\":%" PRIu64 ",\"pending_hits\":%" PRIu64 ",\"disk_reads\":%" PRIu64 ","
         "\"bytes\":%" PRIu64 ",\"peak_bytes\":%" PRIu64 ",\"jobs\":%" PRIu64 ","
         "\"start_result\":%" PRIu32 ",\"wait_result\":%" PRIu32 ",\"foreground_calls\":%" PRIu32 ",\"quiet_ns\":%" PRIu64 ","
+        "\"backend_write_ns\":%" PRIu64 ",\"backend_write_max_ns\":%" PRIu64 ",\"forced_attempts\":%" PRIu64 ","
         "\"active\":%s,\"accepting\":%s,"
         "\"uam_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "},"
         "\"gxp_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "}}\n",
         s.enqueued,s.completed,s.discarded,s.deduplicated,s.pending_hits,s.disk_reads,
         s.bytes,s.peak_bytes,s.jobs,s.start_result,s.wait_result,s.foreground_calls,s.quiet_ns,
+        s.backend_write_ns,s.backend_write_max_ns,s.forced_attempts,
         s.active?"true":"false",s.accepting?"true":"false",
         uam.phase,uam.scan_entries,uam.owned_entries,uam.error,
         gxp.phase,gxp.scan_entries,gxp.owned_entries,gxp.error);

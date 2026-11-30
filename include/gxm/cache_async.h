@@ -9,7 +9,7 @@ extern "C" {
 /* Start before guest callers; finish after they quiesce. New writes normally
  * wait for 250 ms without foreground translation/cache activity and no scopes
  * in progress. To bound deferral during continuous activity, a write may be
- * selected once the oldest queued job is 2 s old, with at least 2 s after the
+ * selected once the oldest queued job is 2 s old, with at least 250 ms after the
  * prior forced write completes. An already active write is not preempted.
  * Optional writes may be dropped on allocation/startup failure, capacity
  * pressure or shutdown.
@@ -35,6 +35,10 @@ typedef struct {
     uint32_t wait_result;
     uint32_t foreground_calls;
     uint64_t quiet_ns;
+    /* Backend-call wall time excludes queue-lock wait; total saturates at
+     * UINT64_MAX. Maximum is one call. Forced attempts count completed backend
+     * calls selected by the forced path, not confirmed durable writes. */
+    uint64_t backend_write_ns,backend_write_max_ns,forced_attempts;
     bool active,accepting;
 } V2hGxpCacheStats;
 /* Completed counts writer attempts, not successful durable file writes. */
