@@ -269,7 +269,7 @@ static void quiet_test(const unsigned char *data)
     while(!read_entered)assert(!pthread_cond_wait(&read_changed,&read_gate));
     assert(!pthread_mutex_unlock(&read_gate));
     /* Even after quiet expires, an actual disk API call prevents new writes. */
-    serial=advance(1000000000);wait_again(serial,UINT64_MAX);
+    serial=advance(1000000000);wait_again(serial,1000000000);
     assert(snapshot().jobs==1 && snapshot().completed==0);
     assert(!pthread_mutex_lock(&read_gate));block_read=false;
     assert(!pthread_cond_broadcast(&read_changed));assert(!pthread_mutex_unlock(&read_gate));
@@ -279,17 +279,62 @@ static void quiet_test(const unsigned char *data)
      * GLSL/UAM phase must not look idle after the inner cache read returns. */
     v2h_gxp_cache_foreground_begin();v2h_gxp_cache_foreground_begin();
     expect("r",0,"quiet",data,64);
-    serial=advance(2000000000);wait_again(serial,UINT64_MAX);
+    serial=advance(1200000000);wait_again(serial,800000000);
     serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);
-    v2h_gxp_cache_foreground_end();wait_again(serial,UINT64_MAX);
+    v2h_gxp_cache_foreground_end();wait_again(serial,800000000);
     assert(snapshot().jobs==1 && snapshot().completed==0);
-    serial=advance(2200000000);wait_again(serial,UINT64_MAX);
+    serial=advance(1300000000);wait_again(serial,700000000);
     serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);
     v2h_gxp_cache_foreground_end();wait_again(serial,250000000);
-    serial=advance(2300000000);wait_again(serial,150000000);
-    advance(2500000000);idle();assert(snapshot().completed==1);
+    serial=advance(1400000000);wait_again(serial,150000000);
+    advance(1550000000);idle();assert(snapshot().completed==1);
     assert(!v2h_gxp_cache_finish());cleanup();
-    puts("Async cache: quiet reset, foreground read, nested translation scopes and timed drain PASS");
+    puts("Async cache: quiet reset, foreground read, nested scopes and normal quiet drain PASS");
+}
+static void forced_test(const unsigned char *a,const unsigned char *b)
+{
+    fake_time=true;__atomic_store_n(&fake_tick,0,__ATOMIC_SEQ_CST);
+    assert(!v2h_gxp_cache_start());
+    v2h_gxp_cache_foreground_begin();
+    v2h_gxp_cache_store("r",0,"forced-first",a,64);
+    v2h_gxp_cache_store("r",0,"forced-second",b,64);
+    assert(snapshot().jobs==2 && snapshot().foreground_calls==1);
+    unsigned serial=advance(1999999999);wait_again(serial,1);
+    assert(!snapshot().active && snapshot().completed==0);
+    hold();serial=advance(2000000000);entered();
+    assert(snapshot().active && snapshot().jobs==2 && snapshot().completed==0);
+    advance(3000000000);release();
+    /* Keep foreground activity open. The old second job must wait until two
+     * seconds after the first forced write completes, not burst immediately. */
+    for(unsigned i=0;i<2000 && snapshot().active;++i)pause_tick();
+    assert(!snapshot().active && snapshot().completed==1 && snapshot().jobs==1);
+    serial=__atomic_load_n(&wait_serial,__ATOMIC_SEQ_CST);serial=advance(4999999999);wait_again(serial,1);
+    assert(!snapshot().active && snapshot().completed==1);
+    hold();serial=advance(5000000000);entered();
+    assert(snapshot().active && snapshot().completed==1);
+    release();
+    for(unsigned i=0;i<2000 && snapshot().active;++i)pause_tick();
+    assert(!snapshot().active && snapshot().completed==2 && !snapshot().jobs);
+    v2h_gxp_cache_foreground_end();assert(!v2h_gxp_cache_finish());cleanup();
+    puts("Async cache: aged forced write under foreground load and 2 s post-completion cooldown PASS");
+}
+static void forced_shutdown_test(const unsigned char *a,const unsigned char *b)
+{
+    fake_time=true;__atomic_store_n(&fake_tick,0,__ATOMIC_SEQ_CST);
+    assert(!v2h_gxp_cache_start());v2h_gxp_cache_foreground_begin();hold();
+    v2h_gxp_cache_store("r",0,"forced-active",a,64);
+    v2h_gxp_cache_store("r",0,"forced-cancelled",b,64);
+    advance(2000000000);entered();
+    assert(snapshot().active && snapshot().jobs==2);
+    advance(3000000000);force_timeout=true;
+    assert(v2h_gxp_cache_finish()<0);
+    V2hGxpCacheStats s=snapshot();
+    assert(s.active && !s.accepting && s.jobs==1 && s.discarded==1 && !s.completed);
+    release();force_timeout=false;assert(!v2h_gxp_cache_finish());
+    s=snapshot();assert(!s.active && !s.jobs && s.completed==1 && s.discarded==1);
+    expect("r",0,"forced-active",a,64);miss("r",0,"forced-cancelled");
+    v2h_gxp_cache_foreground_end();cleanup();
+    puts("Async cache: shutdown discards aged queued job and retains active write ownership PASS");
 }
 int main(int argc,char **argv)
 {
@@ -308,6 +353,8 @@ int main(int argc,char **argv)
     gxm_compiled_cache_store("r",0,"race",a,64);
     if(argc>1 && !strcmp(argv[1],"uam")){uam_test(a,b);return 0;}
     if(argc>1 && !strcmp(argv[1],"quiet")){quiet_test(a);return 0;}
+    if(argc>1 && !strcmp(argv[1],"forced")){forced_test(a,b);return 0;}
+    if(argc>1 && !strcmp(argv[1],"forced-stop")){forced_shutdown_test(a,b);return 0;}
     if(argc>1) {
         fail_create=!strcmp(argv[1],"create-fail");fail_start=!strcmp(argv[1],"start-fail");
         fail_close=!strcmp(argv[1],"close-fail");fail_wait=!strcmp(argv[1],"wait-fail");

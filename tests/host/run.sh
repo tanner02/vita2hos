@@ -122,7 +122,7 @@ if [ "$test" = gxm_shader_input_capture ]; then
     done
 fi
 if [ "$test" = gxm_cache_async ]; then
-      for mode in create-fail start-fail close-fail wait-fail cold-finish quiet uam; do
+      for mode in create-fail start-fail close-fail wait-fail cold-finish quiet forced forced-stop uam; do
         "$build_dir/$test" "$mode"
     done
 fi

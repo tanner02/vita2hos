@@ -732,8 +732,8 @@ static int translate_shader(DkShader *shader, const SceGxmProgram *program, pipe
                             char captured_identity[40])
 {
     /* GLSL conversion and native UAM compilation can also perform foreground
-     * filesystem operations. Prevent new cache writes throughout both, with
-     * balanced release on every success/failure path in the implementation. */
+     * filesystem operations. Defer cache writes through both where possible,
+     * with balanced release on every success/failure path in the implementation. */
     v2h_gxp_cache_foreground_begin();
     int result = translate_shader_inner(shader,program,stage,prefix,attributes,attributeCount,
                                          captured_identity);

@@ -26,6 +26,8 @@
 #define ASYNC_BINARY_LIMIT (8U*1024U*1024U)
 #define ASYNC_DIRECTORY_LIMIT 768U
 #define ASYNC_QUIET_NS UINT64_C(250000000)
+#define ASYNC_FORCE_AGE_NS UINT64_C(2000000000)
+#define ASYNC_FORCE_COOLDOWN_NS UINT64_C(2000000000)
 typedef enum { CACHE_GXP, CACHE_UAM } CacheKind;
 
 /* This existing reader has no shared mutable budget/state. Atomic replacement
@@ -36,6 +38,7 @@ typedef struct CacheJob {
     struct CacheJob *next;
     size_t cost;
     uint32_t stage,size;
+    uint64_t accepted_tick;
     CacheKind kind;
     unsigned char digest[20];
     const char *directory,*revision,*identity;
@@ -49,10 +52,13 @@ static bool attempted,created,started,stopping,accepting;
 static CacheJob *head,*tail,*active;
 static V2hGxpCacheStats stats;
 /* Cache API activity brackets all caller-side file checks/reads, not only the
- * copy into the queue. Avoid starting another SD write during a shader burst;
- * an already active atomic write still runs to completion. */
+ * copy into the queue. Prefer avoiding writes during a shader burst; the age
+ * deadline below permits occasional progress during sustained activity. An
+ * already active atomic write still runs to completion. */
 static unsigned foreground_calls;
 static uint64_t last_foreground_tick;
+static bool forced_write_completed;
+static uint64_t last_forced_completion_tick;
 
 void v2h_gxp_cache_foreground_begin(void)
 {
@@ -99,16 +105,38 @@ static void discard_queued(void)
     }
     tail=NULL;
 }
+/* Called with queue_lock held. Queue order is acceptance order, so only the
+ * oldest queued job controls the bounded deferral deadline. */
+static uint64_t forced_wait_ns(uint64_t now)
+{
+    if(!head)return UINT64_MAX;
+    uint64_t age=armTicksToNs(now-head->accepted_tick);
+    uint64_t wait=age>=ASYNC_FORCE_AGE_NS?0:ASYNC_FORCE_AGE_NS-age;
+    if(forced_write_completed) {
+        uint64_t since_completion=armTicksToNs(now-last_forced_completion_tick);
+        uint64_t cooldown=since_completion>=ASYNC_FORCE_COOLDOWN_NS?0:
+            ASYNC_FORCE_COOLDOWN_NS-since_completion;
+        if(cooldown>wait)wait=cooldown;
+    }
+    return wait;
+}
 static void write_main(void *unused)
 {
     (void)unused;mutexLock(&queue_lock);
     for(;;) {
         while(!stopping) {
             uint64_t wait=UINT64_MAX;
-            if(head && !foreground_calls) {
-                uint64_t quiet=armTicksToNs(armGetSystemTick()-last_foreground_tick);
-                if(quiet>=ASYNC_QUIET_NS)break;
-                wait=ASYNC_QUIET_NS-quiet;
+            uint64_t now=armGetSystemTick();
+            if(head) {
+                uint64_t forced_wait=forced_wait_ns(now);
+                if(forced_wait==0)break;
+                wait=forced_wait;
+                if(!foreground_calls) {
+                    uint64_t quiet=armTicksToNs(now-last_foreground_tick);
+                    if(quiet>=ASYNC_QUIET_NS)break;
+                    uint64_t quiet_wait=ASYNC_QUIET_NS-quiet;
+                    if(quiet_wait<wait)wait=quiet_wait;
+                }
             }
             Result result=condvarWaitTimeout(&changed,&queue_lock,wait);
             bool timeout=wait!=UINT64_MAX && result==KERNELRESULT(TimedOut);
@@ -119,13 +147,17 @@ static void write_main(void *unused)
         }
         if(stopping){mutexUnlock(&queue_lock);return;}
         CacheJob *job=head;head=job->next;if(!head)tail=NULL;
+        bool forced=foreground_calls!=0 ||
+            armTicksToNs(armGetSystemTick()-last_foreground_tick)<ASYNC_QUIET_NS;
         job->next=NULL;active=job;mutexUnlock(&queue_lock);
         if(job->kind==CACHE_UAM)
             uam_cache_store(job->directory,job->revision,job->stage,job->identity,job->data,job->size);
         else
             gxm_compiled_cache_store(job->revision,job->stage,job->identity,job->data,job->size);
         mutexLock(&queue_lock);
-        active=NULL;stats.bytes-=job->cost;--stats.jobs;++stats.completed;free(job);
+        active=NULL;stats.bytes-=job->cost;--stats.jobs;++stats.completed;
+        if(forced) {forced_write_completed=true;last_forced_completion_tick=armGetSystemTick();}
+        free(job);
     }
 }
 int v2h_gxp_cache_start(void)
@@ -178,7 +210,7 @@ static void store_foreground(CacheKind kind,const char *directory,const char *re
     }
     CacheJob *job=malloc(cost);
     if(!job){++stats.discarded;mutexUnlock(&queue_lock);return;}
-    *job=(CacheJob){.cost=cost,.stage=stage,.size=size,.kind=kind};memcpy(job->digest,hash,20);
+    *job=(CacheJob){.cost=cost,.stage=stage,.size=size,.kind=kind,.accepted_tick=armGetSystemTick()};memcpy(job->digest,hash,20);
     unsigned char *p=job->storage;
     job->directory=(const char *)p;memcpy(p,directory,dlen+1);p+=dlen+1;
     job->revision=(const char *)p;memcpy(p,revision,rlen+1);p+=rlen+1;
