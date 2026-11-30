@@ -219,7 +219,7 @@ Opt-in draw-state capture now also writes a correlated `.inputs` sidecar.
 Decode a pair with `python3 tools/decode-draw-state.py example.draw
 --inputs example.inputs --output /private/decoded`. The original `.draw`
 format is unchanged. The sidecar uses `V2GXI001`, the same epoch/index, and
-up to 19 descriptors containing kind, unit, full byte count and stored byte
+up to 51 descriptors containing kind, unit, full byte count and stored byte
 count, followed by the stored bytes. Each input is limited to 64 KiB and
 charged against the existing shared capture quota before writing.
 
@@ -230,7 +230,7 @@ not proof of later GPU consumption. Vertex spans are allocation remainders,
 not computed indexed-fetch extents. A prefix can omit referenced vertices;
 the decoder marks truncation explicitly. Common uniforms describe intended
 current values, not readback of a previous PushConstants command. Texture
-pixels are not captured. Full replay therefore needs additional evidence.
+pixels were omitted by the initial `a980e14` writer; the extension below adds raw texture prefixes. Full replay still needs additional evidence.
 
 The decoder rejects mismatched epoch/index, duplicate kind/unit pairs,
 invalid units, inconsistent prefixes, wrong index-request byte counts,
@@ -266,3 +266,22 @@ GPU outputs remain to be captured. The autosave glyph/geometry defects were
 still visible. Remote Stop and fresh HOME were verified, original settings
 restored, and both capture flags independently confirmed absent afterward.
 All captured game bytes and generated shaders remain outside the repository.
+
+
+Raw texture input kind 5 extends sidecars to at most 51 descriptors (19 prior
+inputs plus 32 texture slots). Each texture still stores at most 64 KiB;
+the shared 32 MiB capture quota is unchanged. Sources must fit a known guest
+allocation and the validated mip-chain source span. The decoder requires a
+matching active texture slot, successful captured layout, and an exact full
+source-byte count. This is raw guest storage, which may be swizzled, tiled,
+compressed or contain multiple mip levels; it is not native image readback.
+Only texture samples whose complete addressing/filtering footprint is saved
+can be reconstructed. Prefixes do not establish atlas-wide pixel correctness.
+
+
+Runtime `1c0fa6b` passed the same owned 18-case/72-pixel fixture with texture
+capture enabled, zero process/launch/close results and observed HOME. Nineteen
+recovered draw/input pairs passed the decoder. Three contained complete 1024-byte
+texture sources: all 768 texels matched the fixture's known quadrant patterns,
+including distinct source phases. This checks native source-byte capture and
+mutation snapshots; it does not validate game atlas sampling or GPU image data.
