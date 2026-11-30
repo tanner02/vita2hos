@@ -5,6 +5,7 @@
 #include <psp2/kernel/error.h>
 #include <psp2/kernel/threadmgr.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <stdatomic.h>
 #include <switch.h>
 
@@ -405,6 +406,16 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
     memset(ctx,0,sizeof(*ctx)); ctx->params=snapshot;
     ctx->staging_pool.max_bytes=32U*1024U*1024U;
     ctx->staging_pool.max_count=256;
+    /* Optional regression isolation, sampled only when a context is created.
+     * Zero retention preserves the existing GPU-idle retirement boundary but
+     * allocates fresh transient storage instead of reusing retired blocks. */
+    FILE *no_reuse=fopen(VITA2HOS_ROOT_PATH "/staging-reuse-disabled.enabled","rb");
+    if(no_reuse) {
+        fclose(no_reuse);
+        ctx->staging_pool.max_bytes=0;
+        ctx->staging_pool.max_count=0;
+    }
+    LOG("GXM_STAGING_REUSE context=%p enabled=%u",ctx,(unsigned)(no_reuse==NULL));
     ctx->texture_cache.max_bytes=32U*1024U*1024U;
     ctx->texture_cache.max_count=64;
     ctx->cmdbuf_memblock=blocks[0];
