@@ -2,11 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <switch.h>
 #ifdef __SWITCH__
 #include <inttypes.h>
 #include "log.h"
+extern Result v2h_native_get_thread_core_mask(s32 *,u64 *,Handle);
 #endif
-#include <switch.h>
 #include "config.h"
 #include "gxm/cache_async.h"
 #include "gxm/compiled_cache.h"
@@ -131,7 +132,7 @@ static void write_main(void *unused)
     (void)unused;
 #ifdef __SWITCH__
     s32 preferred_core=-1;u64 affinity_mask=0,allowed_core_mask=0;
-    Result affinity_result=svcGetThreadCoreMask(&preferred_core,&affinity_mask,threadGetCurHandle());
+    Result affinity_result=v2h_native_get_thread_core_mask(&preferred_core,&affinity_mask,threadGetCurHandle());
     Result allowed_result=svcGetInfo(&allowed_core_mask,InfoType_CoreMask,CUR_PROCESS_HANDLE,0);
     u32 current_core=svcGetCurrentProcessorNumber();
     LOG("GXP_CACHE_WRITER_CPU current=%" PRIu32
