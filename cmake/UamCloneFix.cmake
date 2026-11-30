@@ -177,6 +177,7 @@ function(vita2hos_fix_uam_clone nx_root)
             "${nx_root}/include/uam/dksh.h"
             "${nx_root}/include/uam/nv_shader_header.h"
             "${CMAKE_SOURCE_DIR}/source/uam_shader_cache.c"
+            "${CMAKE_SOURCE_DIR}/include/cache_directory_scan.h"
             "${CMAKE_SOURCE_DIR}/include/uam_dksh.h" "${deko_library}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
         file(SHA256 "${input}" input_hash)

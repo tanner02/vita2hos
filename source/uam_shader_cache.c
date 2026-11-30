@@ -10,6 +10,7 @@
 #include "uam_shader_cache.h"
 #include "uam_dksh.h"
 #include "vita_sha1.h"
+#include "cache_directory_scan.h"
 
 #ifndef UAM_CACHE_MAX_BYTES
 #define UAM_CACHE_MAX_BYTES (128U*1024U*1024U)
@@ -121,6 +122,33 @@ static bool owned_temporary(const char *name)
     if(!owned_name(prefix))return false;
     return true;
 }
+#if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
+typedef struct { uint32_t error; } NativeBudgetScan;
+static void native_scan_before_read(void *context)
+{ (void)context;progress_phase(UAM_CACHE_STORE_SCAN_READ); }
+static void native_scan_before_close(void *context)
+{ (void)context;progress_phase(UAM_CACHE_STORE_SCAN_CLOSE); }
+static bool native_scan_entry(void *opaque,const char *name,int32_t type,int64_t size)
+{
+    NativeBudgetScan *scan=opaque;
+    progress_increment(&store_scan_entries);
+    if(!owned_name(name)&&!owned_temporary(name))return true;
+    char path[PATH_SIZE];int n=snprintf(path,sizeof(path),"%s/%s",budget.directory,name);
+    if(n<=0||(unsigned)n>=sizeof(path))return true;
+    if(owned_temporary(name)) {
+        if(!unlink(path)||errno==ENOENT)return true;
+    }
+    progress_phase(UAM_CACHE_STORE_SCAN_STAT);
+    if(type!=FsDirEntryType_File||size<0)return true;
+    if(budget.bytes>UINT64_MAX-(uint64_t)size||budget.entries==UINT32_MAX) {
+        scan->error=UAM_CACHE_STORE_ERROR_BUDGET;return false;
+    }
+    budget.bytes+=(uint64_t)size;budget.entries++;
+    atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
+    return true;
+}
+#endif
+
 static bool scan_budget(const char *directory)
 {
     progress_phase(UAM_CACHE_STORE_SCAN_OPEN);
@@ -131,6 +159,14 @@ static bool scan_budget(const char *directory)
     budget.ready=false;budget.bytes=0;budget.entries=0;
     if(strlen(directory)>=sizeof(budget.directory))
         return scan_failure(UAM_CACHE_STORE_ERROR_PATH);
+#if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
+    strcpy(budget.directory,directory);
+    NativeBudgetScan scan={0};uint32_t error=0;
+    if(!uam_cache_directory_scan_native(directory,native_scan_entry,
+        native_scan_before_read,native_scan_before_close,&scan,&error))
+        return scan_failure(scan.error?scan.error:(error?error:(uint32_t)EIO));
+    budget.ready=true;return true;
+#else
     DIR *dir=opendir(directory);
     if(!dir)return scan_failure((uint32_t)errno);
     struct dirent *entry;
@@ -176,6 +212,7 @@ static bool scan_budget(const char *directory)
         return scan_failure(error);
     }
     strcpy(budget.directory,directory);budget.ready=true;return true;
+#endif
 }
 
 void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
