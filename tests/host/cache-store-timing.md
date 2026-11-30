@@ -24,8 +24,8 @@ Host coverage for the real store hooks uses a deterministic injected clock and
 record sink:
 
 ```sh
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined 
-  -fno-sanitize-recover=all -Itests/host/stubs -Iinclude 
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -Itests/host/stubs -Iinclude \
   tests/host/cache_store_timing.c source/vita_sha1.c -o /tmp/cache-store-timing
 /tmp/cache-store-timing
 ```
@@ -34,4 +34,5 @@ The record is bounded below 512 bytes (410 bytes for maximum-width fields),
 and its accumulated durations saturate instead of wrapping. UDP delivery is
 best effort; missing records must be reported. Host tests do not establish
 native phase timings. The full host runner also includes this fixture.
+
 
