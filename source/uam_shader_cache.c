@@ -11,6 +11,7 @@
 #include "uam_dksh.h"
 #include "vita_sha1.h"
 #include "cache_directory_scan.h"
+#include "cache_file_rename.h"
 #ifdef VITA2HOS_CACHE_STORE_TIMING
 #ifndef V2H_CACHE_STORE_TIMING_STORE
 #define V2H_CACHE_STORE_TIMING_STORE "uam"
@@ -305,7 +306,7 @@ void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
 #endif
                 if(!unlink(path)) {
                     budget.bytes=retained;if(budget.entries)budget.entries--;exists=false;
-                    if(rename(temporary,path)) {ok=false;error=errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_RENAME;}
+                    if(uam_cache_rename_known_file_retry(temporary,path)) {ok=false;error=errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_RENAME;}
                 } else {ok=false;error=rename_error?(uint32_t)rename_error:UAM_CACHE_STORE_ERROR_RENAME;}
             } else {ok=false;error=rename_error?(uint32_t)rename_error:UAM_CACHE_STORE_ERROR_RENAME;}
         }
