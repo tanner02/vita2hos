@@ -83,14 +83,31 @@ function(vita2hos_fix_uam_clone nx_root)
     if(NOT util_result EQUAL 0)
         message(FATAL_ERROR "UAM interval preparation failed: ${util_error}")
     endif()
-    add_library(vita_uam_codegen OBJECT "${output}" "${util_output}")
+    set(store_original "${imported}/codegen/nv50_ir_peephole.cpp")
+    set(store_output "${directory}/nv50_ir_peephole.cpp")
+    set(store_patch "${CMAKE_SOURCE_DIR}/tools/prepare-uam-optimizer.py")
+    set(store_member "mesa-imported_codegen_nv50_ir_peephole.cpp.o")
+    set(store_members "${archive_members}")
+    list(FILTER store_members INCLUDE REGEX "^mesa-imported_codegen_nv50_ir_peephole[.]cpp[.]o$")
+    list(LENGTH store_members store_count)
+    if(NOT store_count EQUAL 1)
+        message(FATAL_ERROR "UAM archive layout changed; expected exactly one ${store_member}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${store_original}" "${store_patch}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${store_patch}"
+        --source "${store_original}" --output "${store_output}"
+        RESULT_VARIABLE store_result ERROR_VARIABLE store_error)
+    if(NOT store_result EQUAL 0)
+        message(FATAL_ERROR "UAM optimizer preparation failed: ${store_error}")
+    endif()
+    add_library(vita_uam_codegen OBJECT "${output}" "${util_output}" "${store_output}")
     target_include_directories(vita_uam_codegen PRIVATE "${imported}")
     # The SDK UAM is built without its unavailable debug-only compiler support.
     target_compile_definitions(vita_uam_codegen PRIVATE NDEBUG HAVE_POSIX_MEMALIGN _POSIX_C_SOURCE=200112L)
     set(fixed_archive "${directory}/libuam.a")
     add_custom_command(OUTPUT "${fixed_archive}"
         COMMAND "${CMAKE_COMMAND}" -E copy "${archive}" "${fixed_archive}"
-        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}" ${interface_member}
+        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}" "${store_member}" ${interface_member}
         COMMAND "${CMAKE_AR}" rcs "${fixed_archive}" $<TARGET_OBJECTS:vita_uam_codegen> ${interface_objects}
         DEPENDS vita_uam_codegen $<TARGET_OBJECTS:vita_uam_codegen> ${interface_dependencies} ${interface_objects} "${archive}"
         COMMAND_EXPAND_LISTS VERBATIM)
@@ -113,7 +130,7 @@ function(vita2hos_fix_uam_clone nx_root)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         set(deko_library "${nx_root}/lib/libdeko3dd.a")
     endif()
-    foreach(input "${archive}" "${original}" "${util_original}" "${util_patch}"
+    foreach(input "${archive}" "${original}" "${util_original}" "${util_patch}" "${store_original}" "${store_patch}"
             "${CMAKE_SOURCE_DIR}/cmake/UamCloneFix.cmake"
             "${CMAKE_SOURCE_DIR}/source/uam_compiler_iface_c.cpp"
             "${CMAKE_SOURCE_DIR}/source/uam_memory_writer.cpp"

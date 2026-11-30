@@ -15,6 +15,7 @@ def main():
     parser.add_argument('--reference-only',action='store_true',help='Run only the original file writer, for upstream baseline checks')
     parser.add_argument('--ignore-upstream-leaks',action='store_true',help='Explicitly disable leak detection; address/undefined checks remain enabled')
     parser.add_argument('--input',type=Path,action='append',default=[])
+    parser.add_argument('--optimizer-source',type=Path,help='Compile and link this optimizer implementation in place of the host build object')
     args=parser.parse_args();build=args.build.resolve();repo=Path(__file__).resolve().parents[2]
     if args.ignore_upstream_leaks and not args.sanitize:parser.error('--ignore-upstream-leaks requires --sanitize')
     entries=json.loads((build/'compile_commands.json').read_text())
@@ -48,6 +49,18 @@ def main():
         positions=[i for i,v in enumerate(link) if (build/v).resolve()==original_interface]
         if len(positions)!=1:raise ValueError('Expected exactly one compiler interface object')
         del link[positions[0]]
+        if args.optimizer_source:
+            optimizer_entry=next(e for e in entries if Path(e['file']).name=='nv50_ir_peephole.cpp')
+            command=shlex.split(optimizer_entry['command']);obj=temporary/'optimizer.o'
+            for flag,value in [('-o',obj),('-MF',temporary/'optimizer.d'),('-MQ',obj)]:
+                if flag in command:command[command.index(flag)+1]=str(value)
+            command[-1]=str(args.optimizer_source.resolve())
+            if args.sanitize:command[1:1]=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
+            subprocess.run(command,cwd=optimizer_entry['directory'],check=True)
+            original_optimizer=(Path(optimizer_entry['directory'])/optimizer_entry['output']).resolve()
+            positions=[i for i,v in enumerate(link) if (build/v).resolve()==original_optimizer]
+            if len(positions)!=1:raise ValueError('Expected exactly one optimizer object')
+            link[positions[0]]=str(obj)
         if args.sanitize:link.insert(1,'-fsanitize=address,undefined')
         executable=temporary/'memory-check';link[link.index('-o')+1]=str(executable)
         subprocess.run(link,cwd=build,check=True)
