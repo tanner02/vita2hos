@@ -161,6 +161,7 @@ done
     -Itests/host/stubs -Iinclude tests/host/host_control.c -pthread -o "$build_dir/host_control"
 "$build_dir/host_control"
 python3 tests/host/test_remote_stop.py
+python3 tests/host/test_remote_cache_status.py
 python3 tests/host/test_draw_inputs.py
 python3 tests/host/test_shader_text.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

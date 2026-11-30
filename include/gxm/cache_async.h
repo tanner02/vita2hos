@@ -29,10 +29,15 @@ typedef struct {
     uint64_t enqueued,completed,discarded,deduplicated,pending_hits,disk_reads;
     uint64_t bytes,peak_bytes,jobs;
     uint32_t start_result;
+    uint32_t wait_result;
+    uint32_t foreground_calls;
+    uint64_t quiet_ns;
     bool active,accepting;
 } V2hGxpCacheStats;
 /* Completed counts writer attempts, not successful durable file writes. */
 void v2h_gxp_cache_stats(V2hGxpCacheStats *);
+/* Never wait for a guest-owned lock; false leaves output unchanged. */
+bool v2h_gxp_cache_try_stats(V2hGxpCacheStats *);
 #ifdef __cplusplus
 }
 #endif

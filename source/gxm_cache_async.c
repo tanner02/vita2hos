@@ -113,6 +113,7 @@ static void write_main(void *unused)
             Result result=condvarWaitTimeout(&changed,&queue_lock,wait);
             bool timeout=wait!=UINT64_MAX && result==KERNELRESULT(TimedOut);
             if(R_FAILED(result) && !timeout) {
+                stats.wait_result=result;
                 accepting=false;stopping=true;discard_queued();break;
             }
         }
@@ -248,9 +249,19 @@ bool v2h_uam_cache_load(const char *directory,const char *revision,uint32_t stag
     v2h_gxp_cache_foreground_begin();bool result=load_foreground(CACHE_UAM,directory,revision,stage,source,capacity,output,size);
     v2h_gxp_cache_foreground_end();return result;
 }
+static void snapshot_stats(V2hGxpCacheStats *output)
+{
+    *output=stats;output->active=active!=NULL;output->accepting=accepting;
+    output->foreground_calls=foreground_calls;
+    output->quiet_ns=armTicksToNs(armGetSystemTick()-last_foreground_tick);
+}
 void v2h_gxp_cache_stats(V2hGxpCacheStats *output)
 {
     if(!output)return;
-    mutexLock(&queue_lock);*output=stats;output->active=active!=NULL;
-    output->accepting=accepting;mutexUnlock(&queue_lock);
+    mutexLock(&queue_lock);snapshot_stats(output);mutexUnlock(&queue_lock);
+}
+bool v2h_gxp_cache_try_stats(V2hGxpCacheStats *output)
+{
+    if(!output || !mutexTryLock(&queue_lock))return false;
+    snapshot_stats(output);mutexUnlock(&queue_lock);return true;
 }

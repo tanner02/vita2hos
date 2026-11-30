@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include <unistd.h>
 #include "config.h"
 #include "host_control.h"
+#include "gxm/cache_async.h"
 
 #ifndef HOST_CONTROL_FLAG
 #define HOST_CONTROL_FLAG VITA2HOS_ROOT_PATH "/host-control.enabled"
@@ -28,14 +30,35 @@ static bool running;
 static int control_socket=-1;
 static atomic_bool stopping;
 static char stop_request[46];
+static char status_request[48];
 static void (*terminate_title)(void);
 
-static bool valid_request(const void *data,size_t size)
+static bool valid_message(const void *data,size_t size,const char *expected,size_t expected_size)
 {
-    if(size!=sizeof(stop_request))return false;
+    if(size!=expected_size)return false;
     const unsigned char *bytes=data;unsigned difference=0;
-    for(size_t i=0;i<sizeof(stop_request);++i)difference|=bytes[i]^(unsigned char)stop_request[i];
+    for(size_t i=0;i<expected_size;++i)difference|=bytes[i]^(unsigned char)expected[i];
     return difference==0;
+}
+static bool valid_request(const void *data,size_t size)
+{ return valid_message(data,size,stop_request,sizeof(stop_request)); }
+static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
+{
+    V2hGxpCacheStats s;char reply[768];int n;
+    if(!v2h_gxp_cache_try_stats(&s))
+        n=snprintf(reply,sizeof(reply),"{\"protocol\":1,\"kind\":\"cache\",\"busy\":true}\n");
+    else n=snprintf(reply,sizeof(reply),
+        "{\"protocol\":1,\"kind\":\"cache\",\"busy\":false,"
+        "\"enqueued\":%" PRIu64 ",\"completed\":%" PRIu64 ",\"discarded\":%" PRIu64 ","
+        "\"deduplicated\":%" PRIu64 ",\"pending_hits\":%" PRIu64 ",\"disk_reads\":%" PRIu64 ","
+        "\"bytes\":%" PRIu64 ",\"peak_bytes\":%" PRIu64 ",\"jobs\":%" PRIu64 ","
+        "\"start_result\":%" PRIu32 ",\"wait_result\":%" PRIu32 ",\"foreground_calls\":%" PRIu32 ",\"quiet_ns\":%" PRIu64 ","
+        "\"active\":%s,\"accepting\":%s}\n",
+        s.enqueued,s.completed,s.discarded,s.deduplicated,s.pending_hits,s.disk_reads,
+        s.bytes,s.peak_bytes,s.jobs,s.start_result,s.wait_result,s.foreground_calls,s.quiet_ns,
+        s.active?"true":"false",s.accepting?"true":"false");
+    if(n>0 && (size_t)n<sizeof(reply))
+        (void)sendto(control_socket,reply,(size_t)n,0,(const struct sockaddr *)sender,length);
 }
 static void control_main(void *unused)
 {
@@ -48,7 +71,12 @@ static void control_main(void *unused)
         if(!(pending.revents&POLLIN))break;
         unsigned char message[96];struct sockaddr_in sender;socklen_t length=sizeof(sender);
         ssize_t count=recvfrom(control_socket,message,sizeof(message),0,(struct sockaddr *)&sender,&length);
-        if(count<0 || !valid_request(message,(size_t)count))continue;
+        if(count<0)continue;
+        if(!valid_request(message,(size_t)count)) {
+            if(valid_message(message,(size_t)count,status_request,sizeof(status_request)))
+                send_cache_status(&sender,length);
+            continue;
+        }
         if(atomic_exchange_explicit(&stopping,true,memory_order_acq_rel))break;
         static const char reply[]="V2HOS-STOPPING/1\n";
         (void)sendto(control_socket,reply,sizeof(reply)-1,0,(struct sockaddr *)&sender,length);
@@ -98,6 +126,7 @@ int host_control_start(void (*terminate)(void))
     for(unsigned i=0;i<16;++i) {nonce[i*2]=hex[random[i]>>4];nonce[i*2+1]=hex[random[i]&15];}
     nonce[32]=0;
     memcpy(stop_request,"V2HOS-STOP/1 ",13);memcpy(stop_request+13,nonce,32);stop_request[45]='\n';
+    memcpy(status_request,"V2HOS-STATUS/1 ",15);memcpy(status_request+15,nonce,32);status_request[47]='\n';
     control_socket=fd;terminate_title=terminate;atomic_store_explicit(&stopping,false,memory_order_release);
     /* Higher priority than the guest main, sleeping in poll: a busy guest on
      * the same core cannot starve an authenticated stop request. */

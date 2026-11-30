@@ -1,0 +1,67 @@
+"""Read authenticated native cache counters without stopping the title."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import sys
+
+spec = importlib.util.spec_from_file_location('native_stop', Path(__file__).with_name('remote-stop.py'))
+native_stop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(native_stop)
+COUNTERS = ('enqueued', 'completed', 'discarded', 'deduplicated', 'pending_hits',
+            'disk_reads', 'bytes', 'peak_bytes', 'jobs', 'start_result', 'wait_result',
+            'foreground_calls', 'quiet_ns')
+
+
+def build_request(status):
+    port, packet = native_stop.build_request(status)
+    return port, packet.replace(b'V2HOS-STOP/1 ', b'V2HOS-STATUS/1 ', 1)
+
+
+def parse_reply(raw):
+    if not 1 <= len(raw) <= 768:
+        raise ValueError('Invalid cache reply extent')
+    reply = json.loads(raw)
+    if (not isinstance(reply, dict) or type(reply.get('protocol')) is not int or
+            reply['protocol'] != 1 or reply.get('kind') != 'cache' or
+            type(reply.get('busy')) is not bool):
+        raise ValueError('Invalid cache reply')
+    if not reply['busy']:
+        if any(type(reply.get(k)) is not int or not 0 <= reply[k] < 2**64 for k in COUNTERS):
+            raise ValueError('Invalid cache counter')
+        if any(type(reply.get(k)) is not bool for k in ('active', 'accepting')):
+            raise ValueError('Invalid cache state')
+        if any(reply[k] >= 2**32 for k in ('start_result', 'wait_result', 'foreground_calls')):
+            raise ValueError('Invalid native counter width')
+        return {k: reply[k] for k in ('protocol', 'kind', 'busy', *COUNTERS, 'active', 'accepting')}
+    return {k: reply[k] for k in ('protocol', 'kind', 'busy')}
+
+
+def request_status(host, status, timeout=2.0):
+    if not 0.1 <= timeout <= 10:
+        raise ValueError('Invalid request timeout')
+    port, packet = build_request(status)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+        connection.settimeout(timeout)
+        connection.connect((host, port))
+        connection.send(packet)
+        return parse_reply(connection.recv(1024))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', required=True)
+    parser.add_argument('--status-file', type=Path, required=True)
+    parser.add_argument('--timeout', type=float, default=2.0)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(request_status(args.host, json.loads(args.status_file.read_text()), args.timeout)))
+    except (OSError, ValueError):
+        print('Cache status unavailable; retrieve fresh native control metadata.', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

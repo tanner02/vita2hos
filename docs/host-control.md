@@ -52,6 +52,21 @@ Metadata was fetched again after the guest-execution marker to avoid caching
 an outgoing process's token. Native occupied-port and network-failure injection
 remain untested; the occupied-port fallback has real-UDP host coverage.
 
+Read-only cache counters can be queried using the same private metadata:
+
+```sh
+python tools/remote-cache-status.py --host SWITCH_IP --status-file PRIVATE_STATUS.json
+```
+
+The authenticated `V2HOS-STATUS/1` request never waits for the cache mutex. If it
+cannot acquire it immediately, it replies `busy:true`; STOP does not acquire
+that mutex at all. A successful snapshot includes queue size, accepted jobs,
+writer attempts, pending hits, disk reads, startup/wait results, foreground
+scope depth, and elapsed nanoseconds since the last foreground scope ended.
+`completed` counts write attempts, not durable successes. While a foreground
+scope is active, elapsed time is not a quiet period. These counters diagnose
+scheduling versus persistence failures; cache-file validation is still needed.
+
 The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
 and normal completion. Hardware verification must show rejection of an invalid
 token, a valid stop returning to HOME, token rotation on relaunch, and clean

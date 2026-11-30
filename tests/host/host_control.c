@@ -8,6 +8,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "gxm/cache_async.h"
+static atomic_bool cache_busy;
+bool v2h_gxp_cache_try_stats(V2hGxpCacheStats *out)
+{
+    if(atomic_load(&cache_busy))return false;
+    *out=(V2hGxpCacheStats){.enqueued=UINT64_MAX,.completed=7,.jobs=3,
+        .foreground_calls=2,.quiet_ns=123,.accepting=true};return true;
+}
 static char flag_path[512],status_path[512],temp_path[512];
 static unsigned test_port;
 #define HOST_CONTROL_FLAG flag_path
@@ -75,6 +83,13 @@ static void get_reply(int fd)
     static const char expected[]="V2HOS-STOPPING/1\n";
     assert(count==(ssize_t)sizeof(expected)-1 && !memcmp(bytes,expected,sizeof(expected)-1));
 }
+static void get_cache_reply(int fd,bool busy)
+{
+    struct pollfd pending={.fd=fd,.events=POLLIN};assert(poll(&pending,1,2000)==1);
+    char bytes[1024];ssize_t n=recv(fd,bytes,sizeof(bytes)-1,0);assert(n>0);bytes[n]=0;
+    assert(strstr(bytes,"\"kind\":\"cache\"") && strstr(bytes,busy?"\"busy\":true":"\"busy\":false"));
+    if(!busy)assert(strstr(bytes,"\"enqueued\":18446744073709551615") && strstr(bytes,"\"foreground_calls\":2"));
+}
 int main(void)
 {
     char directory[]="/tmp/codex-host-control-XXXXXX";assert(mkdtemp(directory));
@@ -102,6 +117,11 @@ int main(void)
     char bad[97];memset(bad,'x',sizeof(bad));send_packet(client,port,bad,sizeof(bad));
     send_packet(client,port,command,45);command[20]^=1;send_packet(client,port,command,46);command[20]^=1;
     no_reply(client);assert(!atomic_load(&terminated));
+    char query[48];memcpy(query,"V2HOS-STATUS/1 ",15);memcpy(query+15,command+13,33);
+    query[18]^=1;send_packet(client,port,query,sizeof(query));no_reply(client);query[18]^=1;
+    send_packet(client,port,query,sizeof(query));get_cache_reply(client,false);
+    atomic_store(&cache_busy,true);send_packet(client,port,query,sizeof(query));get_cache_reply(client,true);
+    assert(!atomic_load(&terminated));
     send_packet(client,port,command,sizeof(command));get_reply(client);
     assert(!host_control_finish() && atomic_load(&terminated)==1 && access(status_path,F_OK));
     assert(host_control_start(terminate_mock)==1);read_ready(command,&port);assert(memcmp(command,old,46));

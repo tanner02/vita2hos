@@ -294,6 +294,13 @@ static void quiet_test(const unsigned char *data)
 int main(int argc,char **argv)
 {
     alarm(20);
+    V2hGxpCacheStats observed,unchanged;memset(&observed,0xa5,sizeof(observed));unchanged=observed;
+    mutexLock(&queue_lock);
+    assert(!v2h_gxp_cache_try_stats(&observed) && !memcmp(&observed,&unchanged,sizeof(observed)));
+    mutexUnlock(&queue_lock);
+    v2h_gxp_cache_foreground_begin();v2h_gxp_cache_foreground_begin();
+    assert(v2h_gxp_cache_try_stats(&observed) && observed.foreground_calls==2);
+    v2h_gxp_cache_foreground_end();v2h_gxp_cache_foreground_end();
     char temp[]="/tmp/v2h-async-XXXXXX";assert(mkdtemp(temp));strcpy(directory,temp);
     assert(snprintf(bypass,sizeof(bypass),"%s/bypass",directory)>0);
     unsigned char a[64],b[64];binary(a,64,17);binary(b,64,29);
