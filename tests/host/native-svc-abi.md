@@ -1,7 +1,8 @@
 # Native ARM32 SVC bridge check
 
-This focused Unicorn test executes the assembled bridge and the original
-`svc32.o` archive member. It checks SVC register marshalling, preferred core,
+This focused Unicorn test executes the assembled bridge (or the symbol from a
+linked ARM32 ELF) and the original `svc32.o` archive member. It checks SVC
+register marshalling, preferred core,
 the full 64-bit mask, failure output preservation, 8-byte stack alignment, SP,
 LR, and r4-r11. The vendor negative case must show its observed SP -4 and r4
 clobber. This tests this one SVC call path; it is not a general libnx ABI audit.

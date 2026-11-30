@@ -1,7 +1,8 @@
 """Execute the actual ARM32 svcGetThreadCoreMask bridge with Unicorn.
 
 Build an object from source/native_context_svc.s with the SDK A32 assembler,
-then run this file with --bridge-object and the extracted libnx32 svc32.o.
+or use the linked ARM32 ELF, then run with --bridge-object and the extracted
+libnx32 svc32.o.
 """
 import argparse
 from pathlib import Path
@@ -41,6 +42,8 @@ VENDOR_OBJECT = None
 def load_function(path, name):
     with Path(path).open('rb') as stream:
         elf = ELFFile(stream)
+        if elf.elfclass != 32 or not elf.little_endian or elf.header['e_machine'] != 'EM_ARM':
+            raise ValueError(f'{path}: expected little-endian ARM32 ELF')
         table = next(section for section in elf.iter_sections()
                      if section.header['sh_type'] == 'SHT_SYMTAB')
         symbols = table.get_symbol_by_name(name)
@@ -48,14 +51,17 @@ def load_function(path, name):
             raise ValueError(f'{path}: missing function symbol {name}')
         symbol = symbols[0]
         section = elf.get_section(symbol['st_shndx'])
-        start, size = symbol['st_value'], symbol['st_size']
+        start = symbol['st_value'] - section['sh_addr']
+        size = symbol['st_size']
         data = section.data()
+        if start < 0 or start > len(data):
+            raise ValueError(f'{path}: invalid section offset for {name}')
         if not size:
             # Some prebuilt libnx archive objects use one function per
             # .text.<symbol> section but omit ELF st_size.
             size = len(data) - start
-        if not size:
-            raise ValueError(f'{path}: empty function symbol {name}')
+        if not size or start + size > len(data):
+            raise ValueError(f'{path}: invalid function extent for {name}')
         return data[start:start + size]
 
 
