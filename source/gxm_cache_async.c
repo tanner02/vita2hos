@@ -2,6 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __SWITCH__
+#include <inttypes.h>
+#include "log.h"
+#endif
 #include <switch.h>
 #include "config.h"
 #include "gxm/cache_async.h"
@@ -124,7 +128,19 @@ static uint64_t saturating_add(uint64_t a,uint64_t b)
 { return UINT64_MAX-a<b?UINT64_MAX:a+b; }
 static void write_main(void *unused)
 {
-    (void)unused;mutexLock(&queue_lock);
+    (void)unused;
+#ifdef __SWITCH__
+    s32 preferred_core=-1;u64 affinity_mask=0,allowed_core_mask=0;
+    Result affinity_result=svcGetThreadCoreMask(&preferred_core,&affinity_mask,threadGetCurHandle());
+    Result allowed_result=svcGetInfo(&allowed_core_mask,InfoType_CoreMask,CUR_PROCESS_HANDLE,0);
+    u32 current_core=svcGetCurrentProcessorNumber();
+    LOG("GXP_CACHE_WRITER_CPU current=%" PRIu32
+        " affinity_result=0x%08" PRIx32 " preferred=%" PRId32
+        " affinity=0x%016" PRIx64 " allowed_result=0x%08" PRIx32
+        " allowed=0x%016" PRIx64,
+        current_core,affinity_result,preferred_core,affinity_mask,allowed_result,allowed_core_mask);
+#endif
+    mutexLock(&queue_lock);
     for(;;) {
         while(!stopping) {
             uint64_t wait=UINT64_MAX;
