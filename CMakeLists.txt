@@ -49,6 +49,7 @@ add_library(vita_mspace STATIC external/dlmalloc/dlmalloc.cc)
 target_compile_definitions(vita_mspace PRIVATE ONLY_MSPACES=1 USE_LOCKS=0
     HAVE_MMAP=0 HAVE_MORECORE=0 NO_MALLOC_STATS=1)
 
+option(VITA2HOS_SHADER_REPLAY_PROBE "Replace optional math probe with fixed-layout private shader replay" OFF)
 add_executable(vita2hos
     source/savedata_identity.c
     source/savedata_mount.c
@@ -181,7 +182,7 @@ add_executable(vita2hos
     source/netlog.c
     source/uam_compiler_iface_c.cpp
     source/uam_output_probe.cpp
-    source/gxm_shader_math_probe.cpp
+    $<IF:$<BOOL:${VITA2HOS_SHADER_REPLAY_PROBE}>,tests/native/shader_replay.cpp,source/gxm_shader_math_probe.cpp>
     source/util.c
     source/vita3k_shader_recompiler_iface_c.cpp
     source/modules/SceCtrl.c
@@ -227,7 +228,7 @@ set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 # The optional native fixture saves/restores FPSCR; retain the core-register
 # argument ABI while enabling its explicit VFP register instructions.
-set_source_files_properties(source/gxm_shader_math_probe.cpp PROPERTIES
+set_source_files_properties(source/gxm_shader_math_probe.cpp tests/native/shader_replay.cpp PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
 # Specialize only the two owned cache writers' stream creation. The adapter
