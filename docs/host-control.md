@@ -93,3 +93,7 @@ and normal completion. Hardware verification must show rejection of an invalid
 token, a valid stop returning to HOME, token rotation on relaunch, and clean
 normal completion with the status file removed. Host tests do not establish
 Switch execution or native AM behavior.
+
+Runtime `4633917` replaces native POSIX enumeration plus one stat per entry with batches of 16 native directory entries, using the returned file type and size. It resolves the mounted filesystem through fsdev, keeps its borrowed handle open, consumes short batches until a zero-entry read, and retains the existing ownership filters, temporary-file cleanup, quotas and atomic replacement. Desktop enumeration and the writer's 250 ms quiet policy are unchanged. The native-path host fixture covers short batches, metadata totals, cleanup, malformed counts/names, overflow and service failures under ASan/UBSan; it observes no per-entry stat calls.
+
+On the original-game console run, the first successful status sample observed both stores idle. The UAM store first reported DONE two seconds later, and both stores reported DONE four seconds after that initial sample, with 2,534 and 3,291 owned entries and no reported errors. These are polling bounds including scheduling and writes, not exact scan durations or an FPS measurement. Later samples still showed queued work accumulating with foreground scopes active; faster enumeration does not resolve that separate deferral issue.
