@@ -9,6 +9,48 @@ import struct
 
 METADATA_SIZE, PREFIX_LIMIT = 2600, 65536
 MAX_SIZE = 60 + METADATA_SIZE + 2 * PREFIX_LIMIT
+MAX_INPUT_SIZE = 24 + 19 * (16 + PREFIX_LIMIT)
+
+
+def decode_inputs(raw, state):
+    if not 24 <= len(raw) <= MAX_INPUT_SIZE:
+        raise ValueError("Invalid input sidecar size")
+    magic, epoch, index, count = struct.unpack_from('<8sQII', raw)
+    if magic != b'V2GXI001' or not 1 <= count <= 19 or index >= 128:
+        raise ValueError("Invalid input sidecar header")
+    if f'{epoch:016x}' != state['epoch'] or index != state['index']:
+        raise ValueError("Input sidecar belongs to another draw")
+    cursor, entries, payloads, seen = 24, [], [], set()
+    names = {1: 'vertex-stream', 2: 'indices', 3: 'vertex-common', 4: 'fragment-common'}
+    for _ in range(count):
+        if cursor + 16 > len(raw):
+            raise ValueError("Truncated input descriptor")
+        kind, unit, full, stored = struct.unpack_from('<4I', raw, cursor)
+        cursor += 16
+        if kind not in names or (kind, unit) in seen:
+            raise ValueError("Invalid or repeated input kind/unit")
+        if (kind == 1 and unit >= len(state['streams'])) or (kind == 2 and unit != 0) or (kind in (3, 4) and unit != kind - 1):
+            raise ValueError("Invalid input unit")
+        if stored != min(full, PREFIX_LIMIT) or cursor + stored > len(raw):
+            raise ValueError("Incomplete or inconsistent input prefix")
+        if kind == 2:
+            call = state['call']
+            # Vita index formats: U16=0, U32=0x01000000.
+            if call['index_format'] not in (0, 0x01000000) or full != call['index_count'] * (2 if call['index_format'] == 0 else 4):
+                raise ValueError("Index payload disagrees with draw request")
+        if kind == 3 and full != 36:
+            raise ValueError("Unexpected vertex common-uniform layout")
+        if kind == 4 and full != 20:
+            raise ValueError("Unexpected fragment common-uniform layout")
+        data = raw[cursor:cursor + stored]
+        cursor += stored
+        seen.add((kind, unit))
+        entries.append(dict(kind=names[kind], unit=unit, size=full, saved=stored,
+                            truncated=stored < full, sha256=hashlib.sha256(data).hexdigest()))
+        payloads.append(data)
+    if cursor != len(raw):
+        raise ValueError("Trailing input sidecar bytes")
+    return entries, payloads
 
 
 def decode(raw):
@@ -81,13 +123,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("record", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--inputs", type=Path, help="Correlated V2GXI001 input sidecar")
     args = parser.parse_args()
     with args.record.open("rb") as source:
         metadata, vertex, fragment = decode(source.read(MAX_SIZE + 1))
+    payloads = []
+    if args.inputs:
+        with args.inputs.open('rb') as source:
+            metadata['inputs'], payloads = decode_inputs(source.read(MAX_INPUT_SIZE + 1), metadata)
+        metadata['input_scope'] = 'CPU prefixes at first metadata occurrence; common uniforms reconstructed from current state; no textures or GPU-consumption proof'
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "state.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (args.output / "vertex-uniforms.bin").write_bytes(vertex)
     (args.output / "fragment-uniforms.bin").write_bytes(fragment)
+    for entry, data in zip(metadata.get('inputs', []), payloads):
+        (args.output / f"{entry['kind']}-{entry['unit']}.bin").write_bytes(data)
     print(json.dumps(metadata, indent=2))
 
 
