@@ -174,3 +174,30 @@ while compilation continued; the autosave glyph/alpha corruption remained.
 Native Remote Stop acknowledged the request and fresh HOME was observed.
 The original executable hash and settings were verified/restored afterward.
 This is neither a completed game test nor a matched performance comparison.
+
+
+## Compiler stage timing and staging isolation
+
+Runtime `f1922e8` checks the pending-input flag once before a cache lookup and
+skips a second absent-flag open on a miss. Changes between calls still take
+effect. Host ASan/UBSan integration checks cover cold/hit calls, live flag
+creation/removal, capture cleanup, corruption, capacity and concurrent callers.
+Native owned rendering passed 18 cases and 72 exact pixel checks.
+
+The existing `UAM_PHASE_TIMING` row now includes `lock_us`, `flag_us`,
+`lookup_us`, `capture_us`, `submit_us` and `total_us`. Submission is included
+within `output_cleanup_us`; do not add it again when totaling the phases.
+Times include preemption. A bounded original-game run recorded 44 complete
+rows: median compile 252,785.5 us, lookup 141,292 us, flag 11,639 us and
+submission 357 us. The new-revision cache was cold, compilation continued
+when stopped, and the UI corruption persisted. This is no FPS comparison.
+
+For an isolated storage-lifetime comparison, runtime `4c20664` accepts
+`/vita2hos/staging-reuse-disabled.enabled` at context creation. It sets the
+transient pool's retention limits to zero, preserving GPU-idle retirement,
+per-draw snapshots and cache invalidation. Persistent texture caching remains
+enabled. `GXM_STAGING_REUSE` records the selected mode. Back up and restore
+this flag; changes require a new context/title launch. With reuse disabled,
+the native owned guest passed 18 cases and 72 exact pixels, ring guards and
+zero process/launch/close results, followed by observed HOME. This validates
+the diagnostic mode; it does not yet identify the game's regression cause.
