@@ -10,13 +10,13 @@ INPUTS = [0x00003c00, 0x3c000000, 0x38003400, 0x00003400,
           0x3c003c00, 0x80003c00, 0, 0x3c003800]
 
 
-def rgba(mode, word):
+def result_words(mode, word):
     red, green = struct.unpack('<ee', struct.pack('<I', word))
     if mode == 2:
         # Round through half precision independently of the fixture's integer table.
         red, green = struct.unpack('<ee', struct.pack('<ee', red * .5 + .25, green * .25 + .5))
     channels = [red, green, 1 if mode == 1 else 0, 0 if mode == 1 else 1]
-    return int.from_bytes(bytes(round(value * 255) for value in channels), 'little')
+    return struct.unpack('<4I', struct.pack('<4f', *channels))
 
 
 def verify(raw):
@@ -30,7 +30,7 @@ def verify(raw):
         raise ValueError('Compile environment was not restored')
     row = 2
     for baseline in range(2):
-        if lines[row:row+2] != [f'BEGIN pass={baseline}', f'BASELINE pass={baseline} pixels=8 rgba=ffbf8040 guards=1']:
+        if lines[row:row+2] != [f'BEGIN pass={baseline}', f'BASELINE pass={baseline} pixels=8 rgba=ffff00ff guards=1']:
             raise ValueError('Missing clear/draw baseline')
         row += 2
     for mode in range(3):
@@ -38,8 +38,8 @@ def verify(raw):
             raise ValueError('Wrong GPU pass order')
         row += 1
         for index, word in enumerate(INPUTS):
-            wanted = rgba(mode, word)
-            expected = f'PIXEL mode={mode} index={index} packed={word:08x} expected={wanted:08x} actual={wanted:08x}'
+            wanted = ','.join(f'{value:08x}' for value in result_words(mode, word))
+            expected = f'VALUE mode={mode} index={index} packed={word:08x} grid=ff00ff00 expected={wanted} actual={wanted}'
             if lines[row] != expected:
                 raise ValueError(f'GPU result differs from half oracle at mode {mode}, pixel {index}')
             row += 1
@@ -48,7 +48,7 @@ def verify(raw):
         row += 1
     if lines[row] != 'PASS complete modes=3 pixels=24 guards=3 baselines=2':
         raise ValueError('Incomplete GPU probe')
-    return dict(status='PASS', modes=3, pixel_samples=24, guards=3, baseline_samples=16,
+    return dict(status='PASS', modes=3, result_vectors=24, component_samples=96, guards=3, baseline_samples=16,
                 compile_fpscr_restored=True, report_sha256=hashlib.sha256(raw).hexdigest(),
                 scope='Owned native GLSL half-carrier operations; no Vita shader equivalence or game rendering claim')
 

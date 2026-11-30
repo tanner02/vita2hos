@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <atomic>
+#include <array>
 #include "config.h"
 #include "log.h"
 #include "uam_memory_writer.h"
@@ -69,11 +70,18 @@ static bool shader(Resources &r,pipeline_stage stage,const char *source,DkShader
     DkShaderMaker maker;dkShaderMakerDefaults(&maker,code,0);dkShaderInitialize(&output,&maker);
     return true;
 }
-static uint32_t expected(unsigned mode,unsigned index)
+static uint32_t fraction_bits(unsigned value)
+{
+    switch(value){case 0:return 0;case 4:return 0x3e800000;case 6:return 0x3ec00000;
+        case 8:return 0x3f000000;case 9:return 0x3f100000;case 10:return 0x3f200000;
+        case 12:return 0x3f400000;case 16:return 0x3f800000;default:return UINT32_MAX;}
+}
+static std::array<uint32_t,4> expected(unsigned mode,unsigned index)
 {
     unsigned red=values[index][0],green=values[index][1];
     if(mode==2){red=4+red/2;green=8+green/4;}
-    return ((red*255+8)/16)|(((green*255+8)/16)<<8)|(mode==1?0x00ff0000U:0xff000000U);
+    uint32_t green_bits=mode!=2 && (packed[index]>>16)==0x8000?0x80000000:fraction_bits(green);
+    return {fraction_bits(red),green_bits,mode==1?0x3f800000U:0U,mode==1?0U:0x3f800000U};
 }
 static int run(Resources &r)
 {
@@ -83,18 +91,21 @@ static int run(Resources &r)
     DkQueueMaker queue;dkQueueMakerDefaults(&queue,r.device);queue.flags=DkQueueFlags_Graphics;
     r.queue=dkQueueCreate(&queue);if(!r.queue)return -1;
     const char *vertex="#version 430\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}";
-    const char *constant="#version 430\nlayout(location=0) out vec4 color;void main(){color=vec4(.25,.5,.75,1);}";
+    const char *constant="#version 430\nlayout(location=0) out vec4 color;void main(){color=vec4(1,0,1,1);}";
     const char *fragment=R"GLSL(#version 430
 layout(std430,binding=0) readonly buffer Inputs {uint mode;uint words[8];} input_data;
+layout(std430,binding=1) writeonly buffer Results {uvec4 values[8];} result_data;
 layout(location=0) out vec4 color;
 vec2 unpack2xF16(float x){return unpackHalf2x16(floatBitsToUint(x));}
 float pack2xF16(vec2 x){return uintBitsToFloat(packHalf2x16(x));}
 void main(){
     vec4 pa[1];pa[0]=vec4(uintBitsToFloat(input_data.words[int(gl_FragCoord.x)]),0,0,0);
     vec2 xy=unpack2xF16(pa[0].x);
-    if(input_data.mode==1u){pa[0].y=2.1523944412029190209388486399333e-41;color=vec4(xy,unpack2xF16(pa[0].y));}
-    else if(input_data.mode==2u){pa[0].y=pack2xF16(xy*vec2(.5,.25)+vec2(.25,.5));color=vec4(unpack2xF16(pa[0].y),0,1);}
-    else color=vec4(xy,0,1);
+    vec4 value;
+    if(input_data.mode==1u){pa[0].y=2.1523944412029190209388486399333e-41;value=vec4(xy,unpack2xF16(pa[0].y));}
+    else if(input_data.mode==2u){pa[0].y=pack2xF16(xy*vec2(.5,.25)+vec2(.25,.5));value=vec4(unpack2xF16(pa[0].y),0,1);}
+    else value=vec4(xy,0,1);
+    result_data.values[int(gl_FragCoord.x)]=floatBitsToUint(value);color=vec4(0,1,0,1);
 })GLSL";
     uint32_t original=fpscr();bool compiled;
     {CompileEnvironment environment;compiled=shader(r,pipeline_stage_vertex,vertex,r.vertex) && shader(r,pipeline_stage_fragment,fragment,r.fragment) && shader(r,pipeline_stage_fragment,constant,r.constant);}
@@ -121,15 +132,18 @@ void main(){
         dkCmdBufBindColorState(r.commands,&color);dkCmdBufBindColorWriteState(r.commands,&write);dkCmdBufBindMultisampleState(r.commands,&multisample);
         DkViewport viewport={0,0,8,1,0,1};DkScissor scissor={0,0,8,1};
         dkCmdBufSetViewports(r.commands,0,&viewport,1);dkCmdBufSetScissors(r.commands,0,&scissor,1);
-        dkCmdBufClearColorFloat(r.commands,0,DkColorMask_RGBA,pass==0?.25f:0,pass==0?.5f:0,pass==0?.75f:0,1);
+        dkCmdBufClearColorFloat(r.commands,0,DkColorMask_RGBA,pass==0?1:0,0,pass==0?1:0,1);
         const DkShader *shaders[]={&r.vertex,baseline?&r.constant:&r.fragment};
         if(pass)dkCmdBufBindShaders(r.commands,DkStageFlag_Vertex|DkStageFlag_Fragment,shaders,2);
-        if(!baseline)dkCmdBufBindStorageBuffer(r.commands,DkStage_Fragment,0,dkMemBlockGetGpuAddr(r.data),36);
+        if(!baseline){
+            dkCmdBufBindStorageBuffer(r.commands,DkStage_Fragment,0,dkMemBlockGetGpuAddr(r.data),36);
+            dkCmdBufBindStorageBuffer(r.commands,DkStage_Fragment,1,dkMemBlockGetGpuAddr(r.data)+512,128);
+        }
         dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
         if(pass)dkCmdBufDraw(r.commands,DkPrimitive_Triangles,3,1,0,0);
         DkImageRect rect={0,0,0,8,1,1};DkCopyBuf output={dkMemBlockGetGpuAddr(r.data)+256,64,64};
         dkCmdBufBarrier(r.commands,DkBarrier_Full,0);dkCmdBufCopyImageToBuffer(r.commands,&r.color.view,&rect,&output,0);
-        dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
+        dkCmdBufBarrier(r.commands,DkBarrier_Full,0);
         if(gpu_error.load()){(void)report(false,"ERROR before_submit pass=%u\n",pass);return -1;}
         dkQueueSubmitCommands(r.queue,dkCmdBufFinishList(r.commands));r.pending=true;
         DkFence fence{};dkQueueSignalFence(r.queue,&fence,true);
@@ -137,15 +151,17 @@ void main(){
         DkResult waited=dkFenceWait(&fence,5000000000LL);
         if(waited!=DkResult_Success){LOG("SHADER_MATH_FENCE pass=%u result=%d queue_error=%u",pass,(int)waited,(unsigned)dkQueueIsInErrorState(r.queue));return -2;}
         r.pending=false;
-        for(unsigned i=64;i<4096;++i)if((i<256 || i>=320) && bytes[i]!=0xa5){
+        for(unsigned i=64;i<4096;++i)if((i<256 || i>=320) && (i<512 || i>=640) && bytes[i]!=0xa5){
             (void)report(false,"ERROR guard pass=%u offset=%u actual=%02x\n",pass,i,(unsigned)bytes[i]);return -1;
         }
         for(unsigned i=0;i<8;++i){
-            uint32_t actual;std::memcpy(&actual,bytes+256+i*4,4);uint32_t wanted=baseline?0xffbf8040U:expected(mode,i);
-            if(baseline){if(actual!=wanted){(void)report(false,"ERROR baseline pass=%u pixel=%u expected=%08" PRIx32 " actual=%08" PRIx32 "\n",pass,i,wanted,actual);return -1;}continue;}
-            if(!report(false,"PIXEL mode=%u index=%u packed=%08" PRIx32 " expected=%08" PRIx32 " actual=%08" PRIx32 "\n",mode,i,packed[i],wanted,actual) || actual!=wanted)return -1;
+            uint32_t grid;std::memcpy(&grid,bytes+256+i*4,4);uint32_t wanted_grid=baseline?0xffff00ffU:0xff00ff00U;
+            if(grid!=wanted_grid){(void)report(false,"ERROR grid pass=%u pixel=%u expected=%08" PRIx32 " actual=%08" PRIx32 "\n",pass,i,wanted_grid,grid);return -1;}
+            if(baseline)continue;
+            std::array<uint32_t,4> actual;std::memcpy(actual.data(),bytes+512+i*16,16);auto wanted=expected(mode,i);
+            if(!report(false,"VALUE mode=%u index=%u packed=%08" PRIx32 " grid=%08" PRIx32 " expected=%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 " actual=%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 "\n",mode,i,packed[i],grid,wanted[0],wanted[1],wanted[2],wanted[3],actual[0],actual[1],actual[2],actual[3]) || actual!=wanted)return -1;
         }
-        if(baseline){if(!report(false,"BASELINE pass=%u pixels=8 rgba=ffbf8040 guards=1\n",pass))return -1;}
+        if(baseline){if(!report(false,"BASELINE pass=%u pixels=8 rgba=ffff00ff guards=1\n",pass))return -1;}
         else if(!report(false,"GUARDS mode=%u pass=1\n",mode))return -1;
     }
     return 1;

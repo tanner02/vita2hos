@@ -120,8 +120,10 @@ The report is `/vita2hos/shader-math-probe-v1.txt`. Validate it with
 `python3 tests/uam/verify-shader-math.py /private/shader-math-probe-v1.txt`.
 Two preceding eight-pixel clear/draw controls check the render/readback setup
 before the half operations. The independent Python oracle decodes IEEE half values rather than copying the
-fixture's integer reference table. It requires 24 exact RGBA8 pixels and all
-three buffer-guard checks. This tests the native GLSL compiler/backend, not Vita
+fixture's integer reference table. It requires 24 exact four-component float32
+vectors written to a storage buffer, 24 green coverage pixels, 16 magenta control
+pixels, and all buffer-guard checks. Controls use only zero/one color channels;
+RGBA8 byte quantization is not used as an oracle for the arithmetic. This tests the native GLSL compiler/backend, not Vita
 GXP equivalence or complete game rendering. Native execution is still required;
 compiling the fixture alone does not establish a passing GPU result.
 
