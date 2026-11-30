@@ -201,3 +201,13 @@ this flag; changes require a new context/title launch. With reuse disabled,
 the native owned guest passed 18 cases and 72 exact pixels, ring guards and
 zero process/launch/close results, followed by observed HOME. This validates
 the diagnostic mode; it does not yet identify the game's regression cause.
+
+
+The subsequent same-`4c20664` original-game comparison observed the autosave
+screen with reuse enabled and disabled. Native mode logs confirmed each setting;
+glyph rectangles and displaced lower-left geometry persisted in both modes.
+Transient pool reuse is therefore not the sole cause of this observed defect.
+Persistent texture caching stayed enabled. ASLR and warmed-cache populations
+differed, and compilation continued in both runs, so this is a visual isolation
+result, not an FPS comparison or proof about every vertex artifact. Both runs
+were stopped through authenticated native control and fresh HOME was observed.
