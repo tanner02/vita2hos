@@ -100,14 +100,46 @@ function(vita2hos_fix_uam_clone nx_root)
     if(NOT store_result EQUAL 0)
         message(FATAL_ERROR "UAM optimizer preparation failed: ${store_error}")
     endif()
-    add_library(vita_uam_codegen OBJECT "${output}" "${util_output}" "${store_output}")
-    target_include_directories(vita_uam_codegen PRIVATE "${imported}")
+    set(coordinates_original "${imported}/state_tracker/st_glsl_to_tgsi.cpp")
+    set(coordinates_output "${directory}/st_glsl_to_tgsi.cpp")
+    set(coordinates_patch "${CMAKE_SOURCE_DIR}/tools/prepare-uam-native-coordinates.py")
+    set(coordinates_member "mesa-imported_state_tracker_st_glsl_to_tgsi.cpp.o")
+    set(coordinates_members "${archive_members}")
+    list(FILTER coordinates_members INCLUDE REGEX "^mesa-imported_state_tracker_st_glsl_to_tgsi[.]cpp[.]o$")
+    list(LENGTH coordinates_members coordinates_count)
+    if(NOT coordinates_count EQUAL 1)
+        message(FATAL_ERROR "UAM archive layout changed; expected exactly one ${coordinates_member}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${coordinates_original}" "${coordinates_patch}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${coordinates_patch}"
+        --source "${coordinates_original}" --output "${coordinates_output}"
+        RESULT_VARIABLE coordinates_result ERROR_VARIABLE coordinates_error)
+    if(NOT coordinates_result EQUAL 0)
+        message(FATAL_ERROR "UAM native-coordinate preparation failed: ${coordinates_error}")
+    endif()
+    set(operations_generator "${imported}/glsl/ir_expression_operation.py")
+    set(operations_header "${directory}/ir_expression_operation.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${operations_generator}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${operations_generator}" enum
+        OUTPUT_VARIABLE operations_text RESULT_VARIABLE operations_result ERROR_VARIABLE operations_error)
+    if(NOT operations_result EQUAL 0)
+        message(FATAL_ERROR "UAM expression header generation failed: ${operations_error}")
+    endif()
+    set(previous_operations "")
+    if(EXISTS "${operations_header}")
+        file(READ "${operations_header}" previous_operations)
+    endif()
+    if(NOT "${previous_operations}" STREQUAL "${operations_text}")
+        file(WRITE "${operations_header}" "${operations_text}")
+    endif()
+    add_library(vita_uam_codegen OBJECT "${output}" "${util_output}" "${store_output}" "${coordinates_output}")
+    target_include_directories(vita_uam_codegen PRIVATE "${directory}" "${imported}" "${imported}/state_tracker")
     # The SDK UAM is built without its unavailable debug-only compiler support.
     target_compile_definitions(vita_uam_codegen PRIVATE NDEBUG HAVE_POSIX_MEMALIGN _POSIX_C_SOURCE=200112L)
     set(fixed_archive "${directory}/libuam.a")
     add_custom_command(OUTPUT "${fixed_archive}"
         COMMAND "${CMAKE_COMMAND}" -E copy "${archive}" "${fixed_archive}"
-        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}" "${store_member}" ${interface_member}
+        COMMAND "${CMAKE_AR}" d "${fixed_archive}" "${member}" "${util_member}" "${store_member}" "${coordinates_member}" ${interface_member}
         COMMAND "${CMAKE_AR}" rcs "${fixed_archive}" $<TARGET_OBJECTS:vita_uam_codegen> ${interface_objects}
         DEPENDS vita_uam_codegen $<TARGET_OBJECTS:vita_uam_codegen> ${interface_dependencies} ${interface_objects} "${archive}"
         COMMAND_EXPAND_LISTS VERBATIM)
@@ -131,6 +163,8 @@ function(vita2hos_fix_uam_clone nx_root)
         set(deko_library "${nx_root}/lib/libdeko3dd.a")
     endif()
     foreach(input "${archive}" "${original}" "${util_original}" "${util_patch}" "${store_original}" "${store_patch}"
+            "${coordinates_original}" "${coordinates_patch}"
+            "${operations_generator}" "${operations_header}"
             "${CMAKE_SOURCE_DIR}/cmake/UamCloneFix.cmake"
             "${CMAKE_SOURCE_DIR}/source/uam_compiler_iface_c.cpp"
             "${CMAKE_SOURCE_DIR}/source/uam_memory_writer.cpp"

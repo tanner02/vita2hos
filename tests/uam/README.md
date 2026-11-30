@@ -1,5 +1,25 @@
 # UAM indirect-load clone regression
 
+The standalone coordinate regression is run with:
+
+```sh
+python3 tests/uam/run-native-coordinates.py --build /path/to/uam-build
+```
+
+It reproduces the original unresolved desktop framebuffer-state constant used
+by `dFdy`, `dFdyCoarse`, `dFdyFine`, and `interpolateAtOffset`, then verifies that
+the patched TGSI preserves each operation without requiring that external state.
+The runtime's UAM forces native upper-left coordinates and has no desktop state
+updater. Its build-owned TGSI object omits that transform. The SDK is unchanged;
+source hashes guard the patch and the backend cache revision includes it.
+Generating the SDK expression enum header also requires Python Mako.
+
+`--sanitize --ignore-upstream-leaks --ignore-upstream-vptr` explicitly checks
+address bounds and undefined behavior excluding Mesa's existing `exec_list`
+sentinel downcasts. It does not establish leak freedom or vptr correctness.
+Native pixel execution is a separate check using the optional replay fixture
+in `tests/native`; frontend tests alone do not establish GPU correctness.
+
 `clone.cpp` is an original IR-only fixture. It constructs a global load with
 two address dimensions and checks that a shallow instruction clone retains
 both indices, their address values, and `usedAsPtr` on each source. It uses

@@ -37,3 +37,10 @@ also matter. GPU timeout retains live resources until native process termination
 
 Keep captured shaders, uniforms, vertex data, textures, and results private.
 Restore probe flags and the ordinary runtime after the experiment.
+
+For an entirely owned derivative oracle, run `python tests/native/prepare-derivatives.py
+--output /private/new-fixture`, then upload its files to the fixture directory.
+Its full-screen quad checks the sign and magnitude of X/Y derivatives, directly
+and through packed-half intermediates. At the native upper-left convention,
+all four shader result channels must be 191 at every covered pixel at each
+optimization level. The coverage control must be full-screen magenta.
