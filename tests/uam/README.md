@@ -131,3 +131,39 @@ GPU work must finish its fence before any resources are freed. A failed or
 timed-out fence returns the dedicated process-exit result with allocations still
 mapped, so Horizon reclaims them together. Probe flags/reports must be backed up
 and restored, and HOME must be observed before replacing active SD files.
+
+The flag accepts `opt=0\n` through `opt=3\n`; a legacy `1` selects level 3.
+Only the arithmetic fragment shader changes optimization level; both render
+controls remain at level 3. On runtime `a7331ea`, levels 0 and 1 passed, while
+levels 2 and 3 wrote the destination GPU address into the first two result
+components. The same failure remained after the lifetime fix in `afe51f6`.
+Runtime `f8ccb1d` passed all 96 exact components, 40 control/coverage pixels,
+and three guard checks at both levels 2 and 3 after disabling only Maxwell
+indirect global-store coalescing. Other level-3 optimizations remain enabled.
+This is a conservative guard around the demonstrated unsafe transformation;
+it does not establish the underlying code-generation defect or a game fix.
+
+Instrumenting the original optimizer also exposed a separate stale-instruction
+read in two constant-multiply folding branches. Their successful replacement
+paths now return before the epilogue accesses the deleted instruction. The
+eight-case real compiler test, including the arithmetic shader, passes with
+the replacement optimizer and wrapper instrumented by ASan/UBSan. Other host
+compiler objects are from the existing build. The known file-writer baseline
+leaks still require the explicit `--ignore-upstream-leaks` option; they are not
+fixed by these changes.
+
+`tools/prepare-uam-optimizer.py` checks the complete normalized SDK source hash
+before generating a build-local replacement. CMake replaces the original
+optimizer archive member and includes the source and patch tool in the shader
+cache revision. The installed SDK is unchanged. To run the host test against
+that generated implementation, add `--optimizer-source /path/to/nv50_ir_peephole.cpp`
+to `run-memory.py`, plus `--input /path/to/owned-math.frag` for the arithmetic
+fixture. Host compilation alone does not validate GPU result semantics.
+
+The same `f8ccb1d` native runtime also passed the existing owned Vita framebuffer
+guest: 18 cases (16 render cases and two expected mode refusals), 72 exact pixel
+checks, intact ring guards, and zero process/launch/close results followed by HOME.
+Its report hash remains
+`2e126b3e75c55976e7832ddf39475d4f2fe222a7be95b08c9099e369a343792f`.
+The level-3 arithmetic report hash is
+`78137a414fdadd6f56b765eb81db4b2a493db077840465c51179bb233b3a47b1`.
