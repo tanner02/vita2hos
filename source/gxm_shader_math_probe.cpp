@@ -174,9 +174,10 @@ extern "C" int gxm_shader_math_probe(void)
     char setting[16]={0};size_t length=std::fread(setting,1,sizeof(setting)-1,flag);bool read_error=std::ferror(flag)!=0;
     if(std::fclose(flag) || read_error)return -1;
     math_optimization=3;
-    if(length>=3 && !std::memcmp(setting,"opt=",3)){
-        if(length<4 || setting[3]<'0' || setting[3]>'3')return -1;
-        math_optimization=(unsigned)(setting[3]-'0');
+    constexpr char prefix[]="opt=";constexpr size_t prefix_length=sizeof(prefix)-1;
+    if(length>=prefix_length && !std::memcmp(setting,prefix,prefix_length)){
+        if(length==prefix_length || setting[prefix_length]<'0' || setting[prefix_length]>'3')return -1;
+        math_optimization=(unsigned)(setting[prefix_length]-'0');
     }
     if(!report(true,"shader-math-probe-v1 modes=3 pixels=24 baselines=2 opt=%u\n",math_optimization))return -1;
     Resources r;int result=run(r);
