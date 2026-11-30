@@ -167,3 +167,10 @@ Its report hash remains
 `2e126b3e75c55976e7832ddf39475d4f2fe222a7be95b08c9099e369a343792f`.
 The level-3 arithmetic report hash is
 `78137a414fdadd6f56b765eb81db4b2a493db077840465c51179bb233b3a47b1`.
+
+A subsequent 246-second original-game capture on `f8ccb1d` recorded 250 shader
+timing rows and 22 UAM cache hits with the new compiler revision. It was stopped
+while compilation continued; the autosave glyph/alpha corruption remained.
+Native Remote Stop acknowledged the request and fresh HOME was observed.
+The original executable hash and settings were verified/restored afterward.
+This is neither a completed game test nor a matched performance comparison.
