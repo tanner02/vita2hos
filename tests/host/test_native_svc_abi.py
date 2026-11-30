@@ -1,8 +1,8 @@
-"""Execute the actual ARM32 svcGetThreadCoreMask bridge with Unicorn.
+"""Execute the owned ARM32 getter and setter SVC bridges with Unicorn.
 
 Build an object from source/native_context_svc.s with the SDK A32 assembler,
 or use the linked ARM32 ELF, then run with --bridge-object and the extracted
-libnx32 svc32.o.
+libnx32 svc32.o. The getter is also compared against the SDK's extracted stub.
 """
 import argparse
 from pathlib import Path
@@ -31,6 +31,7 @@ HANDLE = 0x13572468
 PREFERRED = 2
 AFFINITY = 0xA1B2C3D411223344
 RESULT_FAIL = 0xD401
+SET_PREFERRED = -1
 REGISTERS = (() if IMPORT_ERROR else
              (UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
               UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11))
@@ -65,10 +66,12 @@ def load_function(path, name):
         return data[start:start + size]
 
 
-def execute(code, service_result=0):
+def execute(code, service_result=0, setter=False):
+    svc_number = 0xf if setter else 0xe
     instructions = list(Cs(CS_ARCH_ARM, CS_MODE_ARM).disasm(code, CODE))
-    if not any(i.mnemonic == 'svc' and i.op_str.lower() in ('#0xe', '#14') for i in instructions):
-        raise AssertionError('function does not contain svc #0x0e')
+    svc_operands = (f'#{svc_number:#x}', f'#{svc_number}')
+    if not any(i.mnemonic == 'svc' and i.op_str.lower() in svc_operands for i in instructions):
+        raise AssertionError(f'function does not contain svc {svc_number:#x}')
 
     machine = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     machine.mem_map(CODE, 0x1000)
@@ -78,10 +81,10 @@ def execute(code, service_result=0):
     machine.mem_map(RETURN, 0x1000)
     machine.mem_write(OUTPUT, struct.pack('<II', 0xDEADBEEF, 0xDEADBEEF))
     machine.mem_write(OUTPUT + 0x100, struct.pack('<Q', 0xDEADBEEFDEADBEEF))
-    machine.reg_write(UC_ARM_REG_R0, OUTPUT)
-    machine.reg_write(UC_ARM_REG_R1, OUTPUT + 0x100)
-    machine.reg_write(UC_ARM_REG_R2, HANDLE)
-    machine.reg_write(UC_ARM_REG_R3, 0x33333333)
+    machine.reg_write(UC_ARM_REG_R0, HANDLE if setter else OUTPUT)
+    machine.reg_write(UC_ARM_REG_R1, SET_PREFERRED & 0xFFFFFFFF if setter else OUTPUT + 0x100)
+    machine.reg_write(UC_ARM_REG_R2, AFFINITY & 0xFFFFFFFF if setter else HANDLE)
+    machine.reg_write(UC_ARM_REG_R3, AFFINITY >> 32 if setter else 0x33333333)
     machine.reg_write(UC_ARM_REG_SP, STACK_TOP)
     machine.reg_write(UC_ARM_REG_LR, RETURN)
     for register, value in zip(REGISTERS, SEEDS):
@@ -94,13 +97,17 @@ def execute(code, service_result=0):
         if number != 2:
             return
         state['svc_count'] += 1
-        state['handle'] = uc.reg_read(UC_ARM_REG_R2)
-        state['input_pointers'] = (uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1))
+        state['svc_number'] = svc_number
+        state['handle'] = uc.reg_read(UC_ARM_REG_R0 if setter else UC_ARM_REG_R2)
+        state['input_pointers'] = ((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1),
+                                    uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)) if setter else
+                                   (uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
         state['entry_sp'] = uc.reg_read(UC_ARM_REG_SP)
         uc.reg_write(UC_ARM_REG_R0, service_result)
-        uc.reg_write(UC_ARM_REG_R1, PREFERRED)
-        uc.reg_write(UC_ARM_REG_R2, AFFINITY & 0xFFFFFFFF)
-        uc.reg_write(UC_ARM_REG_R3, AFFINITY >> 32)
+        if not setter:
+            uc.reg_write(UC_ARM_REG_R1, PREFERRED)
+            uc.reg_write(UC_ARM_REG_R2, AFFINITY & 0xFFFFFFFF)
+            uc.reg_write(UC_ARM_REG_R3, AFFINITY >> 32)
 
     def stop_at_return(uc, address, _size, _user):
         if address == RETURN:
@@ -127,6 +134,7 @@ class NativeSvcAbiTests(unittest.TestCase):
         if BRIDGE_OBJECT is None or VENDOR_OBJECT is None:
             raise unittest.SkipTest('pass --bridge-object and --vendor-object to run machine-code checks')
         cls.bridge = load_function(BRIDGE_OBJECT, 'v2h_native_get_thread_core_mask')
+        cls.setter = load_function(BRIDGE_OBJECT, 'v2h_native_set_thread_core_mask')
         cls.vendor = load_function(VENDOR_OBJECT, 'svcGetThreadCoreMask')
 
     def assert_preserved_abi(self, state):
@@ -165,6 +173,29 @@ class NativeSvcAbiTests(unittest.TestCase):
         self.assertEqual(state['sp'], STACK_TOP - 4)
         self.assertEqual(state['entry_sp'] % 8, 4)
         self.assertEqual(state['saved'][0], OUTPUT + 0x100)
+
+    def assert_setter_abi(self, state):
+        self.assertEqual(state['svc_count'], 1)
+        self.assertEqual(state['svc_number'], 0xf)
+        self.assertEqual(state['handle'], HANDLE)
+        self.assertEqual(state['input_pointers'],
+                         (HANDLE, SET_PREFERRED & 0xFFFFFFFF,
+                          AFFINITY & 0xFFFFFFFF, AFFINITY >> 32))
+        self.assertEqual(state['entry_sp'] % 8, 0)
+        self.assertTrue(state['returned'])
+        self.assertEqual(state['sp'], STACK_TOP)
+        self.assertEqual(state['lr'], RETURN)
+        self.assertEqual(state['saved'], SEEDS)
+
+    def test_project_setter_bridge_passes_full_64_bit_mask_and_preserves_abi(self):
+        state = execute(self.setter, setter=True)
+        self.assert_setter_abi(state)
+        self.assertEqual(state['result'], 0)
+
+    def test_project_setter_bridge_returns_failure_without_corrupting_abi(self):
+        state = execute(self.setter, RESULT_FAIL, setter=True)
+        self.assert_setter_abi(state)
+        self.assertEqual(state['result'], RESULT_FAIL)
 
 
 if __name__ == '__main__':

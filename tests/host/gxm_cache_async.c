@@ -2,6 +2,7 @@
 #define TEST_THREADED_MUTEX
 #define TEST_THREAD_RUNTIME
 #define TEST_THREAD_RUNTIME_PTHREAD
+#define TEST_FIXED_MEMORY
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -22,6 +23,12 @@ static pthread_mutex_t done_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t done_changed=PTHREAD_COND_INITIALIZER;
 static bool done,fail_create,fail_start,fail_close,force_timeout,fail_wait;
 static unsigned closes;
+static uint64_t test_allowed_mask;
+static Result test_info_result,test_set_result;
+static unsigned info_calls,set_calls,start_calls;
+static Handle set_handle;
+static s32 set_preferred;
+static u64 set_mask;
 static void *native_entry(void *p)
 {
     Thread *t=p;t->entry(t->argument);
@@ -33,12 +40,23 @@ Result threadCreate(Thread *t,void (*entry)(void *),void *arg,void *stack,size_t
 {
     (void)stack;assert(size==0x10000 && priority==0x3b && cpu==-2);
     if(fail_create)return 1;
-    *t=(Thread){.entry=entry,.argument=arg};return 0;
+    *t=(Thread){.entry=entry,.argument=arg,.handle=0x4567};return 0;
 }
 Result threadStart(Thread *t)
 {
     if(fail_start)return 1;
+    ++start_calls;
     done=false;assert(!pthread_create(&t->native,NULL,native_entry,t));t->started=true;return 0;
+}
+Result svcGetInfo(uint64_t *out,u32 id,Handle handle,uint64_t sub_id)
+{
+    assert(start_calls==0);++info_calls;assert(id==InfoType_CoreMask && handle==CUR_PROCESS_HANDLE && !sub_id);
+    if(!test_info_result)*out=test_allowed_mask;
+    return test_info_result;
+}
+Result v2h_native_set_thread_core_mask(Handle handle,s32 preferred,u64 mask)
+{
+    assert(start_calls==0);++set_calls;set_handle=handle;set_preferred=preferred;set_mask=mask;return test_set_result;
 }
 Result threadClose(Thread *t)
 {
@@ -105,7 +123,9 @@ static void *queue_alloc(size_t n){return fail_alloc?NULL:malloc(n);}
 #define KERNELRESULT(description) 0xEA01U
 #define armGetSystemTick cache_tick
 #define gxm_cache_load_owned controlled_load
+#define V2H_CACHE_NATIVE_AFFINITY_TEST 1
 #include "../../source/gxm_cache_async.c"
+#undef V2H_CACHE_NATIVE_AFFINITY_TEST
 #undef gxm_cache_load_owned
 #undef armGetSystemTick
 #undef KERNELRESULT
@@ -338,6 +358,28 @@ static void forced_shutdown_test(const unsigned char *a,const unsigned char *b)
     v2h_gxp_cache_foreground_end();cleanup();
     puts("Async cache: shutdown discards aged queued job and retains active write ownership PASS");
 }
+static void affinity_test(const char *mode,const unsigned char *data)
+{
+    bool expect_set=true;int32_t expected_preferred=0;uint64_t expected_mask=0,allowed_mask=0;Result expected_result=0;
+    if(!strcmp(mode,"affinity-7")){expected_preferred=2;expected_mask=allowed_mask=7;}
+    else if(!strcmp(mode,"affinity-15")){expected_preferred=2;expected_mask=7;allowed_mask=15;}
+    else if(!strcmp(mode,"affinity-5")){expected_preferred=2;expected_mask=allowed_mask=5;}
+    else if(!strcmp(mode,"affinity-2")){expected_preferred=1;expected_mask=allowed_mask=2;}
+    else if(!strcmp(mode,"affinity-1")){expected_preferred=0;expected_mask=allowed_mask=1;}
+    else if(!strcmp(mode,"affinity-empty")){expect_set=false;allowed_mask=8;}
+    else if(!strcmp(mode,"affinity-query-fail")){expect_set=false;test_info_result=1;expected_result=1;}
+    else if(!strcmp(mode,"affinity-set-fail")){expected_preferred=2;expected_mask=allowed_mask=7;test_set_result=2;expected_result=2;}
+    else assert(!"unknown affinity test mode");
+    test_allowed_mask=allowed_mask;
+    assert(!v2h_gxp_cache_start() && start_calls==1 && info_calls==1);
+    assert(set_calls==(unsigned)expect_set && snapshot().writer_cpu.set_result==expected_result);
+    if(expect_set)assert(set_handle==0x4567 && set_preferred==expected_preferred && set_mask==expected_mask);
+    v2h_gxp_cache_store("r",0,"affinity-work",data,64);idle();
+    assert(snapshot().completed==1 && snapshot().accepting);
+    expect("r",0,"affinity-work",data,64);
+    assert(!v2h_gxp_cache_finish());cleanup();
+    puts("Async cache: optional writer affinity policy and default-thread fallback PASS");
+}
 int main(int argc,char **argv)
 {
     alarm(20);
@@ -358,6 +400,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"quiet")){quiet_test(a);return 0;}
     if(argc>1 && !strcmp(argv[1],"forced")){forced_test(a,b);return 0;}
     if(argc>1 && !strcmp(argv[1],"forced-stop")){forced_shutdown_test(a,b);return 0;}
+    if(argc>1 && !strncmp(argv[1],"affinity-",9)){affinity_test(argv[1],a);return 0;}
     if(argc>1) {
         fail_create=!strcmp(argv[1],"create-fail");fail_start=!strcmp(argv[1],"start-fail");
         fail_close=!strcmp(argv[1],"close-fail");fail_wait=!strcmp(argv[1],"wait-fail");

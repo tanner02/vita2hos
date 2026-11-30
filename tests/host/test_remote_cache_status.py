@@ -35,7 +35,7 @@ class StatusTests(unittest.TestCase):
         for key in m.OPTIONAL_COUNTERS:v[key] = 2**64-1
         v['writer_cpu'] = dict(sampled=False,current=2**32-1,preferred=-(2**31),
                                affinity=2**64-1,allowed=2**64-1,
-                               affinity_result=2**32-1,allowed_result=2**32-1)
+                               affinity_result=2**32-1,allowed_result=2**32-1,set_result=2**32-1)
         for name in ('uam_store', 'gxp_store'):
             v[name] = dict(phase=12, scan_entries=2**32-1, owned_entries=2**32-1, error=2**32-1)
         raw = json.dumps(v, separators=(',', ':')).encode() + b'\n'
@@ -81,8 +81,11 @@ class StatusTests(unittest.TestCase):
                  affinity_result=0,allowed_result=0)
         current=old|dict(writer_cpu=cpu)
         self.assertEqual(m.parse_reply(json.dumps(current).encode())['writer_cpu'],cpu)
+        current_set=old|dict(writer_cpu=cpu|dict(set_result=9))
+        self.assertEqual(m.parse_reply(json.dumps(current_set).encode())['writer_cpu']['set_result'],9)
         for bad in [dict(cpu,preferred=2**31),dict(cpu,affinity=2**64),
                     dict(cpu,current=True),dict(cpu,allowed_result=-1),
+                    dict(cpu,set_result=2**32),
                     {k:v for k,v in cpu.items() if k!='affinity'}]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 m.parse_reply(json.dumps(old|dict(writer_cpu=bad)).encode())

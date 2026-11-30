@@ -66,7 +66,7 @@ static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
         "\"start_result\":%" PRIu32 ",\"wait_result\":%" PRIu32 ",\"foreground_calls\":%" PRIu32 ",\"quiet_ns\":%" PRIu64 ","
         "\"backend_write_ns\":%" PRIu64 ",\"backend_write_max_ns\":%" PRIu64 ",\"forced_attempts\":%" PRIu64 ","
         "\"writer_cpu\":{\"sampled\":%s,\"current\":%" PRIu32 ",\"preferred\":%" PRId32 ","
-        "\"affinity\":%" PRIu64 ",\"allowed\":%" PRIu64 ",\"affinity_result\":%" PRIu32 ",\"allowed_result\":%" PRIu32 "},"
+        "\"affinity\":%" PRIu64 ",\"allowed\":%" PRIu64 ",\"affinity_result\":%" PRIu32 ",\"allowed_result\":%" PRIu32 ",\"set_result\":%" PRIu32 "},"
         "\"active\":%s,\"accepting\":%s,"
         "\"uam_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "},"
         "\"gxp_store\":{\"phase\":%" PRIu32 ",\"scan_entries\":%" PRIu32 ",\"owned_entries\":%" PRIu32 ",\"error\":%" PRIu32 "}}\n",
@@ -74,7 +74,7 @@ static void send_cache_status(const struct sockaddr_in *sender,socklen_t length)
         s.bytes,s.peak_bytes,s.jobs,s.start_result,s.wait_result,s.foreground_calls,s.quiet_ns,
         s.backend_write_ns,s.backend_write_max_ns,s.forced_attempts,
         s.writer_cpu.sampled?"true":"false",s.writer_cpu.current,s.writer_cpu.preferred,
-        s.writer_cpu.affinity,s.writer_cpu.allowed,s.writer_cpu.affinity_result,s.writer_cpu.allowed_result,
+        s.writer_cpu.affinity,s.writer_cpu.allowed,s.writer_cpu.affinity_result,s.writer_cpu.allowed_result,s.writer_cpu.set_result,
         s.active?"true":"false",s.accepting?"true":"false",
         uam.phase,uam.scan_entries,uam.owned_entries,uam.error,
         gxp.phase,gxp.scan_entries,gxp.owned_entries,gxp.error);

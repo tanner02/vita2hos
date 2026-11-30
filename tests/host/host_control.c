@@ -23,7 +23,7 @@ bool v2h_gxp_cache_try_stats(V2hGxpCacheStats *out)
         .forced_attempts=UINT64_MAX,
         .writer_cpu={.sampled=false,.current=UINT32_MAX,.preferred=INT32_MIN,
             .affinity=UINT64_MAX,.allowed=UINT64_MAX,
-            .affinity_result=UINT32_MAX,.allowed_result=UINT32_MAX},
+            .affinity_result=UINT32_MAX,.allowed_result=UINT32_MAX,.set_result=UINT32_MAX},
         .active=false,.accepting=false};return true;
 }
 void uam_cache_store_progress_get(UamCacheStoreProgress *out)
@@ -112,7 +112,7 @@ static void get_cache_reply(int fd,bool busy)
         strstr(bytes,"\"backend_write_ns\":18446744073709551615") &&
         strstr(bytes,"\"backend_write_max_ns\":18446744073709551615") &&
         strstr(bytes,"\"forced_attempts\":18446744073709551615") &&
-        strstr(bytes,"\"writer_cpu\":{\"sampled\":false,\"current\":4294967295,\"preferred\":-2147483648,\"affinity\":18446744073709551615,\"allowed\":18446744073709551615,\"affinity_result\":4294967295,\"allowed_result\":4294967295}"));
+        strstr(bytes,"\"writer_cpu\":{\"sampled\":false,\"current\":4294967295,\"preferred\":-2147483648,\"affinity\":18446744073709551615,\"allowed\":18446744073709551615,\"affinity_result\":4294967295,\"allowed_result\":4294967295,\"set_result\":4294967295}"));
 }
 int main(void)
 {

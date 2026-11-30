@@ -13,6 +13,10 @@ extern "C" {
  * prior forced write completes. An already active write is not preempted.
  * Optional writes may be dropped on allocation/startup failure, capacity
  * pressure or shutdown.
+ * The native writer starts at the default CPU and priority 59. It may be
+ * assigned the full process-permitted mask for user cores 0..2, preferring the
+ * highest eligible core and allowing migration within that mask. Query or
+ * setter failures leave the default CPU configuration in place.
  * Finish waits at most one second for an active writer; -1 requires native
  * process exit without tearing down filesystem or worker-owned resources. */
 int v2h_gxp_cache_start(void);
@@ -30,12 +34,14 @@ void v2h_gxp_cache_foreground_begin(void);
 void v2h_gxp_cache_foreground_end(void);
 typedef struct {
     /* One-time writer-start snapshot; zero/unavailable until sampled. Results
-     * indicate query success independently of the returned values. */
+     * indicate query success independently of the returned values. set_result
+     * is the optional setter result (zero also means skipped/no change, not
+     * proof that affinity changed); the queried effective mask is authoritative. */
     bool sampled;
     uint32_t current;
     int32_t preferred;
     uint64_t affinity,allowed;
-    uint32_t affinity_result,allowed_result;
+    uint32_t affinity_result,allowed_result,set_result;
 } V2hGxpCacheCpu;
 typedef struct {
     uint64_t enqueued,completed,discarded,deduplicated,pending_hits,disk_reads;

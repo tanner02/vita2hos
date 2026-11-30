@@ -8,6 +8,9 @@
 #include "log.h"
 extern Result v2h_native_get_thread_core_mask(s32 *,u64 *,Handle);
 #endif
+#if defined(__SWITCH__) || defined(V2H_CACHE_NATIVE_AFFINITY_TEST)
+extern Result v2h_native_set_thread_core_mask(Handle,s32,u64);
+#endif
 #include "config.h"
 #include "gxm/cache_async.h"
 #include "gxm/compiled_cache.h"
@@ -127,6 +130,19 @@ static uint64_t forced_wait_ns(uint64_t now)
 }
 static uint64_t saturating_add(uint64_t a,uint64_t b)
 { return UINT64_MAX-a<b?UINT64_MAX:a+b; }
+#if defined(__SWITCH__) || defined(V2H_CACHE_NATIVE_AFFINITY_TEST)
+static Result configure_writer_affinity(Thread *thread)
+{
+    u64 allowed_mask=0;
+    Result result=svcGetInfo(&allowed_mask,InfoType_CoreMask,CUR_PROCESS_HANDLE,0);
+    if(R_FAILED(result))return result;
+    u64 eligible=allowed_mask&UINT64_C(7);
+    if(!eligible)return 0;
+    s32 preferred=0;
+    for(s32 core=0;core<3;++core)if(eligible&(UINT64_C(1)<<core))preferred=core;
+    return v2h_native_set_thread_core_mask(thread->handle,preferred,eligible);
+}
+#endif
 static void write_main(void *unused)
 {
     (void)unused;
@@ -146,6 +162,7 @@ static void write_main(void *unused)
 #endif
     mutexLock(&queue_lock);
 #ifdef __SWITCH__
+    cpu_snapshot.set_result=stats.writer_cpu.set_result;
     stats.writer_cpu=cpu_snapshot;
 #endif
     for(;;) {
@@ -204,6 +221,9 @@ int v2h_gxp_cache_start(void)
     Result result=threadCreate(&writer,write_main,NULL,NULL,0x10000,0x3b,-2);
     stats.start_result=result;
     if(R_FAILED(result)){mutexUnlock(&queue_lock);return -1;}
+#if defined(__SWITCH__) || defined(V2H_CACHE_NATIVE_AFFINITY_TEST)
+    stats.writer_cpu.set_result=configure_writer_affinity(&writer);
+#endif
     created=true;result=threadStart(&writer);
     stats.start_result=result;
     if(R_FAILED(result)) {

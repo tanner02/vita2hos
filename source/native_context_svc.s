@@ -30,4 +30,14 @@ v2h_native_get_thread_core_mask:
 1:
     pop {r4-r6, pc}
 .size v2h_native_get_thread_core_mask, .-v2h_native_get_thread_core_mask
+
+.global v2h_native_set_thread_core_mask
+.type v2h_native_set_thread_core_mask, %function
+/* svcSetThreadCoreMask AArch32 ABI: r0=handle, r1=preferred core,
+ * r2/r3=low/high affinity mask. Preserve the full 64-bit mask. */
+v2h_native_set_thread_core_mask:
+    push {r4, lr}
+    svc #0x0f
+    pop {r4, pc}
+.size v2h_native_set_thread_core_mask, .-v2h_native_set_thread_core_mask
 .section .note.GNU-stack,"",%progbits

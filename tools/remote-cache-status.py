@@ -15,6 +15,7 @@ COUNTERS = ('enqueued', 'completed', 'discarded', 'deduplicated', 'pending_hits'
 OPTIONAL_COUNTERS = ('backend_write_ns', 'backend_write_max_ns', 'forced_attempts')
 WRITER_CPU_FIELDS = ('sampled', 'current', 'preferred', 'affinity', 'allowed',
                      'affinity_result', 'allowed_result')
+OPTIONAL_WRITER_CPU_FIELDS = ('set_result',)
 STORE_FIELDS = ('phase', 'scan_entries', 'owned_entries', 'error')
 
 
@@ -36,12 +37,15 @@ def validate_writer_cpu(value):
     for key in ('current', 'affinity_result', 'allowed_result'):
         if type(value[key]) is not int or not 0 <= value[key] < 2**32:
             raise ValueError('Invalid writer CPU counter')
+    if 'set_result' in value and (type(value['set_result']) is not int or
+                                  not 0 <= value['set_result'] < 2**32):
+        raise ValueError('Invalid writer CPU setter result')
     if type(value['preferred']) is not int or not -(2**31) <= value['preferred'] < 2**31:
         raise ValueError('Invalid preferred CPU')
     for key in ('affinity', 'allowed'):
         if type(value[key]) is not int or not 0 <= value[key] < 2**64:
             raise ValueError('Invalid writer CPU mask')
-    return {k: value[k] for k in WRITER_CPU_FIELDS}
+    return {k: value[k] for k in WRITER_CPU_FIELDS + OPTIONAL_WRITER_CPU_FIELDS if k in value}
 
 
 def build_request(status):
