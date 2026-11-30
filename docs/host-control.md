@@ -41,6 +41,17 @@ initialization result and setup errno are logged to distinguish network startup
 failures from control setup errors. These changes require native relaunch/stop
 validation in addition to the real-UDP host tests.
 
+Runtime `05f6de4` passed two original-game relaunch/stop checks. The first
+reached a compatible layout after six restarts. The second trace delivered
+retry requests through attempt 18, but its final compatible-count row was
+missing, so an exact second-run total is not claimed. Both reached the
+autosave screen with working stop control. An invalid token and then the
+previous launch's token were rejected against the active endpoint; valid
+tokens were acknowledged, followed by actual HOME closure in both runs.
+Metadata was fetched again after the guest-execution marker to avoid caching
+an outgoing process's token. Native occupied-port and network-failure injection
+remain untested; the occupied-port fallback has real-UDP host coverage.
+
 The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
 and normal completion. Hardware verification must show rejection of an invalid
 token, a valid stop returning to HOME, token rotation on relaunch, and clean
