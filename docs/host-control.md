@@ -78,6 +78,16 @@ errno value for system failures, or a high-bit logical rejection code. Store
 progress reports the most recent store activity and does not establish that a
 write reached durable storage.
 
+Runtime `9e7bb38` exercised this query during the original game's shader work.
+Samples observed the UAM store processing metadata for 2,534 existing entries,
+then the GXP store scanning 3,291 entries. Both eventually reported DONE.
+The following 120-second sample window kept the completed-attempt counter at
+two while the queue grew from 200 to 622 jobs. No active write was observed in
+that window, and every sampled foreground-scope depth was one or two. This
+supports investigating both scan cost and continued writer deferral; discrete
+samples cannot prove the state between observations. No FPS improvement is
+claimed. Native stop was acknowledged and actual HOME closure was verified.
+
 The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
 and normal completion. Hardware verification must show rejection of an invalid
 token, a valid stop returning to HOME, token rotation on relaunch, and clean
