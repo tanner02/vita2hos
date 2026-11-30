@@ -285,3 +285,23 @@ recovered draw/input pairs passed the decoder. Three contained complete 1024-byt
 texture sources: all 768 texels matched the fixture's known quadrant patterns,
 including distinct source phases. This checks native source-byte capture and
 mutation snapshots; it does not validate game atlas sampling or GPU image data.
+
+
+A later bounded game run on `1c0fa6b` recovered 13 validated draw/input pairs,
+including raw R8 atlas prefixes. The inspected text atlas is linear R8_Unorm,
+1024 by 2048; its saved first 64 rows contain varied distance-field values.
+The selected first glyph's linear-filter footprint (columns 48..74, rows 0..27)
+is entirely saved. Current native GXP identities and attribute hints match the
+prior source-translator replay inputs for both selected stages.
+
+An independent Mesa llvmpipe OpenGL 4.5 execution of those replayed GLSL stages,
+with captured vertices, indices, uniform data and texture prefixes, rendered a
+shaped first glyph covering 66 pixels. Zero-atlas and full-value controls yielded
+0 and 256 pixels. Replacing every uncaptured atlas-tail byte with 255 instead of
+0 left the captured-input result byte-identical. This supports the input/atlas
+path for that glyph; native screenshots still show boxes. It does not prove
+native compiler failure: actual native-generated GLSL text, CPU FP environment,
+GPU-consumed bindings and output still need comparison. Mesa is an independent
+backend, not a Vita reference. No game-specific rendering override was added.
+The game was remotely stopped, HOME observed, original settings restored and
+capture flags independently confirmed absent. All game assets remain private.
