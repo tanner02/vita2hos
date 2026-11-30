@@ -81,15 +81,20 @@ int main(void)
     assert(snprintf(flag_path,sizeof(flag_path),"%s/flag",directory)>0);
     assert(snprintf(status_path,sizeof(status_path),"%s/status",directory)>0);
     assert(snprintf(temp_path,sizeof(temp_path),"%s/temp",directory)>0);
-    assert(!host_control_start(terminate_mock) && !created && access(status_path,F_OK));
-    touch_flag();assert(host_control_start(NULL)<0 && !created);
+    assert(!host_control_enabled() && !host_control_start(terminate_mock) && !created && access(status_path,F_OK));
+    touch_flag();assert(host_control_enabled() && host_control_start(NULL)<0 && !created);
     fail_create=true;assert(host_control_start(terminate_mock)<0 && !running);fail_create=false;
     fail_start=true;assert(host_control_start(terminate_mock)<0 && created==closed);fail_start=false;
     int client=socket(AF_INET,SOCK_DGRAM,0);assert(client>=0);
     struct sockaddr_in occupied={.sin_family=AF_INET,.sin_port=0,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
     assert(!bind(client,(struct sockaddr *)&occupied,sizeof(occupied)));socklen_t length=sizeof(occupied);
     assert(!getsockname(client,(struct sockaddr *)&occupied,&length));test_port=ntohs(occupied.sin_port);
-    assert(host_control_start(terminate_mock)<0 && !running);test_port=0;
+    assert(host_control_start(terminate_mock)==1 && running);
+    char fallback[46];unsigned fallback_port;read_ready(fallback,&fallback_port);
+    assert(fallback_port!=test_port);
+    send_packet(client,fallback_port,fallback,sizeof(fallback));get_reply(client);
+    assert(!host_control_finish() && atomic_load(&terminated)==1 && access(status_path,F_OK));
+    atomic_store(&terminated,0);test_port=0;
     assert(host_control_start(terminate_mock)==1 && host_control_start(terminate_mock)==1);
     char command[46],old[46];unsigned port;read_ready(command,&port);memcpy(old,command,sizeof(old));
     assert(valid_request(command,sizeof(command)) && !valid_request(command,45) && !valid_request(command,47));
@@ -109,5 +114,5 @@ int main(void)
     assert(!unlink(flag_path) && !host_control_start(terminate_mock));
     touch_flag();assert(!mkdir(temp_path,0700));assert(host_control_start(terminate_mock)<0 && !running && created==closed);
     assert(!rmdir(temp_path) && !unlink(flag_path));close(client);assert(!rmdir(directory));
-    puts("Host control: real UDP, token changes/replay rejection, malformed requests, independent worker, opt-in, setup failures and retained failed-join resources passed.");
+    puts("Host control: real UDP, occupied-port fallback, token changes/replay rejection, malformed requests, independent worker, opt-in, setup failures and retained failed-join resources passed.");
 }

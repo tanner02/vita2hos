@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <deko3d.h>
 #include <elf.h>
+#include <errno.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <stdio.h>
@@ -307,7 +308,8 @@ int main(int argc, char *argv[])
     LoadRetryPacket previous_retry = read_layout_retry();
 
     /* Initialize the socket library */
-    SceNet_set_host_ready(R_SUCCEEDED(socketInitializeDefault()));
+    Result sockets_result=socketInitializeDefault();
+    SceNet_set_host_ready(R_SUCCEEDED(sockets_result));
 
     /* Initialize netlog */
     netlog_init();
@@ -325,7 +327,16 @@ int main(int argc, char *argv[])
     now = time(NULL);
     strftime(timestr, sizeof(timestr), "%c", localtime(&now));
     LOG("Starting at %s", timestr);
-    LOG("HOST_CONTROL status=%d",SceNet_host_ready()?host_control_start(remote_stop_process):-1);
+    LOG("HOST_NETWORK sockets_result=0x%x",sockets_result);
+    errno=0;
+    int control=SceNet_host_ready()?host_control_start(remote_stop_process):
+        (host_control_enabled()?-1:0);
+    int control_errno=errno;
+    LOG("HOST_CONTROL status=%d errno=%d",control,control<0?control_errno:0);
+    if(control<0) {
+        LOG("Requested native stop control unavailable; ending title before guest launch");
+        remote_stop_process();
+    }
 
     int math_probe=gxm_shader_math_probe();
     if(math_probe) {
@@ -381,9 +392,15 @@ int main(int argc, char *argv[])
             load_retry_next(&previous_retry, retry_tag, program_id, &next)) {
             LOG("Restarting vita2hos for a compatible address layout: attempt %u/%u",
                 next.attempts, LOAD_LAYOUT_RETRY_LIMIT);
+            /* Successful appletRestartProgram need not return. Release the
+             * outgoing endpoint and status before its successor can start. */
+            if(host_control_finish()<0)remote_stop_process();
             result = appletRestartProgram(&next, sizeof(next));
             LOG("Address-layout restart request returned: 0x%x", result);
-            if (R_SUCCEEDED(result)) {if(host_control_finish()<0)remote_stop_process();return 0;}
+            if (R_SUCCEEDED(result)) return 0;
+            /* The outgoing control service is already retired. Do not leave
+             * an unattended error dialog with no remaining stop endpoint. */
+            remote_stop_process();
         }
         LOG("Fixed-address layout unavailable; restart count %u, request result 0x%x",
             load_retry_count(&previous_retry, retry_tag), result);

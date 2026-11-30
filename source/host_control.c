@@ -69,15 +69,28 @@ int host_control_finish(void)
     (void)unlink(HOST_CONTROL_STATUS);
     return 0;
 }
+bool host_control_enabled(void)
+{
+    FILE *flag=fopen(HOST_CONTROL_FLAG,"rb");if(!flag)return false;
+    fclose(flag);return true;
+}
 int host_control_start(void (*terminate)(void))
 {
     if(running)return atomic_load_explicit(&stopping,memory_order_acquire)?-1:1;
     (void)unlink(HOST_CONTROL_STATUS);
-    FILE *flag=fopen(HOST_CONTROL_FLAG,"rb");if(!flag)return 0;fclose(flag);
+    if(!host_control_enabled())return 0;
     if(!terminate)return -1;
     int fd=socket(AF_INET,SOCK_DGRAM,0);if(fd<0)return -1;
     struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(HOST_CONTROL_PORT),.sin_addr={.s_addr=htonl(INADDR_ANY)}};
-    if(bind(fd,(struct sockaddr *)&address,sizeof(address))<0 || fcntl(fd,F_SETFL,O_NONBLOCK)<0) {close(fd);return -1;}
+    if(bind(fd,(struct sockaddr *)&address,sizeof(address))<0) {
+        /* A departing process can briefly retain the preferred port. The
+         * protocol publishes its actual port, so use an exclusive ephemeral
+         * endpoint instead of starting a guest without stop control. */
+        if(errno!=EADDRINUSE) {close(fd);return -1;}
+        address.sin_port=0;
+        if(bind(fd,(struct sockaddr *)&address,sizeof(address))<0) {close(fd);return -1;}
+    }
+    if(fcntl(fd,F_SETFL,O_NONBLOCK)<0) {close(fd);return -1;}
     socklen_t address_size=sizeof(address);
     if(getsockname(fd,(struct sockaddr *)&address,&address_size)<0) {close(fd);return -1;}
     unsigned char random[16];char nonce[33];static const char hex[]="0123456789abcdef";

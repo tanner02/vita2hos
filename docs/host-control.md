@@ -1,7 +1,9 @@
 # Remote stop during development
 
 Create `/vita2hos/host-control.enabled` before launching vita2hos to enable
-native UDP control on port 28772. Without this opt-in file no listener starts.
+native UDP control, preferring port 28772. If that port is occupied, an exclusive
+ephemeral port is used; always use the port in the published metadata. Without
+this opt-in file no listener starts.
 Each launch generates a new 128-bit random token and atomically publishes
 `/vita2hos/host-control.json`. Retrieve this file through authenticated SD access,
 such as sys-autopilot, and keep it private.
@@ -30,6 +32,14 @@ the title closed before replacing its runtime or guest files. Forced exit can
 leave a stale status file; its presence never proves that a title is running.
 Normal completion removes the status file. Runtime restarts rotate the token,
 so retrieve fresh metadata after each launch or address-layout retry.
+
+The outgoing control worker and status file retire before requesting a layout
+restart: a successful restart need not return to run subsequent cleanup.
+When control is explicitly enabled, a setup failure ends the native title
+before guest launch instead of leaving an uncontrollable guest running. Socket
+initialization result and setup errno are logged to distinguish network startup
+failures from control setup errors. These changes require native relaunch/stop
+validation in addition to the real-UDP host tests.
 
 The owned `tests/hardware/host_control_probe` guests exercise a CPU busy loop
 and normal completion. Hardware verification must show rejection of an invalid
