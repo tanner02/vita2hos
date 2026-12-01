@@ -43,6 +43,27 @@ same readback against the spec-derived component intervals found zero bound
 violations, zero endpoint errors, and zero reference-zero/full errors. This was
 an offline analysis of the old run, not a rerun using the corrected diagnostic.
 
+## Measured native BC3 trial
+
+The `db5d4da` build completed all four owned passes with 128 pixels each.
+UNORM ideal maximum delta was 5; sRGB ideal maximum delta was 6. All passes had
+zero endpoint-derived bound violations and intact guards, and the compile phase restored
+FPSCR exactly. Independent host GETs of the four 512-byte outputs confirmed
+linear/swizzled UNORM byte identity (SHA-256
+`162aeedc343a3222d9055448abbd1ad7a352a84a2abfb7a39c11aa10bfe19622`) and
+linear/swizzled sRGB byte identity (SHA-256
+`1bf24d898185cc6324b36f9380756d489c1ca43e5c82c4cc06efa72e82ec0242`). Alpha
+bytes matched between UNORM and sRGB at all 128 texels; 192 independent alpha
+endpoint/extreme checks across the four passes passed. The initial `60fd5f6`
+one-unit oracle rejection was a tolerance-model issue; the retained first
+receipt/readbacks were re-evaluated with the published endpoint-dependent
+precision rule, without changing renderer code.
+
+The earlier HLE alpha fixture already recorded non-ideal BC3 interpolation on Maxwell. This trial adds varying blocks/selectors, swizzled input, and sRGB alpha comparison. It verifies the owned 16x8, single-mip, nearest-sampled direct-native path.
+It does not test HLE draws, program shaders, captured assets, or establish Vita
+equivalence or full BC conformance. It provides no FPS or game-fix result.
+All diagnostic paths were restored to their original contents or absences after observed closed HOME. Exact runtime and original-guest readbacks matched, and the injected controller was detached. The normal guest was not launched after restoration.
+
 This diagnostic contains only generated data and tests native compressed
 sampling, upload, and readback. It does not exercise the HLE draw path or
 validate captured/game assets. `tests/hardware/surface_probe/texture_alpha_probe.c`
