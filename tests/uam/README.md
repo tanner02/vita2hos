@@ -238,9 +238,11 @@ were stopped through authenticated native control and fresh HOME was observed.
 Opt-in draw-state capture now also writes a correlated `.inputs` sidecar.
 Decode a pair with `python3 tools/decode-draw-state.py example.draw
 --inputs example.inputs --output /private/decoded`. The original `.draw`
-format is unchanged. The sidecar uses `V2GXI001`, the same epoch/index, and
+format is unchanged. New sidecars use `V2GXI002`, the same epoch/index, and
 up to 51 descriptors containing kind, unit, full byte count and stored byte
-count, followed by the stored bytes. Each input is limited to 64 KiB and
+count, followed by the stored bytes. Texture sources are limited to 128 KiB;
+other inputs remain limited to 64 KiB. Legacy `V2GXI001` sidecars remain
+readable with their original 64 KiB limit for all inputs. Stored bytes are
 charged against the existing shared capture quota before writing.
 
 Inputs comprise validated guest vertex-stream allocation prefixes, the
