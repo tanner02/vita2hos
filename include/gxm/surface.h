@@ -56,13 +56,13 @@ int gxm_color_surface_store_rect(const SceGxmColorSurfaceInner *surface,
 static inline SceGxmDepthStencilFormat
 gxm_ds_surface_get_format(const SceGxmDepthStencilSurface *surface)
 {
-    return surface->zlsControl & GXM_DS_FORMAT_MASK;
+    return (SceGxmDepthStencilFormat)(surface->zlsControl & GXM_DS_FORMAT_MASK);
 }
 
 static inline SceGxmDepthStencilSurfaceType
 gxm_ds_surface_get_type(const SceGxmDepthStencilSurface *surface)
 {
-    return surface->zlsControl & GXM_DS_TYPE_MASK;
+    return (SceGxmDepthStencilSurfaceType)(surface->zlsControl & GXM_DS_TYPE_MASK);
 }
 
 #define SCE_GXM_DEPTH_STENCIL_BG_CTRL_STENCIL_MASK 0xFFu

@@ -102,7 +102,8 @@ static int replay_config(ReplayConfig &c,std::vector<char> &initial)
     if(le32(raw+28)!=0||c.width!=960||c.height!=544||c.pitch!=c.width*4||c.gamma>1||c.count!=2)return -1;
     unsigned seen=0;
     for(unsigned i=0;i<2;++i){const unsigned char *p=raw+32+i*24;auto &t=c.textures[i];t.slot=le32(p);uint32_t words[4];for(unsigned j=0;j<4;++j)words[j]=le32(p+4+j*4);uint32_t size=le32(p+20);
-        if(t.slot>=16||(seen&(1U<<t.slot))||!size||size>128*1024)return -1;seen|=1U<<t.slot;
+        if(t.slot>=16||(seen&(1U<<t.slot))||!size||size>128*1024)return -1;
+        seen|=1U<<t.slot;
         std::memcpy(&t.descriptor,words,sizeof(words));t.descriptor.data_addr=0;
         if(gxm_base_format_is_paletted_format(gxm_texture_get_base_format(gxm_texture_get_format(&t.descriptor))))return -1;
         t.descriptor.palette_addr=0;

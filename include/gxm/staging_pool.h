@@ -39,7 +39,7 @@ static inline GxmStagingBlock *gxm_staging_acquire(GxmStagingPool *pool,
             return entry;
         }
     }
-    GxmStagingBlock *entry=malloc(sizeof(*entry));
+    GxmStagingBlock *entry=(GxmStagingBlock *)malloc(sizeof(*entry));
     if (!entry) return NULL;
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker,device,size);

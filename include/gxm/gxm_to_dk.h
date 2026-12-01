@@ -78,7 +78,7 @@ static inline size_t gxm_color_base_format_bytes_per_pixel(SceGxmColorBaseFormat
 
 static inline size_t gxm_color_format_bytes_per_pixel(SceGxmColorFormat format)
 {
-    return gxm_color_base_format_bytes_per_pixel(format & SCE_GXM_COLOR_BASE_FORMAT_MASK);
+    return gxm_color_base_format_bytes_per_pixel((SceGxmColorBaseFormat)(format & SCE_GXM_COLOR_BASE_FORMAT_MASK));
 }
 
 static inline size_t gxm_texture_base_format_bytes_per_pixel(SceGxmTextureBaseFormat base_format)
@@ -159,7 +159,7 @@ static inline size_t gxm_texture_base_format_bytes_per_pixel(SceGxmTextureBaseFo
 
 static inline size_t gxm_texture_format_bytes_per_pixel(SceGxmTextureFormat format)
 {
-    return gxm_texture_base_format_bytes_per_pixel(format & SCE_GXM_TEXTURE_BASE_FORMAT_MASK) >> 3;
+    return gxm_texture_base_format_bytes_per_pixel((SceGxmTextureBaseFormat)(format & SCE_GXM_TEXTURE_BASE_FORMAT_MASK)) >> 3;
 }
 
 static inline DkImageFormat gxm_color_format_to_dk_image_format(SceGxmColorFormat format)
