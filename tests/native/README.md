@@ -182,3 +182,42 @@ varying raw initial red/alpha check image reads and render gamma independently.
 It does not test BC3 interpolation, live guest resource lifetime, or Vita
 pixel equivalence. Keep private captures out of source control and restore all
 previous replay paths, flags, and ordinary runtime after observed closure.
+
+### Measured configured replay trial
+
+The `ffb2a87` native build completed the owned fixture and one private captured
+asset draw. Independent downloads confirmed all five owned outputs exactly:
+full-frame magenta coverage and four identical fragment outputs matching the
+analytic oracle, 522,240 pixels per pass, with intact report guards. The owned
+Mesa reference also matched that oracle exactly. The first native build of
+this extension (`02bd190`) failed on five C-only header conversions; explicit
+casts fixed C++ inclusion before any diagnostic installation.
+
+For the private asset draw, complete nine-level BC3 sRGB and R8 source bytes,
+validated geometry/uniforms, and a correlated raw pre-draw framebuffer were
+provided. Native coverage matched the 2,550-pixel Mesa coverage exactly. Native
+fragment optimization levels 0-3 produced byte-identical buffers. RGB matched
+Mesa everywhere; 77 alpha bytes differed, with maximum difference two, inside
+the asset bounds. Both implementations changed 1,715 pixels from the initial
+buffer. These small differences remain a precision investigation, not a proven
+compiler defect or a Vita equivalence result. The large live rendering defect
+was not reproduced by this isolated draw/input combination.
+
+The software reference uses immutable raw RGBA8 storage with a shared sRGB
+render view. Initial and output rows are flipped together to accommodate Mesa
+storage conventions; the captured image-load coordinates remain unmodified.
+The native legacy CLAMP sampler is emulated in Mesa using clamped clip-texture
+coordinates and a border sampler. Earlier private reference attempts that
+bound an sRGB texture directly as a raw image, or additionally flipped the image
+lookup coordinates, were invalid and superseded before native comparisons.
+The owned oracle caught those reference errors.
+
+This constrains the next investigation to the live path and translation/input
+semantics for this draw; it does not prove live GPU inputs match CPU snapshots,
+correctness of other draws, absence of translator bugs, or a rendering/FPS fix.
+
+After observed closure, the previous ordinary runtime and every backed-up
+replay file/absence and probe flag were restored. Exact guest, modules, and
+runtime downloads matched the backups; the injected controller was detached
+and closed HOME was observed again. The ordinary guest was not launched after
+restoration.
