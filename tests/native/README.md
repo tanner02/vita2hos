@@ -111,3 +111,19 @@ Its full-screen quad checks the sign and magnitude of X/Y derivatives, directly
 and through packed-half intermediates. At the native upper-left convention,
 all four shader result channels must be 191 at every covered pixel at each
 optimization level. The coverage control must be full-screen magenta.
+
+## Captured vertex coverage trial
+
+The private `f733f27` replay used validated vertex GLSL and input/uniform bytes
+from two captured asset quads, with a constant magenta fragment shader. Each
+case executed the coverage control and four fragment optimization passes.
+Capture suffix `0005` covered 36 pixels; `0008` covered 2,550. All ten result
+rows had zero byte differences against the vertically flipped Mesa reference
+and intact guards. Independently downloaded pass-zero buffers also matched
+those references exactly. The flip accounts for readback row conventions.
+
+This checks isolated coverage for those two inputs, not the game's fragment
+shader, textures, live buffer lifetime, full scene, or Vita equivalence. Two
+other prepared cases had software references only and were not run on Switch.
+The ordinary runtime and all previous replay files/absences were restored,
+with exact runtime, guest and modules readbacks; closed HOME was observed.
