@@ -4,6 +4,18 @@ at the first check; close/relaunch to change it. Restore its original presence
 and contents after testing. Enable `shader-input-capture.enabled` alongside it
 when the corresponding GXP inputs are also needed.
 
+For a bounded pre-draw color diagnostic, the flag may instead contain exactly
+`color=<40 lowercase hexadecimal SHA1>` with an optional final newline. The
+hash must match a fragment identity in the captured state. Only a new matching
+`.draw`/`.inputs` capture can return a color ticket; the ticket reserves its
+color sidecar and caller-owned readback scratch against the same 32 MiB quota.
+The capture module does not issue GPU commands. The caller must copy the color
+target, wait for GPU idle, then write the ticket with the raw RGBA8 bytes.
+Successful writes create an O_EXCL `.color` file with `V2GXC001` header,
+dimensions, row pitch, format and gamma metadata. A missing `.color` file means
+the capture is incomplete; the `.draw`/`.inputs` pair alone is not a color
+snapshot.
+
 `GXM_DRAW_STATE_CAPTURE` logs name `<epoch>-<index>.draw` files under
 `/vita2hos/draw-state-capture/`. Each process allows 128 attempts and 32 MiB.
 Exclusive creation prevents overwriting earlier captures. Failed writes consume

@@ -33,6 +33,10 @@ static uint64_t epoch;
 static unsigned attempted;
 static size_t charged_bytes;
 static unsigned char keys[GXM_DRAW_CAPTURE_RECORDS][GXM_DRAW_CAPTURE_METADATA_SIZE];
+static bool has_color_filter;
+static char color_filter[40];
+static bool color_ticket_issued[GXM_DRAW_CAPTURE_RECORDS];
+static GxmDrawCaptureColor reserved_color_tickets[GXM_DRAW_CAPTURE_RECORDS];
 typedef struct { unsigned char *data;size_t size,offset;bool okay; } Encoder;
 static void put(Encoder *out,const void *data,size_t size)
 {
@@ -48,6 +52,17 @@ static void words(Encoder *out,const uint32_t *data,size_t count)
 static uint32_t input_prefix_limit(uint32_t kind)
 {
     return kind==5?TEXTURE_PREFIX_LIMIT:PREFIX_LIMIT;
+}
+static bool parse_color_filter(const unsigned char *text,size_t size)
+{
+    if(size==47 && text[46]=='\n')size--;
+    if(size!=46 || memcmp(text,"color=",6))return false;
+    for(unsigned i=0;i<40;++i) {
+        unsigned char c=text[6+i];
+        if(!((c>='0' && c<='9') || (c>='a' && c<='f')))return false;
+        color_filter[i]=(char)c;
+    }
+    return true;
 }
 static bool encode(const GxmDrawCaptureState *s,unsigned char output[GXM_DRAW_CAPTURE_METADATA_SIZE])
 {
@@ -76,7 +91,13 @@ bool gxm_draw_capture_active(void)
     if(state)return state==2;
     mutexLock(&capture_lock);state=atomic_load_explicit(&configured,memory_order_relaxed);
     if(!state) {
-        FILE *flag=fopen(GXM_DRAW_CAPTURE_FLAG,"rb");state=flag && !fclose(flag)?2:1;
+        FILE *flag=fopen(GXM_DRAW_CAPTURE_FLAG,"rb");state=1;
+        if(flag) {
+            unsigned char content[48];size_t size=fread(content,1,sizeof(content),flag);
+            bool okay=!ferror(flag);
+            if(fclose(flag))okay=false;
+            if(okay) {state=2;has_color_filter=parse_color_filter(content,size);}
+        }
         if(state==2)epoch=armGetSystemTick();
         atomic_store_explicit(&configured,state,memory_order_release);
     }
@@ -90,32 +111,46 @@ void gxm_draw_capture_hash_identity(const char *identity,char output[40])
     vita_sha1_finish(&sha,hash);static const char hex[]="0123456789abcdef";
     for(unsigned i=0;i<20;++i){output[i*2]=hex[hash[i]>>4];output[i*2+1]=hex[hash[i]&15];}
 }
-void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint32_t call[5],
+static bool record_inputs(const GxmDrawCaptureState *state,const uint32_t call[5],
     const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size,
-    const GxmDrawCaptureInput *inputs,unsigned input_count)
+    const GxmDrawCaptureInput *inputs,unsigned input_count,bool request_color,
+    uint32_t pitch,uint32_t format,uint32_t gamma,uint32_t scratch_bytes,
+    GxmDrawCaptureColor *ticket)
 {
-    if(!state || !call || !gxm_draw_capture_active())return;
-    if(input_count>51 || (input_count && !inputs))return;
+    if(ticket)memset(ticket,0,sizeof(*ticket));
+    if(!state || !call || !gxm_draw_capture_active())return false;
+    if(input_count>51 || (input_count && !inputs))return false;
     size_t input_cost=input_count?24U:0;
     for(unsigned i=0;i<input_count;++i) {
-        if(!inputs[i].kind || inputs[i].kind>5 || (inputs[i].size && !inputs[i].data))return;
+        if(!inputs[i].kind || inputs[i].kind>5 || (inputs[i].size && !inputs[i].data))return false;
         uint32_t limit=input_prefix_limit(inputs[i].kind);
         input_cost+=16U+(inputs[i].size>limit?limit:inputs[i].size);
     }
     uint32_t vs=vertex_size>PREFIX_LIMIT?PREFIX_LIMIT:vertex_size;
     uint32_t fs=fragment_size>PREFIX_LIMIT?PREFIX_LIMIT:fragment_size;
     if((vs && !vertex) || (fs && !fragment) || state->vertex_layout.size!=vertex_size ||
-       state->fragment_layout.size!=fragment_size)return;
-    unsigned char metadata[GXM_DRAW_CAPTURE_METADATA_SIZE];if(!encode(state,metadata))return;
+       state->fragment_layout.size!=fragment_size)return false;
+    unsigned char metadata[GXM_DRAW_CAPTURE_METADATA_SIZE];if(!encode(state,metadata))return false;
+    uint64_t color_bytes=(uint64_t)pitch*state->height;
+    bool color_valid=request_color && input_count>0 && state->width && state->height && state->width<=4096 &&
+        state->height<=4096 && pitch>=state->width*4U && !(pitch&63U) && format==1 && gamma<=1 &&
+        color_bytes<=GXM_DRAW_CAPTURE_BYTES && color_bytes<=UINT32_MAX && scratch_bytes>=color_bytes &&
+        scratch_bytes<=GXM_DRAW_CAPTURE_BYTES;
+    bool color_match=color_valid && has_color_filter &&
+        !memcmp(state->fragment_identity,color_filter,sizeof(color_filter));
     mutexLock(&capture_lock);
     for(unsigned i=0;i<attempted;++i)if(!memcmp(keys[i],metadata,sizeof(metadata))) {
-        mutexUnlock(&capture_lock);return;
+        mutexUnlock(&capture_lock);return false;
     }
-    size_t cost=60U+sizeof(metadata)+(size_t)vs+fs+input_cost;
+    uint64_t cost=60U+sizeof(metadata)+(uint64_t)vs+fs+input_cost;
+    uint64_t color_extra=color_match?48U+color_bytes+scratch_bytes:0;
+    bool reserve_color=color_match && charged_bytes<=GXM_DRAW_CAPTURE_BYTES &&
+        color_extra<=GXM_DRAW_CAPTURE_BYTES-charged_bytes &&
+        cost<=GXM_DRAW_CAPTURE_BYTES-charged_bytes-color_extra;
     if(attempted>=GXM_DRAW_CAPTURE_RECORDS || cost>GXM_DRAW_CAPTURE_BYTES-charged_bytes) {
-        mutexUnlock(&capture_lock);return;
+        mutexUnlock(&capture_lock);return false;
     }
-    unsigned index=attempted++;charged_bytes+=cost;memcpy(keys[index],metadata,sizeof(metadata));
+    unsigned index=attempted++;charged_bytes+=(size_t)(cost+(reserve_color?color_extra:0));memcpy(keys[index],metadata,sizeof(metadata));
     unsigned char header[60];Encoder out={header,sizeof(header),0,true};put(&out,"V2GXD001",8);
     uint32_t ticks[2]={(uint32_t)epoch,(uint32_t)(epoch>>32)};words(&out,ticks,2);
     uint32_t fields[6]={index,sizeof(metadata),vertex_size,fragment_size,vs,fs};words(&out,fields,6);words(&out,call,5);
@@ -165,9 +200,86 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
             if(n>0 && (size_t)n<sizeof(path))unlink(path);
         }
     }
+    GxmDrawCaptureColor issued={0};
+    if(okay && reserve_color && ticket) {
+        issued=(GxmDrawCaptureColor){epoch,index,state->width,state->height,pitch,format,gamma,(uint32_t)color_bytes};
+        reserved_color_tickets[index]=issued;color_ticket_issued[index]=true;
+    }
     mutexUnlock(&capture_lock);
     LOG("GXM_DRAW_STATE_CAPTURE epoch=%016" PRIx64 " index=%u vertex=%08x fragment=%08x saved=%u",
         epoch,index,state->vertex_program,state->fragment_program,(unsigned)okay);
+    if(okay && reserve_color && ticket) {
+        *ticket=issued;
+        return true;
+    }
+    return false;
+}
+void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint32_t call[5],
+    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size,
+    const GxmDrawCaptureInput *inputs,unsigned input_count)
+{
+    (void)record_inputs(state,call,vertex,vertex_size,fragment,fragment_size,inputs,input_count,
+                        false,0,0,0,0,NULL);
+}
+bool gxm_draw_capture_record_inputs_color(const GxmDrawCaptureState *state,const uint32_t call[5],
+    const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size,
+    const GxmDrawCaptureInput *inputs,unsigned input_count,uint32_t pitch,uint32_t format,
+    uint32_t gamma,uint32_t scratch_bytes,GxmDrawCaptureColor *out)
+{
+    if(!out) {
+        (void)record_inputs(state,call,vertex,vertex_size,fragment,fragment_size,inputs,input_count,
+                            false,0,0,0,0,NULL);
+        return false;
+    }
+    return record_inputs(state,call,vertex,vertex_size,fragment,fragment_size,inputs,input_count,
+                         true,pitch,format,gamma,scratch_bytes,out);
+}
+bool gxm_draw_capture_color_write(const GxmDrawCaptureColor *ticket,const void *bytes,
+                                  uint32_t available)
+{
+    if(!ticket || !bytes || !ticket->width || !ticket->height || ticket->width>4096 ||
+       ticket->height>4096 || ticket->pitch<ticket->width*4U || (ticket->pitch&63U) ||
+       ticket->format!=1 || ticket->gamma>1 || ticket->bytes>GXM_DRAW_CAPTURE_BYTES ||
+       (uint64_t)ticket->pitch*ticket->height!=ticket->bytes || available<ticket->bytes)
+        return false;
+    mutexLock(&capture_lock);
+    if(ticket->epoch!=epoch || ticket->index>=attempted ||
+       ticket->index>=GXM_DRAW_CAPTURE_RECORDS || !color_ticket_issued[ticket->index]) {
+        mutexUnlock(&capture_lock);return false;
+    }
+    const GxmDrawCaptureColor *reserved=&reserved_color_tickets[ticket->index];
+    if(ticket->epoch!=reserved->epoch || ticket->index!=reserved->index ||
+       ticket->width!=reserved->width || ticket->height!=reserved->height ||
+       ticket->pitch!=reserved->pitch || ticket->format!=reserved->format ||
+       ticket->gamma!=reserved->gamma || ticket->bytes!=reserved->bytes) {
+        mutexUnlock(&capture_lock);return false;
+    }
+    char path[768];int n=snprintf(path,sizeof(path),"%s/%016" PRIx64 "-%04u.color",
+                                  GXM_DRAW_CAPTURE_DIRECTORY,ticket->epoch,ticket->index);
+    bool created=false,okay=false;
+    if(n>0 && (size_t)n<sizeof(path)) {
+        int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(fd>=0) {
+            created=true;
+            FILE *file=fdopen(fd,"wb");
+            if(file) {
+                unsigned char header[48];Encoder out={header,sizeof(header),0,true};
+                put(&out,"V2GXC001",8);
+                uint32_t ticks[2]={(uint32_t)ticket->epoch,(uint32_t)(ticket->epoch>>32)};
+                words(&out,ticks,2);
+                uint32_t fields[]={ticket->index,ticket->width,ticket->height,ticket->pitch,
+                                   ticket->format,ticket->gamma,ticket->bytes,0};
+                words(&out,fields,8);
+                okay=out.okay && out.offset==sizeof(header) &&
+                    fwrite(header,1,sizeof(header),file)==sizeof(header) &&
+                    (!ticket->bytes || fwrite(bytes,1,ticket->bytes,file)==ticket->bytes);
+                if(fclose(file))okay=false;
+            } else close(fd);
+        }
+    }
+    if(created && !okay)unlink(path);
+    mutexUnlock(&capture_lock);
+    return okay;
 }
 void gxm_draw_capture_record(const GxmDrawCaptureState *state,const uint32_t call[5],
     const void *vertex,uint32_t vertex_size,const void *fragment,uint32_t fragment_size)

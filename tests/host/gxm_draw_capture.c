@@ -45,6 +45,18 @@ static void assert_empty_directory(void)
     assert(!closedir(dir));
 }
 static void flag(void){FILE *f=fopen(flag_path,"wb");assert(f && fputs("1\n",f)>=0 && !fclose(f));}
+static void flag_color(const char *identity)
+{
+    FILE *f=fopen(flag_path,"wb");assert(f && fprintf(f,"color=%.*s\n",40,identity)==47 && !fclose(f));
+}
+static void color_setup(bool matching)
+{
+    gxm_draw_capture_hash_identity("frag",state.fragment_identity);
+    char filter[40];gxm_draw_capture_hash_identity(matching?"frag":"other",filter);
+    flag_color(filter);
+}
+static void color_path(char *path,size_t size,unsigned index)
+{assert(snprintf(path,size,"%s/0000123456789abc-%04u.color",directory,index)>0);}
 static void *concurrent(void *unused){(void)unused;emit();return NULL;}
 int main(int argc,char **argv)
 {
@@ -53,6 +65,7 @@ int main(int argc,char **argv)
     assert(snprintf(flag_path,sizeof(flag_path),"%s/enabled",root)>0);
     assert(snprintf(directory,sizeof(directory),"%s/records",root)>0);
     memset(vertex,0x31,sizeof(vertex));memset(fragment,0x72,sizeof(fragment));
+    memset(texture,0x55,sizeof(texture));
     state.context=0x1234;state.width=64;state.height=32;
     state.vertex_layout.size=state.vertex_layout.bytes[0]=16;
     state.fragment_layout.size=state.fragment_layout.bytes[0]=16;
@@ -61,7 +74,8 @@ int main(int argc,char **argv)
     GxmDrawCaptureState before=state;
     if(!strcmp(mode,"disabled")){emit();flag();emit();assert(!attempted && access(directory,F_OK));}
     else {
-        flag();
+        bool color_mode=!strncmp(mode,"color-",6);
+        if(color_mode)color_setup(strcmp(mode,"color-nonmatch")!=0);else flag();
         gxm_draw_capture_record(&state,call,NULL,16,fragment,16);assert(!attempted);
         if(!strcmp(mode,"bytes")) {
             state.vertex_layout.size=state.vertex_layout.bytes[0]=sizeof(vertex);
@@ -86,11 +100,76 @@ int main(int argc,char **argv)
             assert(fread(h,1,16,f)==16 && h[0]==2 && h[8]==16 && h[12]==16);
             for(unsigned i=0;i<16;++i)assert(fgetc(f)==0x72);
             assert(fread(h,1,16,f)==16 && h[0]==5 && h[4]==15 && h[8]==0x70 && h[9]==0x55 && h[10]==1 && h[12]==0x70 && h[13]==0x55 && h[14]==1);
-            for(unsigned i=0;i<87408;++i)assert(fgetc(f)==0);
+            for(unsigned i=0;i<87408;++i)assert(fgetc(f)==0x55);
             assert(fgetc(f)==EOF && !fclose(f));
             state.context++;
             gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,3);
             assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+48+65536+16+87408);
+        } else if(!strncmp(mode,"color-bad-",10)) {
+            GxmDrawCaptureColor ticket={0};uint32_t pitch=256,format=1,gamma=0,scratch=8192;
+            GxmDrawCaptureInput input={2,0,16,fragment};
+            if(!strcmp(mode,"color-bad-width"))state.width=0;
+            else if(!strcmp(mode,"color-bad-pitch"))pitch=255;
+            else if(!strcmp(mode,"color-bad-format"))format=2;
+            else if(!strcmp(mode,"color-bad-gamma"))gamma=2;
+            else if(!strcmp(mode,"color-bad-overflow")){state.height=2;pitch=UINT32_MAX&~63U;scratch=UINT32_MAX;}
+            else if(!strcmp(mode,"color-bad-scratch"))scratch=1;
+            else assert(0);
+            assert(gxm_draw_capture_active());
+            assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
+                pitch,format,gamma,scratch,&ticket));
+            assert(!ticket.epoch && attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+32);
+        } else if(!strcmp(mode,"color-nonmatch") || !strcmp(mode,"color-quota")) {
+            GxmDrawCaptureColor ticket={0};GxmDrawCaptureInput input={2,0,16,fragment};
+            uint32_t base=60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+32;
+            if(!strcmp(mode,"color-quota"))charged_bytes=GXM_DRAW_CAPTURE_BYTES-base-1;
+            assert(gxm_draw_capture_active());
+            assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
+                256,1,0,8192,&ticket));
+            assert(!ticket.epoch && attempted==1 && charged_bytes==
+                (!strcmp(mode,"color-quota")?GXM_DRAW_CAPTURE_BYTES-1:base));
+            char path[768];color_path(path,sizeof(path),0);assert(access(path,F_OK)==-1);
+        } else if(!strcmp(mode,"color-match")) {
+            assert(gxm_draw_capture_active());
+            GxmDrawCaptureColor ticket;memset(&ticket,0xa5,sizeof(ticket));
+            GxmDrawCaptureInput input={2,0,16,fragment};
+            const uint32_t base=60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+32,color_bytes=256*32;
+            assert(gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
+                256,1,0,color_bytes,&ticket));
+            assert(ticket.epoch==epoch && ticket.index==0 && ticket.width==64 && ticket.height==32 &&
+                   ticket.pitch==256 && ticket.format==1 && ticket.gamma==0 && ticket.bytes==color_bytes);
+            assert(charged_bytes==base+48+color_bytes+color_bytes);
+            char path[768];color_path(path,sizeof(path),0);assert(access(path,F_OK)==-1);
+            assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
+                256,1,0,color_bytes,&(GxmDrawCaptureColor){0}));
+            assert(charged_bytes==base+48+color_bytes+color_bytes);
+            GxmDrawCaptureColor bad=ticket;
+            bad.width=0;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
+            bad=ticket;bad.pitch=UINT32_MAX&~63U;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
+            bad=ticket;bad.format=2;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
+            bad=ticket;bad.gamma=2;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
+            bad=ticket;bad.bytes=UINT32_MAX;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
+            assert(!gxm_draw_capture_color_write(&ticket,texture,color_bytes-1));
+            assert(gxm_draw_capture_color_write(&ticket,texture,color_bytes));
+            FILE *f=fopen(path,"rb");assert(f);unsigned char header[48];
+            assert(fread(header,1,sizeof(header),f)==sizeof(header) && !memcmp(header,"V2GXC001",8));
+            assert(header[8]==0xbc && header[9]==0x9a && header[10]==0x78 && header[11]==0x56);
+            assert(header[16]==0 && header[20]==64 && header[24]==32 && header[28]==0 && header[29]==1);
+            assert(header[32]==1 && header[36]==0 && header[40]==0 && header[44]==0);
+            for(unsigned i=0;i<color_bytes;++i)assert(fgetc(f)==0x55);
+            assert(fgetc(f)==EOF && !fclose(f));
+            assert(!gxm_draw_capture_color_write(&ticket,texture,color_bytes));
+            state.context++;
+            GxmDrawCaptureColor ordinary={0};gxm_draw_capture_record(&state,call,vertex,16,fragment,16);
+            ordinary=(GxmDrawCaptureColor){ticket.epoch,1,ticket.width,ticket.height,ticket.pitch,ticket.format,ticket.gamma,ticket.bytes};
+            assert(!gxm_draw_capture_color_write(&ordinary,texture,color_bytes));
+            state.context++;
+            GxmDrawCaptureColor failed={0};
+            assert(gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
+                256,1,0,color_bytes,&failed));
+            fail_write=true;color_path(path,sizeof(path),failed.index);
+            assert(!gxm_draw_capture_color_write(&failed,texture,color_bytes));fail_write=false;
+            assert(access(path,F_OK)==-1);
         } else if(!strcmp(mode,"texture-cap")) {
             memset(texture,0x55,sizeof(texture));
             GxmDrawCaptureInput input={5,4,sizeof(texture),texture};

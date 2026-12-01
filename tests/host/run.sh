@@ -116,7 +116,7 @@ esac
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
 if [ "$test" = gxm_draw_capture ]; then
-    for mode in disabled bytes collision input-collision stream-fail write-fail concurrent inputs texture-cap; do
+    for mode in disabled bytes collision input-collision stream-fail write-fail concurrent inputs texture-cap color-match color-nonmatch color-quota color-bad-width color-bad-pitch color-bad-format color-bad-gamma color-bad-overflow color-bad-scratch; do
         "$build_dir/$test" "$mode"
     done
 fi
@@ -199,6 +199,7 @@ python3 tests/host/test_gxp_cache_revision.py
 python3 tests/host/test_thread_probe_request.py
 python3 tests/host/test_shader_input_decode.py
 python3 tests/host/test_draw_state_decode.py
+python3 tests/host/test_draw_color.py
 
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"

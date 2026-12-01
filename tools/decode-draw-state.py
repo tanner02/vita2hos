@@ -10,6 +10,39 @@ import struct
 METADATA_SIZE, PREFIX_LIMIT, TEXTURE_PREFIX_LIMIT = 2600, 65536, 131072
 MAX_SIZE = 60 + METADATA_SIZE + 2 * PREFIX_LIMIT
 MAX_INPUT_SIZE = 24 + 51 * 16 + 32 * TEXTURE_PREFIX_LIMIT + 19 * PREFIX_LIMIT
+COLOR_HEADER_SIZE, COLOR_MAX_BYTES = 48, 32 * 1024 * 1024
+MAX_COLOR_SIZE = COLOR_HEADER_SIZE + COLOR_MAX_BYTES
+
+
+def decode_color(raw, state):
+    """Decode a bounded V2GXC001 raw-UNORM pre-draw color sidecar.
+
+    The producer queues the GPU copy before draw color and writes the sidecar
+    after GPU idle. Decoding validates structure and draw correlation; it
+    cannot establish that ordering or prove GPU completion. Payload bytes,
+    including row padding, are returned as-is.
+    """
+    if not COLOR_HEADER_SIZE <= len(raw) <= MAX_COLOR_SIZE:
+        raise ValueError("Invalid color sidecar size")
+    magic, epoch, index, width, height, pitch, fmt, gamma, size, reserved = struct.unpack_from("<8sQ8I", raw)
+    if magic != b"V2GXC001" or reserved != 0:
+        raise ValueError("Invalid color sidecar header")
+    if not 1 <= width <= 4096 or not 1 <= height <= 4096 or index >= 128:
+        raise ValueError("Invalid color sidecar dimensions or index")
+    if pitch < width * 4 or pitch % 64 or pitch * height > COLOR_MAX_BYTES:
+        raise ValueError("Invalid color sidecar pitch or extent")
+    if fmt != 1 or gamma not in (0, 1) or size != pitch * height:
+        raise ValueError("Unsupported or inconsistent color sidecar layout")
+    if len(raw) != COLOR_HEADER_SIZE + size:
+        raise ValueError("Incomplete or trailing color sidecar payload")
+    if f"{epoch:016x}" != state["epoch"] or index != state["index"]:
+        raise ValueError("Color sidecar belongs to another draw")
+    if width != state["width"] or height != state["height"]:
+        raise ValueError("Color sidecar dimensions disagree with draw state")
+    metadata = dict(width=width, height=height, pitch=pitch, format="raw-rgba8",
+                    format_id=fmt, gamma=gamma, gamma_scope="render-attachment",
+                    bytes=size, scope="Attachment pixels copied by a GPU command queued before draw color; sidecar written after idle; decoder does not establish ordering or prove GPU completion")
+    return metadata, raw[COLOR_HEADER_SIZE:]
 
 
 def decode_inputs(raw, state):
@@ -135,6 +168,7 @@ def main():
     parser.add_argument("record", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, help="Correlated versioned V2GXI001/V2GXI002 input sidecar")
+    parser.add_argument("--color", type=Path, help="Correlated V2GXC001 raw pre-draw color pixel sidecar")
     args = parser.parse_args()
     with args.record.open("rb") as source:
         metadata, vertex, fragment = decode(source.read(MAX_SIZE + 1))
@@ -143,12 +177,19 @@ def main():
         with args.inputs.open('rb') as source:
             metadata['inputs'], payloads = decode_inputs(source.read(MAX_INPUT_SIZE + 1), metadata)
         metadata['input_scope'] = 'CPU prefixes at first metadata occurrence; common uniforms reconstructed from current state; raw texture prefixes may be incomplete; no GPU-consumption proof'
+    color_payload = None
+    if args.color:
+        with args.color.open('rb') as source:
+            color_info, color_payload = decode_color(source.read(MAX_COLOR_SIZE + 1), metadata)
+        metadata['color'] = color_info
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "state.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (args.output / "vertex-uniforms.bin").write_bytes(vertex)
     (args.output / "fragment-uniforms.bin").write_bytes(fragment)
     for entry, data in zip(metadata.get('inputs', []), payloads):
         (args.output / f"{entry['kind']}-{entry['unit']}.bin").write_bytes(data)
+    if color_payload is not None:
+        (args.output / "color.bin").write_bytes(color_payload)
     print(json.dumps(metadata, indent=2))
 
 

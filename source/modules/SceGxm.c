@@ -67,6 +67,9 @@ typedef struct SceGxmContext {
     GxmUniformStaging *uniform_staging;
     GxmStagingPool staging_pool;
     GxmTextureCache texture_cache;
+    struct GxmColorCapturePending *color_capture_pending;
+    struct SceGxmContext *color_capture_registry_next;
+    bool color_capture_registered;
     struct {
         uint64_t scene_start, retire_wait, retire_release, textures, uniforms;
         uint64_t texture_lookup,texture_cache,texture_prepare,texture_descriptors;
@@ -232,6 +235,157 @@ static GxmShaderCode *g_shader_code_blocks;
 static Mutex g_shader_code_lock;
 static atomic_uint g_shader_failure_budget = 64;
 
+typedef struct GxmColorCapturePending {
+    GxmDrawCaptureColor ticket;
+    DkMemBlock block;
+    uint32_t allocation_size;
+    bool submitted;
+    struct GxmColorCapturePending *next;
+} GxmColorCapturePending;
+
+/* Only contexts with a matching color ticket join this list. The registry
+ * mutex protects list membership and pending-node ownership, never GPU waits
+ * or file writes. */
+static Mutex g_color_capture_lock;
+static SceGxmContext *g_color_capture_contexts;
+static GxmColorCapturePending *g_color_capture_retained;
+
+static void color_capture_register_locked(SceGxmContext *context)
+{
+    if (context->color_capture_registered) return;
+    context->color_capture_registry_next=g_color_capture_contexts;
+    g_color_capture_contexts=context;
+    context->color_capture_registered=true;
+}
+
+static void color_capture_unregister_locked(SceGxmContext *context)
+{
+    if (!context->color_capture_registered) return;
+    SceGxmContext **slot=&g_color_capture_contexts;
+    while (*slot && *slot!=context) slot=&(*slot)->color_capture_registry_next;
+    if (*slot==context) *slot=context->color_capture_registry_next;
+    context->color_capture_registry_next=NULL;
+    context->color_capture_registered=false;
+}
+
+static void color_capture_add_pending(SceGxmContext *context,GxmColorCapturePending *pending)
+{
+    mutexLock(&g_color_capture_lock);
+    pending->next=context->color_capture_pending;
+    context->color_capture_pending=pending;
+    color_capture_register_locked(context);
+    mutexUnlock(&g_color_capture_lock);
+}
+
+static void color_capture_mark_submitted(SceGxmContext *context)
+{
+    mutexLock(&g_color_capture_lock);
+    for (GxmColorCapturePending *entry=context->color_capture_pending;entry;entry=entry->next)
+        entry->submitted=true;
+    mutexUnlock(&g_color_capture_lock);
+}
+
+static GxmColorCapturePending *color_capture_detach_submitted(SceGxmContext *context,
+                                                               bool detach_all,
+                                                               bool clear_commands)
+{
+    GxmColorCapturePending *detached=NULL;
+    mutexLock(&g_color_capture_lock);
+    if (clear_commands && context->color_capture_pending) dkCmdBufClear(context->cmdbuf);
+    GxmColorCapturePending **slot=&context->color_capture_pending;
+    while (*slot) {
+        GxmColorCapturePending *entry=*slot;
+        if (!detach_all && !entry->submitted) { slot=&entry->next;continue; }
+        *slot=entry->next;
+        entry->next=detached;
+        detached=entry;
+    }
+    if (!context->color_capture_pending) color_capture_unregister_locked(context);
+    mutexUnlock(&g_color_capture_lock);
+    return detached;
+}
+
+static void color_capture_finish_nodes(GxmColorCapturePending *nodes)
+{
+    if (!nodes) return;
+    if (dkQueueIsInErrorState(g_render_queue)) {
+        mutexLock(&g_color_capture_lock);
+        while (nodes) {
+            GxmColorCapturePending *next=nodes->next;
+            nodes->next=g_color_capture_retained;
+            g_color_capture_retained=nodes;
+            nodes=next;
+        }
+        mutexUnlock(&g_color_capture_lock);
+        LOG("GXM_DRAW_COLOR_CAPTURE queue error; retaining pending GPU readback storage");
+        return;
+    }
+    while (nodes) {
+        GxmColorCapturePending *next=nodes->next;
+        if (nodes->submitted) {
+            void *pixels=dkMemBlockGetCpuAddr(nodes->block);
+            bool saved=pixels && gxm_draw_capture_color_write(&nodes->ticket,pixels,
+                                                               nodes->allocation_size);
+            LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u saved=%u",
+                nodes->ticket.epoch,nodes->ticket.index,(unsigned)saved);
+        }
+        if (nodes->block) dkMemBlockDestroy(nodes->block);
+        free(nodes);
+        nodes=next;
+    }
+}
+
+static void color_capture_drain_context(SceGxmContext *context)
+{
+    color_capture_finish_nodes(color_capture_detach_submitted(context,false,false));
+}
+
+/* Call only after dkCmdBufClear has discarded any unsubmitted image copies. */
+static void color_capture_abort_unsubmitted(SceGxmContext *context)
+{
+    GxmColorCapturePending *detached=NULL;
+    mutexLock(&g_color_capture_lock);
+    GxmColorCapturePending **slot=&context->color_capture_pending;
+    while (*slot) {
+        GxmColorCapturePending *entry=*slot;
+        if (entry->submitted) { slot=&entry->next;continue; }
+        *slot=entry->next;
+        entry->next=detached;
+        detached=entry;
+    }
+    if (!context->color_capture_pending) color_capture_unregister_locked(context);
+    mutexUnlock(&g_color_capture_lock);
+    color_capture_finish_nodes(detached);
+}
+
+static void color_capture_destroy_context(SceGxmContext *context)
+{
+    color_capture_finish_nodes(color_capture_detach_submitted(context,true,true));
+}
+
+static void color_capture_drain_all_terminated(void)
+{
+    GxmColorCapturePending *detached=NULL;
+    mutexLock(&g_color_capture_lock);
+    while (g_color_capture_contexts) {
+        SceGxmContext *context=g_color_capture_contexts;
+        g_color_capture_contexts=context->color_capture_registry_next;
+        if (context->color_capture_pending) dkCmdBufClear(context->cmdbuf);
+        GxmColorCapturePending *nodes=context->color_capture_pending;
+        context->color_capture_pending=NULL;
+        context->color_capture_registry_next=NULL;
+        context->color_capture_registered=false;
+        while (nodes) {
+            GxmColorCapturePending *next=nodes->next;
+            nodes->next=detached;
+            detached=nodes;
+            nodes=next;
+        }
+    }
+    mutexUnlock(&g_color_capture_lock);
+    color_capture_finish_nodes(detached);
+}
+
 static int shader_creation_error(const char *operation, const char *phase,
                                   const void *program, int result)
 {
@@ -352,6 +506,7 @@ EXPORT(SceGxm, 0xB627DE66, int, sceGxmTerminate)
     /* Code can still be referenced by submitted command lists after its
      * program wrapper is released. Retain it until the queue is idle here. */
     dkQueueWaitIdle(g_render_queue);
+    color_capture_drain_all_terminated();
     mutexLock(&g_shader_code_lock);
     gxm_shader_code_clear(&g_shader_code_blocks);
     mutexUnlock(&g_shader_code_lock);
@@ -483,6 +638,7 @@ EXPORT(SceGxm, 0xE84CE5B4, int, sceGxmCreateContext, const SceGxmContextParams *
 EXPORT(SceGxm, 0xEDDC5FB2, int, sceGxmDestroyContext, SceGxmContext *context)
 {
     dkQueueWaitIdle(g_render_queue);
+    color_capture_destroy_context(context);
     gxm_texture_cache_clear(&context->texture_cache,&context->texture_staging);
     gxm_texture_staging_release(&context->texture_staging);
     gxm_depth_staging_release(&context->depth_staging,g_render_queue);
@@ -502,6 +658,7 @@ EXPORT(SceGxm, 0xEDDC5FB2, int, sceGxmDestroyContext, SceGxmContext *context)
 EXPORT(SceGxm, 0x0733D8AE, void, sceGxmFinish, SceGxmContext *context)
 {
     dkQueueWaitIdle(g_render_queue);
+    if (context) color_capture_drain_context(context);
 }
 
 EXPORT(SceGxm, 0x8BDE825A, volatile unsigned int *, sceGxmGetNotificationRegion, void)
@@ -1328,15 +1485,17 @@ EXPORT(SceGxm, 0x8734FF4E, int, sceGxmBeginScene, SceGxmContext *context, unsign
                                          validRegion ? validRegion->yMax : rt_height - 1U);
 
     if (context->texture_staging || context->uniform_staging || context->depth_staging ||
-        context->command_staging) {
+        context->command_staging || context->color_capture_pending) {
         /* The previous scene was submitted by EndScene. Reuse its temporary
          * blocks only after the GPU is finished; every new draw still gets
          * its own snapshot. Idle storage is bounded per context. */
         uint64_t retire_start=armGetSystemTick();
         dkQueueWaitIdle(g_render_queue);
+        color_capture_drain_context(context);
         /* Reset the writer to the guest ring before releasing the most recent
          * overflow block, which deko otherwise retains as its default slice. */
         dkCmdBufClear(context->cmdbuf);
+        color_capture_abort_unsubmitted(context);
         dkCmdBufAddMemory(context->cmdbuf,context->cmdbuf_memblock,context->cmdbuf_offset,
                           context->params.vdmRingBufferMemSize);
         context->timing.retire_wait=armGetSystemTick()-retire_start;
@@ -1528,6 +1687,7 @@ EXPORT(SceGxm, 0xFE300E2F, int, sceGxmEndScene, SceGxmContext *context,
     }
     cmd_list=dkCmdBufFinishList(context->cmdbuf);
     dkQueueSubmitCommands(g_render_queue,cmd_list);
+    color_capture_mark_submitted(context);
     if (depth_store) {
         int result=gxm_depth_staging_finish_store(context->depth_staging,g_render_queue);
         if (result) {
@@ -2540,6 +2700,51 @@ static int context_flush_dirty_state(SceGxmContext *context,DkMemBlock snapshots
     return 0;
 }
 
+static void capture_color_snapshot(SceGxmContext *context,const GxmDrawCaptureColor *ticket)
+{
+    uint64_t allocation_bytes=(uint64_t)ticket->bytes+DK_MEMBLOCK_ALIGNMENT-1U;
+    allocation_bytes&=~((uint64_t)DK_MEMBLOCK_ALIGNMENT-1U);
+    if (!ticket->bytes || allocation_bytes>UINT32_MAX) {
+        LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=size-invalid",
+            ticket->epoch,ticket->index);
+        return;
+    }
+    GxmColorCapturePending *pending=calloc(1,sizeof(*pending));
+    if (!pending) {
+        LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=allocation-failed",
+            ticket->epoch,ticket->index);
+        return;
+    }
+    DkMemBlockMaker maker;
+    dkMemBlockMakerDefaults(&maker,g_dk_device,(uint32_t)allocation_bytes);
+    maker.flags=DkMemBlockFlags_CpuUncached|DkMemBlockFlags_GpuCached;
+    pending->block=dkMemBlockCreate(&maker);
+    if (!pending->block) {
+        free(pending);
+        LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=allocation-failed",
+            ticket->epoch,ticket->index);
+        return;
+    }
+    void *cpu=dkMemBlockGetCpuAddr(pending->block);
+    DkGpuAddr gpu=dkMemBlockGetGpuAddr(pending->block);
+    if (!cpu || gpu==DK_GPU_ADDR_INVALID) {
+        dkMemBlockDestroy(pending->block);free(pending);
+        LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=invalid-address",
+            ticket->epoch,ticket->index);
+        return;
+    }
+    pending->ticket=*ticket;
+    pending->allocation_size=(uint32_t)allocation_bytes;
+    color_capture_add_pending(context,pending);
+
+    DkCopyBuf copy={.addr=gpu,.rowLength=ticket->pitch,.imageHeight=ticket->bytes};
+    DkImageRect rect={.width=ticket->width,.height=ticket->height,.depth=1};
+    const dk_surface_t *surface=&context->state.render_target->shadow_color_surface;
+    dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,DkInvalidateFlags_Image);
+    dkCmdBufCopyImageToBuffer(context->cmdbuf,&surface->view,&rect,&copy,0);
+    dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,0);
+}
+
 static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
     const DkMemBlock snapshots[2],const DkScissor *scissors,unsigned scissor_count,
     const void *index_data)
@@ -2625,8 +2830,44 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
         if(offset>block->size || size>block->size-offset)continue;
         inputs[count++]=(GxmDrawCaptureInput){5,i,size,data};
     }
-    gxm_draw_capture_record_inputs(&s,call,snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL,s.vertex_layout.size,
-        snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL,s.fragment_layout.size,inputs,count);
+    const void *vertex=snapshots[0]?dkMemBlockGetCpuAddr(snapshots[0]):NULL;
+    const void *fragment=snapshots[1]?dkMemBlockGetCpuAddr(snapshots[1]):NULL;
+    const dk_surface_t *shadow=&context->state.render_target->shadow_color_surface;
+    uint32_t gamma=gxm_color_surface_enabled(context->state.color_surface)?
+        context->state.color_surface->gamma:0U;
+    bool dimensions_supported=s.width && s.height && s.width<=4096U && s.height<=4096U;
+    uint64_t row_bytes=(uint64_t)s.width*4U;
+    uint64_t payload_bytes=dimensions_supported?row_bytes*s.height:0U;
+    uint64_t allocation_bytes=payload_bytes;
+    bool color_supported=shadow->memblock && shadow->ms_mode==DkMsMode_1x &&
+        (shadow->view.format==DkImageFormat_None ||
+         shadow->view.format==DkImageFormat_RGBA8_Unorm) &&
+        s.width==shadow->width && s.height==shadow->height && dimensions_supported &&
+        gamma<=1U && row_bytes<=UINT32_MAX &&
+        !(row_bytes&63U) && payload_bytes<=UINT32_MAX-(DK_MEMBLOCK_ALIGNMENT-1U);
+    if (color_supported) {
+        allocation_bytes=(payload_bytes+DK_MEMBLOCK_ALIGNMENT-1U)&
+            ~((uint64_t)DK_MEMBLOCK_ALIGNMENT-1U);
+        color_supported=allocation_bytes<=UINT32_MAX;
+    }
+    if (color_supported) {
+        /* The owned shadow image is RGBA8_Unorm. The capture sidecar retains
+         * supported GXM gamma modes 0/1 as metadata. */
+        GxmDrawCaptureColor ticket;
+        if (gxm_draw_capture_record_inputs_color(&s,call,vertex,s.vertex_layout.size,
+                fragment,s.fragment_layout.size,inputs,count,(uint32_t)row_bytes,1U,gamma,
+                (uint32_t)allocation_bytes,&ticket)) {
+            if (ticket.width==s.width && ticket.height==s.height &&
+                ticket.pitch==(uint32_t)row_bytes && ticket.format==1U &&
+                ticket.gamma==gamma && ticket.bytes==(uint32_t)payload_bytes)
+                capture_color_snapshot(context,&ticket);
+            else
+                LOG("GXM_DRAW_COLOR_CAPTURE ticket metadata mismatch; leaving color sidecar absent");
+        }
+    } else {
+        gxm_draw_capture_record_inputs(&s,call,vertex,s.vertex_layout.size,fragment,
+            s.fragment_layout.size,inputs,count);
+    }
 }
 static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
                         SceGxmIndexFormat indexType, const void *indexData,
@@ -2717,6 +2958,11 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
     unsigned scissor_count = gxm_region_clip_scissors(&context->state.region_clip,
         context->state.render_target->params.width, context->state.render_target->params.height,
         scissors);
+    bool will_draw=scissor_count && (!framebuffer_read || (ordered.primitives && instances));
+    if (will_draw) {
+        const uint32_t call[]={primType,indexType,indexCount,instances,dirty};
+        capture_draw_state(context,call,snapshots,scissors,scissor_count,indexData);
+    }
     if (framebuffer_read) {
         /* No interlock exists in the pinned compiler. Finish preceding work
          * before reading the attachment, then serialize each primitive and
@@ -2743,7 +2989,6 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
             dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
         }
     }
-    if(scissor_count && (!framebuffer_read || (ordered.primitives && instances))){const uint32_t call[]={primType,indexType,indexCount,instances,dirty};capture_draw_state(context,call,snapshots,scissors,scissor_count,indexData);}
     context->timing.draws++;
 
     return 0;

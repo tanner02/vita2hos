@@ -33,4 +33,21 @@ void gxm_draw_capture_record(const GxmDrawCaptureState *,const uint32_t call[5],
 typedef struct { uint32_t kind,unit,size; const void *data; } GxmDrawCaptureInput;
 void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *,const uint32_t call[5],
     const void *,uint32_t,const void *,uint32_t,const GxmDrawCaptureInput *,unsigned);
+
+/* A color ticket is returned only when the opt-in flag matches the captured
+ * fragment identity and the .draw/.inputs pair was newly written. The caller
+ * owns its readback scratch until GPU idle, then passes the captured raw RGBA8
+ * bytes to gxm_draw_capture_color_write. A ticket without a successful .color
+ * write leaves an incomplete capture; .draw/.inputs alone never imply color. */
+typedef struct {
+    uint64_t epoch;
+    uint32_t index,width,height,pitch,format,gamma,bytes;
+} GxmDrawCaptureColor;
+bool gxm_draw_capture_record_inputs_color(const GxmDrawCaptureState *,const uint32_t call[5],
+    const void *,uint32_t,const void *,uint32_t,const GxmDrawCaptureInput *,unsigned,
+    uint32_t pitch,uint32_t format,uint32_t gamma,uint32_t scratch_bytes,
+    GxmDrawCaptureColor *out);
+/* Call only after the caller has waited for GPU idle and owns `bytes`. */
+bool gxm_draw_capture_color_write(const GxmDrawCaptureColor *,const void *bytes,
+                                  uint32_t available);
 #endif
