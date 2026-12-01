@@ -116,7 +116,7 @@ esac
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
 if [ "$test" = gxm_draw_capture ]; then
-    for mode in disabled bytes collision input-collision stream-fail write-fail concurrent inputs texture-cap color-match color-nonmatch color-quota color-bad-width color-bad-pitch color-bad-format color-bad-gamma color-bad-overflow color-bad-scratch; do
+    for mode in disabled bytes collision input-collision stream-fail write-fail concurrent inputs texture-cap color-match color-nonmatch color-quota color-bad-width color-bad-pitch color-bad-format color-bad-gamma color-bad-overflow color-bad-scratch pair-success pair-collision pair-post-fail pair-quota pair-skip pair-invalid; do
         "$build_dir/$test" "$mode"
     done
 fi

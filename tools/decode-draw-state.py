@@ -14,18 +14,19 @@ COLOR_HEADER_SIZE, COLOR_MAX_BYTES = 48, 32 * 1024 * 1024
 MAX_COLOR_SIZE = COLOR_HEADER_SIZE + COLOR_MAX_BYTES
 
 
-def decode_color(raw, state):
-    """Decode a bounded V2GXC001 raw-UNORM pre-draw color sidecar.
+def _decode_color(raw, state, *, after):
+    """Decode a bounded raw-UNORM color sidecar for one draw phase.
 
-    The producer queues the GPU copy before draw color and writes the sidecar
-    after GPU idle. Decoding validates structure and draw correlation; it
-    cannot establish that ordering or prove GPU completion. Payload bytes,
-    including row padding, are returned as-is.
+    The producer queues a phase-specific GPU copy and writes the sidecar after
+    GPU idle. Decoding validates structure and draw correlation; it cannot
+    establish that ordering or prove GPU completion. Payload bytes, including
+    row padding, are returned as-is.
     """
     if not COLOR_HEADER_SIZE <= len(raw) <= MAX_COLOR_SIZE:
         raise ValueError("Invalid color sidecar size")
     magic, epoch, index, width, height, pitch, fmt, gamma, size, reserved = struct.unpack_from("<8sQ8I", raw)
-    if magic != b"V2GXC001" or reserved != 0:
+    expected_magic = b"V2GXA001" if after else b"V2GXC001"
+    if magic != expected_magic or reserved != 0:
         raise ValueError("Invalid color sidecar header")
     if not 1 <= width <= 4096 or not 1 <= height <= 4096 or index >= 128:
         raise ValueError("Invalid color sidecar dimensions or index")
@@ -39,10 +40,25 @@ def decode_color(raw, state):
         raise ValueError("Color sidecar belongs to another draw")
     if width != state["width"] or height != state["height"]:
         raise ValueError("Color sidecar dimensions disagree with draw state")
+    phase = "after" if after else "before"
+    scope = ("Attachment pixels copied by a GPU command queued after all primitives of the selected guest draw; "
+             "sidecar written postidle; decoder does not prove ordering or GPU completion" if after else
+             "Attachment pixels copied by a GPU command queued before draw color; "
+             "sidecar written after idle; decoder does not establish ordering or prove GPU completion")
     metadata = dict(width=width, height=height, pitch=pitch, format="raw-rgba8",
                     format_id=fmt, gamma=gamma, gamma_scope="render-attachment",
-                    bytes=size, scope="Attachment pixels copied by a GPU command queued before draw color; sidecar written after idle; decoder does not establish ordering or prove GPU completion")
+                    bytes=size, phase=phase, scope=scope)
     return metadata, raw[COLOR_HEADER_SIZE:]
+
+
+def decode_color(raw, state):
+    """Decode a bounded V2GXC001 raw-UNORM pre-draw color sidecar."""
+    return _decode_color(raw, state, after=False)
+
+
+def decode_after_color(raw, state):
+    """Decode a bounded V2GXA001 raw-UNORM post-draw color sidecar."""
+    return _decode_color(raw, state, after=True)
 
 
 def decode_inputs(raw, state):
@@ -169,7 +185,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, help="Correlated versioned V2GXI001/V2GXI002 input sidecar")
     parser.add_argument("--color", type=Path, help="Correlated V2GXC001 raw pre-draw color pixel sidecar")
+    parser.add_argument("--after-color", type=Path, help="Correlated V2GXA001 raw post-draw color pixel sidecar (requires --color)")
     args = parser.parse_args()
+    if args.after_color and not args.color:
+        parser.error("--after-color requires --color")
     with args.record.open("rb") as source:
         metadata, vertex, fragment = decode(source.read(MAX_SIZE + 1))
     payloads = []
@@ -178,10 +197,17 @@ def main():
             metadata['inputs'], payloads = decode_inputs(source.read(MAX_INPUT_SIZE + 1), metadata)
         metadata['input_scope'] = 'CPU prefixes at first metadata occurrence; common uniforms reconstructed from current state; raw texture prefixes may be incomplete; no GPU-consumption proof'
     color_payload = None
+    after_color_payload = None
     if args.color:
         with args.color.open('rb') as source:
             color_info, color_payload = decode_color(source.read(MAX_COLOR_SIZE + 1), metadata)
         metadata['color'] = color_info
+    if args.after_color:
+        with args.after_color.open('rb') as source:
+            after_color_info, after_color_payload = decode_after_color(source.read(MAX_COLOR_SIZE + 1), metadata)
+        if any(after_color_info[key] != metadata['color'][key] for key in ('width', 'height', 'pitch', 'format_id', 'gamma', 'bytes')):
+            raise ValueError("Before and after color sidecar layouts disagree")
+        metadata['after_color'] = after_color_info
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "state.json").write_text(json.dumps(metadata, indent=2) + "\n")
     (args.output / "vertex-uniforms.bin").write_bytes(vertex)
@@ -190,6 +216,8 @@ def main():
         (args.output / f"{entry['kind']}-{entry['unit']}.bin").write_bytes(data)
     if color_payload is not None:
         (args.output / "color.bin").write_bytes(color_payload)
+    if after_color_payload is not None:
+        (args.output / "after-color.bin").write_bytes(after_color_payload)
     print(json.dumps(metadata, indent=2))
 
 

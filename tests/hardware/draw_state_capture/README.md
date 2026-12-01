@@ -52,8 +52,9 @@ The correlated `.inputs` sidecar is versioned independently from `.draw`:
 same 32 MiB process quota. This can capture some complete small mip chains;
 larger textures remain explicitly truncated.
 
-No GPU execution, pre-draw framebuffer contents, GPU-consumed vertex/index
-payloads, or GPU-state readback are captured. Common renderer uniforms in the
+Presence-only mode captures no GPU execution, framebuffer contents, or
+GPU-consumed vertex/index payloads. Optional color snapshot modes below add
+raw framebuffer readbacks; they do not capture GPU vertex/index inputs. Common renderer uniforms in the
 sidecar are reconstructed from CPU state. Successful decoding does not prove
 Vita equivalence, shader correctness, draw completion or a rendering fix.
 
@@ -111,3 +112,46 @@ submission, independent contexts, destroy, terminate and queue-error retention.
 These are host lifecycle checks; native queue-error and abort injection were
 not performed. Writer quota/filter/ticket tests and decoder/CLI tests are
 separate from GPU ordering verification.
+
+## Paired before/after draw color snapshots
+
+The exact flag `color-pair=<40 lowercase fragment-identity SHA1>` (optionally
+followed by a newline) requests a raw snapshot before and after each newly
+selected eligible draw. The existing `color=<SHA1>` mode remains pre-draw only.
+Both require a supported single-sample RGBA8 attachment, gamma mode 0 or 1,
+matching dimensions, and a successfully written `.draw`/`.inputs` pair.
+Snapshots surround all primitives, instances and disjoint scissors belonging
+to the selected guest draw, rather than the whole scene. The post-copy is
+queued after those commands and before subsequent draws.
+
+An optional `,skip=N` suffix on the paired flag skips the first N eligible
+unique metadata attempts matching the identity, with N in 0..127. Repeated
+metadata does not consume another skip. Skipped attempts still save ordinary
+CPU records and charge their normal quota. Failed write attempts retain their
+attempt/dedup/skip charge, as in ordinary capture. This selects a later draw
+without increasing the global budget or embedding a program identity in code.
+
+A paired ticket reserves both 48-byte headers, both raw payloads, and both
+aligned scratch spans within the existing combined 32 MiB/128-attempt process
+limit. Insufficient color budget falls back to the CPU pair. Each pending
+capture uses one owned allocation with separate aligned before/after regions.
+The ordinary path gains no GPU readback, scratch allocation, or extra wait.
+Both files are written only after existing queue-idle retirement. Aborted
+unsubmitted commands are cleared before scratch is freed; queue-error nodes
+remain retained until process exit. Missing files mean an incomplete capture.
+
+The `.color` file retains magic `V2GXC001`. The new `.after-color` file uses
+`V2GXA001` and the identical 48-byte little-endian header and raw row layout:
+magic[8], epoch u64, index/width/height/pitch/format/gamma/bytes/reserved u32.
+Format is 1 (raw RGBA8), reserved is zero, gamma describes render-attachment
+access only. No flip or gamma conversion is applied to either payload.
+Exclusive file creation and exact issued-ticket checks protect existing data.
+
+Decode a pair with `python tools/decode-draw-state.py sample.draw --inputs
+sample.inputs --color sample.color --after-color sample.after-color --output
+NEW_DIRECTORY`. The CLI requires both color roles, validates matching layouts
+and correlation before creating the output directory, and writes `color.bin`
+and `after-color.bin`. Successful decoding alone does not prove producer
+ordering, GPU completion, Vita equivalence, or that CPU texture/vertex snapshots
+match GPU-consumed inputs. Compare live post-draw pixels against a replay using
+that same pair's CPU inputs and initial framebuffer.

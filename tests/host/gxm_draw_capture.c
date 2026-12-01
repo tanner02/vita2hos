@@ -49,6 +49,14 @@ static void flag_color(const char *identity)
 {
     FILE *f=fopen(flag_path,"wb");assert(f && fprintf(f,"color=%.*s\n",40,identity)==47 && !fclose(f));
 }
+static void flag_color_pair(const char *identity)
+{
+    FILE *f=fopen(flag_path,"wb");assert(f && fprintf(f,"color-pair=%.*s\n",40,identity)==52 && !fclose(f));
+}
+static void flag_color_pair_skip(const char *identity,const char *suffix)
+{
+    FILE *f=fopen(flag_path,"wb");assert(f && fprintf(f,"color-pair=%.*s,%s\n",40,identity,suffix)==53+(int)strlen(suffix) && !fclose(f));
+}
 static void color_setup(bool matching)
 {
     gxm_draw_capture_hash_identity("frag",state.fragment_identity);
@@ -57,6 +65,8 @@ static void color_setup(bool matching)
 }
 static void color_path(char *path,size_t size,unsigned index)
 {assert(snprintf(path,size,"%s/0000123456789abc-%04u.color",directory,index)>0);}
+static void after_color_path(char *path,size_t size,unsigned index)
+{assert(snprintf(path,size,"%s/0000123456789abc-%04u.after-color",directory,index)>0);}
 static void *concurrent(void *unused){(void)unused;emit();return NULL;}
 int main(int argc,char **argv)
 {
@@ -74,8 +84,14 @@ int main(int argc,char **argv)
     GxmDrawCaptureState before=state;
     if(!strcmp(mode,"disabled")){emit();flag();emit();assert(!attempted && access(directory,F_OK));}
     else {
-        bool color_mode=!strncmp(mode,"color-",6);
-        if(color_mode)color_setup(strcmp(mode,"color-nonmatch")!=0);else flag();
+        bool color_mode=!strncmp(mode,"color-",6) || !strncmp(mode,"pair-",5);
+        if(!strncmp(mode,"pair-",5)) {
+            gxm_draw_capture_hash_identity("frag",state.fragment_identity);
+            char filter[40];gxm_draw_capture_hash_identity("frag",filter);
+            if(!strcmp(mode,"pair-skip"))flag_color_pair_skip(filter,"skip=1");
+            else if(!strcmp(mode,"pair-invalid"))flag_color_pair_skip(filter,"skip=128");
+            else flag_color_pair(filter);
+        } else if(color_mode)color_setup(strcmp(mode,"color-nonmatch")!=0);else flag();
         gxm_draw_capture_record(&state,call,NULL,16,fragment,16);assert(!attempted);
         if(!strcmp(mode,"bytes")) {
             state.vertex_layout.size=state.vertex_layout.bytes[0]=sizeof(vertex);
@@ -137,7 +153,7 @@ int main(int argc,char **argv)
             assert(gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
                 256,1,0,color_bytes,&ticket));
             assert(ticket.epoch==epoch && ticket.index==0 && ticket.width==64 && ticket.height==32 &&
-                   ticket.pitch==256 && ticket.format==1 && ticket.gamma==0 && ticket.bytes==color_bytes);
+                   ticket.pitch==256 && ticket.format==1 && ticket.gamma==0 && ticket.bytes==color_bytes && ticket.phases==1);
             assert(charged_bytes==base+48+color_bytes+color_bytes);
             char path[768];color_path(path,sizeof(path),0);assert(access(path,F_OK)==-1);
             assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,
@@ -150,6 +166,9 @@ int main(int argc,char **argv)
             bad=ticket;bad.gamma=2;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
             bad=ticket;bad.bytes=UINT32_MAX;assert(!gxm_draw_capture_color_write(&bad,texture,sizeof(texture)));
             assert(!gxm_draw_capture_color_write(&ticket,texture,color_bytes-1));
+            assert(!gxm_draw_capture_color_after_write(&ticket,texture,color_bytes));
+            GxmDrawCaptureColor forged=ticket;forged.phases=3;
+            assert(!gxm_draw_capture_color_write(&forged,texture,color_bytes));
             assert(gxm_draw_capture_color_write(&ticket,texture,color_bytes));
             FILE *f=fopen(path,"rb");assert(f);unsigned char header[48];
             assert(fread(header,1,sizeof(header),f)==sizeof(header) && !memcmp(header,"V2GXC001",8));
@@ -161,7 +180,7 @@ int main(int argc,char **argv)
             assert(!gxm_draw_capture_color_write(&ticket,texture,color_bytes));
             state.context++;
             GxmDrawCaptureColor ordinary={0};gxm_draw_capture_record(&state,call,vertex,16,fragment,16);
-            ordinary=(GxmDrawCaptureColor){ticket.epoch,1,ticket.width,ticket.height,ticket.pitch,ticket.format,ticket.gamma,ticket.bytes};
+            ordinary=(GxmDrawCaptureColor){ticket.epoch,1,ticket.width,ticket.height,ticket.pitch,ticket.format,ticket.gamma,ticket.bytes,1};
             assert(!gxm_draw_capture_color_write(&ordinary,texture,color_bytes));
             state.context++;
             GxmDrawCaptureColor failed={0};
@@ -170,6 +189,53 @@ int main(int argc,char **argv)
             fail_write=true;color_path(path,sizeof(path),failed.index);
             assert(!gxm_draw_capture_color_write(&failed,texture,color_bytes));fail_write=false;
             assert(access(path,F_OK)==-1);
+        } else if(!strcmp(mode,"pair-success") || !strcmp(mode,"pair-collision") || !strcmp(mode,"pair-post-fail") || !strcmp(mode,"pair-quota") ||
+                  !strcmp(mode,"pair-skip") || !strcmp(mode,"pair-invalid")) {
+            GxmDrawCaptureColor ticket={0};GxmDrawCaptureInput input={2,0,16,fragment};
+            uint32_t base=60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+32,color_bytes=256*32;
+            if(!strcmp(mode,"pair-skip")) {
+                assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,256,1,0,color_bytes,&ticket));
+                assert(attempted==1 && charged_bytes==base);
+                assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,256,1,0,color_bytes,&ticket));
+                state.context++;
+                assert(gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,256,1,0,color_bytes,&ticket));
+                assert(ticket.phases==3 && attempted==2);
+            } else if(!strcmp(mode,"pair-invalid")) {
+                assert(!gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,256,1,0,color_bytes,&ticket));
+                assert(attempted==1 && charged_bytes==base);
+            } else {
+            if(!strcmp(mode,"pair-quota"))charged_bytes=GXM_DRAW_CAPTURE_BYTES-base-(48+color_bytes+color_bytes);
+            assert(gxm_draw_capture_active());
+            assert(gxm_draw_capture_record_inputs_color(&state,call,vertex,16,fragment,16,&input,1,256,1,0,color_bytes,&ticket)==(!strcmp(mode,"pair-success") || !strcmp(mode,"pair-collision") || !strcmp(mode,"pair-post-fail")));
+            if(!strcmp(mode,"pair-quota"))assert(!ticket.epoch && charged_bytes==GXM_DRAW_CAPTURE_BYTES-(48+color_bytes+color_bytes));
+            else {
+                assert(ticket.phases==3 && charged_bytes==base+2*(48+color_bytes+color_bytes));
+                char path[768],after[768];color_path(path,sizeof(path),0);after_color_path(after,sizeof(after),0);
+                if(!strcmp(mode,"pair-collision")) {
+                    FILE *sentinel=fopen(after,"wb");assert(sentinel && fputs("sentinel",sentinel)>=0 && !fclose(sentinel));
+                }
+                assert(gxm_draw_capture_color_write(&ticket,texture,color_bytes));
+                GxmDrawCaptureColor forged=ticket;forged.phases=1;
+                assert(!gxm_draw_capture_color_write(&forged,texture,color_bytes));
+                if(!strcmp(mode,"pair-success"))assert(!gxm_draw_capture_color_after_write(&ticket,texture,color_bytes-1));
+                if(!strcmp(mode,"pair-post-fail")) {
+                    fail_write=true;assert(!gxm_draw_capture_color_after_write(&ticket,texture,color_bytes));fail_write=false;
+                    assert(access(after,F_OK)==-1);
+                }
+                if(strcmp(mode,"pair-post-fail"))
+                    assert(gxm_draw_capture_color_after_write(&ticket,texture,color_bytes)==!strcmp(mode,"pair-success"));
+                FILE *f=fopen(path,"rb");assert(f);unsigned char h[48];
+                assert(fread(h,1,48,f)==48 && !memcmp(h,"V2GXC001",8) && h[44]==0 && !fclose(f));
+                if(!strcmp(mode,"pair-post-fail"))assert(access(after,F_OK)==-1);
+                else {
+                    f=fopen(after,"rb");assert(f);
+                    if(!strcmp(mode,"pair-collision")) {char text[9]={0};assert(fread(text,1,8,f)==8 && !strcmp(text,"sentinel"));}
+                    else assert(fread(h,1,48,f)==48 && !memcmp(h,"V2GXA001",8) && h[44]==0);
+                    assert(!fclose(f));
+                }
+                assert(!gxm_draw_capture_color_write(&ticket,texture,color_bytes-1));
+            }
+            }
         } else if(!strcmp(mode,"texture-cap")) {
             memset(texture,0x55,sizeof(texture));
             GxmDrawCaptureInput input={5,4,sizeof(texture),texture};

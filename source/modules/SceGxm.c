@@ -238,7 +238,8 @@ static atomic_uint g_shader_failure_budget = 64;
 typedef struct GxmColorCapturePending {
     GxmDrawCaptureColor ticket;
     DkMemBlock block;
-    uint32_t allocation_size;
+    uint32_t allocation_size, after_offset;
+    bool after_queued;
     bool submitted;
     struct GxmColorCapturePending *next;
 } GxmColorCapturePending;
@@ -328,6 +329,17 @@ static void color_capture_finish_nodes(GxmColorCapturePending *nodes)
                                                                nodes->allocation_size);
             LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u saved=%u",
                 nodes->ticket.epoch,nodes->ticket.index,(unsigned)saved);
+            if(nodes->ticket.phases==3 && nodes->after_queued) {
+                const void *after=NULL;
+                if(pixels && nodes->after_offset<=nodes->allocation_size &&
+                   nodes->ticket.bytes<=nodes->allocation_size-nodes->after_offset)
+                    after=(const char *)pixels+nodes->after_offset;
+                bool after_saved=after &&
+                    gxm_draw_capture_color_after_write(&nodes->ticket,after,
+                        nodes->allocation_size-nodes->after_offset);
+                LOG("GXM_DRAW_COLOR_CAPTURE_AFTER epoch=%016" PRIx64 " index=%u saved=%u",
+                    nodes->ticket.epoch,nodes->ticket.index,(unsigned)after_saved);
+            }
         }
         if (nodes->block) dkMemBlockDestroy(nodes->block);
         free(nodes);
@@ -2700,20 +2712,23 @@ static int context_flush_dirty_state(SceGxmContext *context,DkMemBlock snapshots
     return 0;
 }
 
-static void capture_color_snapshot(SceGxmContext *context,const GxmDrawCaptureColor *ticket)
+static GxmColorCapturePending *capture_color_snapshot(SceGxmContext *context,
+    const GxmDrawCaptureColor *ticket)
 {
-    uint64_t allocation_bytes=(uint64_t)ticket->bytes+DK_MEMBLOCK_ALIGNMENT-1U;
-    allocation_bytes&=~((uint64_t)DK_MEMBLOCK_ALIGNMENT-1U);
-    if (!ticket->bytes || allocation_bytes>UINT32_MAX) {
+    uint64_t phase_bytes=(uint64_t)ticket->bytes+DK_MEMBLOCK_ALIGNMENT-1U;
+    phase_bytes&=~((uint64_t)DK_MEMBLOCK_ALIGNMENT-1U);
+    if (!ticket->bytes || (ticket->phases!=1 && ticket->phases!=3) ||
+        phase_bytes>UINT32_MAX || (ticket->phases==3 && phase_bytes>UINT32_MAX/2U)) {
         LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=size-invalid",
             ticket->epoch,ticket->index);
-        return;
+        return NULL;
     }
+    uint64_t allocation_bytes=phase_bytes*(ticket->phases==3?2U:1U);
     GxmColorCapturePending *pending=calloc(1,sizeof(*pending));
     if (!pending) {
         LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=allocation-failed",
             ticket->epoch,ticket->index);
-        return;
+        return NULL;
     }
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker,g_dk_device,(uint32_t)allocation_bytes);
@@ -2723,7 +2738,7 @@ static void capture_color_snapshot(SceGxmContext *context,const GxmDrawCaptureCo
         free(pending);
         LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=allocation-failed",
             ticket->epoch,ticket->index);
-        return;
+        return NULL;
     }
     void *cpu=dkMemBlockGetCpuAddr(pending->block);
     DkGpuAddr gpu=dkMemBlockGetGpuAddr(pending->block);
@@ -2731,10 +2746,11 @@ static void capture_color_snapshot(SceGxmContext *context,const GxmDrawCaptureCo
         dkMemBlockDestroy(pending->block);free(pending);
         LOG("GXM_DRAW_COLOR_CAPTURE epoch=%016" PRIx64 " index=%u scratch=invalid-address",
             ticket->epoch,ticket->index);
-        return;
+        return NULL;
     }
     pending->ticket=*ticket;
     pending->allocation_size=(uint32_t)allocation_bytes;
+    pending->after_offset=ticket->phases==3?(uint32_t)phase_bytes:0;
     color_capture_add_pending(context,pending);
 
     DkCopyBuf copy={.addr=gpu,.rowLength=ticket->pitch,.imageHeight=ticket->bytes};
@@ -2743,13 +2759,32 @@ static void capture_color_snapshot(SceGxmContext *context,const GxmDrawCaptureCo
     dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,DkInvalidateFlags_Image);
     dkCmdBufCopyImageToBuffer(context->cmdbuf,&surface->view,&rect,&copy,0);
     dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,0);
+    return pending;
 }
 
-static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
+static void capture_color_after_snapshot(SceGxmContext *context,
+                                          GxmColorCapturePending *pending)
+{
+    if(!pending || pending->ticket.phases!=3 || !pending->block ||
+       pending->after_offset>pending->allocation_size ||
+       pending->ticket.bytes>pending->allocation_size-pending->after_offset)return;
+    DkGpuAddr gpu=dkMemBlockGetGpuAddr(pending->block);
+    if(gpu==DK_GPU_ADDR_INVALID || pending->after_offset>UINT64_MAX-gpu)return;
+    DkCopyBuf copy={.addr=gpu+pending->after_offset,.rowLength=pending->ticket.pitch,
+                    .imageHeight=pending->ticket.bytes};
+    DkImageRect rect={.width=pending->ticket.width,.height=pending->ticket.height,.depth=1};
+    const dk_surface_t *surface=&context->state.render_target->shadow_color_surface;
+    dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,DkInvalidateFlags_Image);
+    dkCmdBufCopyImageToBuffer(context->cmdbuf,&surface->view,&rect,&copy,0);
+    dkCmdBufBarrier(context->cmdbuf,DkBarrier_Full,0);
+    pending->after_queued=true;
+}
+
+static GxmColorCapturePending *capture_draw_state(SceGxmContext *context,const uint32_t call[5],
     const DkMemBlock snapshots[2],const DkScissor *scissors,unsigned scissor_count,
     const void *index_data)
 {
-    if(!gxm_draw_capture_active() || scissor_count>4)return;
+    if(!gxm_draw_capture_active() || scissor_count>4)return NULL;
     GxmDrawCaptureState s={0};
     const SceGxmVertexProgram *vp=context->state.vertex_program;
     const SceGxmFragmentProgram *fp=context->state.fragment_program;
@@ -2860,7 +2895,7 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
             if (ticket.width==s.width && ticket.height==s.height &&
                 ticket.pitch==(uint32_t)row_bytes && ticket.format==1U &&
                 ticket.gamma==gamma && ticket.bytes==(uint32_t)payload_bytes)
-                capture_color_snapshot(context,&ticket);
+                return capture_color_snapshot(context,&ticket);
             else
                 LOG("GXM_DRAW_COLOR_CAPTURE ticket metadata mismatch; leaving color sidecar absent");
         }
@@ -2868,6 +2903,7 @@ static void capture_draw_state(SceGxmContext *context,const uint32_t call[5],
         gxm_draw_capture_record_inputs(&s,call,vertex,s.vertex_layout.size,fragment,
             s.fragment_layout.size,inputs,count);
     }
+    return NULL;
 }
 static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
                         SceGxmIndexFormat indexType, const void *indexData,
@@ -2958,10 +2994,11 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
     unsigned scissor_count = gxm_region_clip_scissors(&context->state.region_clip,
         context->state.render_target->params.width, context->state.render_target->params.height,
         scissors);
+    GxmColorCapturePending *capture_pending=NULL;
     bool will_draw=scissor_count && (!framebuffer_read || (ordered.primitives && instances));
     if (will_draw) {
         const uint32_t call[]={primType,indexType,indexCount,instances,dirty};
-        capture_draw_state(context,call,snapshots,scissors,scissor_count,indexData);
+        capture_pending=capture_draw_state(context,call,snapshots,scissors,scissor_count,indexData);
     }
     if (framebuffer_read) {
         /* No interlock exists in the pinned compiler. Finish preceding work
@@ -2989,6 +3026,8 @@ static int draw_indexed(SceGxmContext *context, SceGxmPrimitiveType primType,
             dkCmdBufDrawIndexed(context->cmdbuf, primitive, indexCount, instances, 0, 0, 0);
         }
     }
+    if(capture_pending && capture_pending->ticket.phases==3)
+        capture_color_after_snapshot(context,capture_pending);
     context->timing.draws++;
 
     return 0;

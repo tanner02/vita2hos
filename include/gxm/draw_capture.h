@@ -38,10 +38,13 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *,const uint32_t c
  * fragment identity and the .draw/.inputs pair was newly written. The caller
  * owns its readback scratch until GPU idle, then passes the captured raw RGBA8
  * bytes to gxm_draw_capture_color_write. A ticket without a successful .color
- * write leaves an incomplete capture; .draw/.inputs alone never imply color. */
+ * write leaves an incomplete capture; .draw/.inputs alone never imply color.
+ * scratch_bytes is the aligned scratch reservation for ONE phase; paired
+ * tickets reserve two headers, payloads and scratch spans atomically. */
 typedef struct {
     uint64_t epoch;
     uint32_t index,width,height,pitch,format,gamma,bytes;
+    uint32_t phases; /* 1: before only; 3: before and after the same draw. */
 } GxmDrawCaptureColor;
 bool gxm_draw_capture_record_inputs_color(const GxmDrawCaptureState *,const uint32_t call[5],
     const void *,uint32_t,const void *,uint32_t,const GxmDrawCaptureInput *,unsigned,
@@ -50,4 +53,7 @@ bool gxm_draw_capture_record_inputs_color(const GxmDrawCaptureState *,const uint
 /* Call only after the caller has waited for GPU idle and owns `bytes`. */
 bool gxm_draw_capture_color_write(const GxmDrawCaptureColor *,const void *bytes,
                                   uint32_t available);
+/* Paired captures may also record the raw color after all draw primitives. */
+bool gxm_draw_capture_color_after_write(const GxmDrawCaptureColor *,const void *bytes,
+                                        uint32_t available);
 #endif

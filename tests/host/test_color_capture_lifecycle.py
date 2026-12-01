@@ -29,10 +29,10 @@ static int mutex_depth;
 static void mutexLock(Mutex *mutex) { assert(mutex && !mutex->held); mutex->held=1; ++mutex_depth; }
 static void mutexUnlock(Mutex *mutex) { assert(mutex && mutex->held && mutex_depth==1); mutex->held=0; --mutex_depth; }
 
-typedef struct FakeMemBlock { unsigned id; bool freed; unsigned char data[16]; } *DkMemBlock;
+typedef struct FakeMemBlock { unsigned id; bool freed; unsigned char data[32]; } *DkMemBlock;
 typedef int DkCmdBuf;
 typedef int DkQueue;
-typedef struct { uint64_t epoch; uint32_t index,width,height,pitch,format,gamma,bytes; } GxmDrawCaptureColor;
+typedef struct { uint64_t epoch; uint32_t index,width,height,pitch,format,gamma,bytes,phases; } GxmDrawCaptureColor;
 typedef struct SceGxmContext SceGxmContext;
 struct SceGxmContext {
     DkCmdBuf cmdbuf;
@@ -45,7 +45,8 @@ static DkQueue g_render_queue=1;
 static bool queue_error;
 static unsigned cpu_reads, block_frees, write_count, wait_count, clear_count;
 static unsigned written_indices[64], freed_ids[64], freed_event[64];
-static unsigned event_number,clear_event;
+static unsigned event_number,clear_event,after_write_count,last_pre_write_event,last_after_write_event;
+static unsigned after_written_indices[64];
 static void *dkMemBlockGetCpuAddr(DkMemBlock block)
 {
     assert(!mutex_depth && block && !block->freed);
@@ -73,7 +74,16 @@ static bool gxm_draw_capture_color_write(const GxmDrawCaptureColor *ticket,
                                          const void *bytes,uint32_t available)
 {
     assert(!mutex_depth && ticket && bytes && available>=ticket->bytes);
-    written_indices[write_count++]=ticket->index; ++event_number; return true;
+    if(ticket->phases==3)assert(*(const unsigned char *)bytes==0xa3);
+    written_indices[write_count++]=ticket->index; last_pre_write_event=++event_number; return true;
+}
+static bool gxm_draw_capture_color_after_write(const GxmDrawCaptureColor *ticket,
+                                               const void *bytes,uint32_t available)
+{
+    assert(!mutex_depth && ticket && ticket->phases==3 && bytes && available>=ticket->bytes);
+    assert(*(const unsigned char *)bytes==0x5c);
+    after_written_indices[after_write_count++]=ticket->index;
+    last_after_write_event=++event_number; return true;
 }
 #define LOG(...) do { if (0) fprintf(stderr,__VA_ARGS__); } while (0)
 '''
@@ -87,10 +97,10 @@ static GxmColorCapturePending *new_node(uint32_t index)
     node->block->id=next_block_id++;
     node->allocation_size=16;
     node->ticket=(GxmDrawCaptureColor){.epoch=42,.index=index,.width=2,.height=2,
-        .pitch=8,.format=1,.gamma=0,.bytes=16};
+        .pitch=8,.format=1,.gamma=0,.bytes=16,.phases=1};
     return node;
 }
-static void expect_no_writes(void) { assert(write_count==0 && cpu_reads==0); }
+static void expect_no_writes(void) { assert(write_count==0 && after_write_count==0 && cpu_reads==0); }
 static void test_unsubmitted(void)
 {
     SceGxmContext c={.cmdbuf=7}; GxmColorCapturePending *a=new_node(10);
@@ -164,6 +174,62 @@ static void test_queue_error_retains(void)
     assert(block_frees==1 && cpu_reads==0 && write_count==0);
 }
 
+static GxmColorCapturePending *new_pair(uint32_t index,bool queued)
+{
+    GxmColorCapturePending *node=new_node(index);
+    node->ticket.phases=3; node->allocation_size=32;
+    node->after_offset=16; node->after_queued=queued;
+    memset(node->block->data,0xa3,16);memset(node->block->data+16,0x5c,16);
+    return node;
+}
+static void test_pair_submitted(void)
+{
+    SceGxmContext c={.cmdbuf=7};color_capture_add_pending(&c,new_pair(60,true));
+    assert(cpu_reads==0 && write_count==0 && after_write_count==0);
+    color_capture_mark_submitted(&c);fake_queue_wait_idle();color_capture_drain_context(&c);
+    assert(write_count==1 && after_write_count==1 && written_indices[0]==60 && after_written_indices[0]==60);
+    assert(last_after_write_event>last_pre_write_event && freed_event[0]>last_after_write_event);
+    assert(block_frees==1 && !g_color_capture_contexts);
+}
+static void test_pair_abort(void)
+{
+    SceGxmContext c={.cmdbuf=7};color_capture_add_pending(&c,new_pair(61,true));
+    fake_queue_wait_idle();color_capture_drain_context(&c);expect_no_writes();assert(block_frees==0);
+    dkCmdBufClear(c.cmdbuf);color_capture_abort_unsubmitted(&c);expect_no_writes();
+    assert(block_frees==1 && freed_event[0]>clear_event && !g_color_capture_contexts);
+}
+static void test_pair_no_after(void)
+{
+    SceGxmContext c={.cmdbuf=7};color_capture_add_pending(&c,new_pair(62,false));
+    color_capture_mark_submitted(&c);fake_queue_wait_idle();color_capture_drain_context(&c);
+    assert(write_count==1 && after_write_count==0 && block_frees==1 && !g_color_capture_contexts);
+}
+static void test_pair_bad_offset(void)
+{
+    SceGxmContext c={.cmdbuf=7};GxmColorCapturePending *node=new_pair(63,true);node->after_offset=31;
+    color_capture_add_pending(&c,node);color_capture_mark_submitted(&c);fake_queue_wait_idle();color_capture_drain_context(&c);
+    assert(write_count==1 && after_write_count==0 && block_frees==1 && !g_color_capture_contexts);
+}
+static void test_pair_contexts(void)
+{
+    SceGxmContext a={.cmdbuf=7},b={.cmdbuf=7};
+    color_capture_add_pending(&a,new_pair(64,true));color_capture_add_pending(&b,new_pair(65,true));
+    color_capture_mark_submitted(&a);fake_queue_wait_idle();color_capture_drain_context(&a);
+    assert(write_count==1 && after_write_count==1 && written_indices[0]==64 && after_written_indices[0]==64);
+    assert(b.color_capture_pending && b.color_capture_registered);
+    dkCmdBufClear(b.cmdbuf);color_capture_abort_unsubmitted(&b);
+    assert(write_count==1 && after_write_count==1 && block_frees==2 && !g_color_capture_contexts);
+}
+static void test_pair_queue_error(void)
+{
+    SceGxmContext c={.cmdbuf=7};color_capture_add_pending(&c,new_pair(66,true));
+    color_capture_mark_submitted(&c);queue_error=true;fake_queue_wait_idle();color_capture_drain_context(&c);
+    expect_no_writes();assert(block_frees==0 && g_color_capture_retained && !c.color_capture_pending);
+    queue_error=false;
+    while(g_color_capture_retained){GxmColorCapturePending *node=g_color_capture_retained;g_color_capture_retained=node->next;dkMemBlockDestroy(node->block);free(node);}
+    expect_no_writes();assert(block_frees==1);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -173,6 +239,12 @@ int main(int argc,char **argv)
     else if (!strcmp(argv[1],"destroy")) test_destroy_context();
     else if (!strcmp(argv[1],"terminate")) test_terminate_all();
     else if (!strcmp(argv[1],"queue-error")) test_queue_error_retains();
+    else if (!strcmp(argv[1],"pair")) test_pair_submitted();
+    else if (!strcmp(argv[1],"pair-abort")) test_pair_abort();
+    else if (!strcmp(argv[1],"pair-no-after")) test_pair_no_after();
+    else if (!strcmp(argv[1],"pair-offset")) test_pair_bad_offset();
+    else if (!strcmp(argv[1],"pair-contexts")) test_pair_contexts();
+    else if (!strcmp(argv[1],"pair-error")) test_pair_queue_error();
     else assert(!"unknown test case");
     assert(!mutex_depth);
     printf("color capture lifecycle %s PASS\n",argv[1]);
@@ -207,7 +279,8 @@ def main() -> int:
         env = os.environ.copy()
         env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1"
         env["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"
-        for case in ("unsubmitted", "abort-new", "contexts", "destroy", "terminate", "queue-error"):
+        for case in ("unsubmitted", "abort-new", "contexts", "destroy", "terminate", "queue-error",
+                     "pair", "pair-abort", "pair-no-after", "pair-offset", "pair-contexts", "pair-error"):
             subprocess.run([str(binary), case], cwd=ROOT, env=env, check=True)
     return 0
 
