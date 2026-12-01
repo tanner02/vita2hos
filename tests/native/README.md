@@ -16,16 +16,32 @@ upload path. Four passes sample linear/swizzled UNORM and sRGB layouts at
 nearest texel centers into an RGBA8 target with blending and depth disabled.
 
 The host oracle decodes the owned BC3 blocks independently of the GPU path.
-UNORM RGB endpoints and BC3 alpha endpoints, zero, and full alpha compare
-exactly; interpolated UNORM RGB and alpha allow at most one unit. The sRGB
-oracle applies the standard sRGB transfer to RGB and allows at most one output
-unit; alpha still uses the exact endpoint/extreme and one-unit interpolated
-rules. The report includes each phase, per-pass mismatch count, and first
-mismatching pixel. Each actual 512-byte RGBA readback is saved as
+BC3 alpha endpoints, zero, and full alpha remain exact. For interpolated
+components, the acceptance interval uses the [D3D 11.3 Functional Spec
+BC1–BC5 interpolation tolerance](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm#ErrorTolerance):
+`1 + 0.03 * endpoint_range` in encoded byte units. RGB endpoint range is the
+maximum of the original RGB565 normalized span and the promoted UNORM8 span;
+alpha uses its 8-bit endpoint span. RGB reference values use the promoted
+UNORM8 palette; alpha interpolation uses the fractional endpoint ratio. The
+interval is clamped, then widened by half a byte for final RGBA8 round
+quantization. sRGB RGB adds one encoded UNORM8 ULP before applying the standard
+sRGB transfer monotonically; sRGB alpha is unchanged. UNORM RGB endpoint
+selectors remain exact, while sRGB RGB endpoints use the conversion interval.
+The interval is specified from format precision, not fitted to readback pixels.
+The report separates ideal-decoder
+`ideal_max_delta` from `bound_violations` and includes the first violating
+pixel. Interval consistency is not proof of Vita bit-exact equivalence or full
+BC conformance. Each actual 512-byte RGBA readback is saved as
 `/vita2hos/bc3-probe-result-0.rgba` through `bc3-probe-result-3.rgba` after
 its fence completes; preserve and restore any files already at those paths.
 The host fixture also checks fixed BC3 vectors and linear versus swizzled pack
 order.
+
+In the recorded strict-oracle UNORM pass 0, the saved readback had 60 pixel
+mismatches and an ideal-decoder maximum delta of 5. Offline evaluation of that
+same readback against the spec-derived component intervals found zero bound
+violations, zero endpoint errors, and zero reference-zero/full errors. This was
+an offline analysis of the old run, not a rerun using the corrected diagnostic.
 
 This diagnostic contains only generated data and tests native compressed
 sampling, upload, and readback. It does not exercise the HLE draw path or

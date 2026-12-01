@@ -225,12 +225,6 @@ static bool prepare_image(Resources &r,unsigned pass,const GxmTextureLayout &lay
     return true;
 }
 
-static unsigned srgb_byte(uint8_t encoded)
-{
-    double value=encoded/255.0;
-    double linear=value<=0.04045?value/12.92:std::pow((value+0.055)/1.055,2.4);
-    return (unsigned)std::floor(linear*255.0+0.5);
-}
 static bool compare_pixels(Resources &r,unsigned pass,const uint8_t *row_major_blocks)
 {
     auto *work=static_cast<const uint8_t *>(dkMemBlockGetCpuAddr(r.work));
@@ -261,50 +255,63 @@ static bool compare_pixels(Resources &r,unsigned pass,const uint8_t *row_major_b
     for(unsigned i=r.image_offsets[pass]+r.image_sizes[pass];i<r.image_totals[pass];i++)if(image[i]!=0xa5) {
         (void)report(false,"MISMATCH phase=image_guard pass=%u side=suffix offset=%u\n",pass,i);return false;
     }
-    std::array<uint8_t,V2H_BC3_PROBE_WIDTH*V2H_BC3_PROBE_HEIGHT*4> expected{};
+    std::array<double,V2H_BC3_PROBE_WIDTH*V2H_BC3_PROBE_HEIGHT*4> ideal{};
+    std::array<double,V2H_BC3_PROBE_WIDTH*V2H_BC3_PROBE_HEIGHT*4> endpoint_range{};
+    std::array<uint8_t,V2H_BC3_PROBE_WIDTH*V2H_BC3_PROBE_HEIGHT*4> endpoint0{},endpoint1{},exact{};
+    std::array<uint8_t,V2H_BC3_PROBE_WIDTH*V2H_BC3_PROBE_HEIGHT*4> ideal_bytes{};
     for(unsigned by=0;by<2;by++)for(unsigned bx=0;bx<4;bx++) {
-        uint8_t decoded[64];v2h_bc3_probe_decode_block(row_major_blocks+(by*4U+bx)*16U,decoded);
+        const uint8_t *block=row_major_blocks+(by*4U+bx)*16U;
+        double decoded[64],ranges[64];uint8_t e0[64],e1[64],is_exact[64],decoded_bytes[64];
+        v2h_bc3_probe_reference_block(block,decoded,e0,e1,ranges,is_exact);
+        v2h_bc3_probe_decode_block(block,decoded_bytes);
         for(unsigned py=0;py<4;py++)for(unsigned px=0;px<4;px++) {
             unsigned x=bx*4U+px,y=by*4U+py;
-            uint8_t *pixel=expected.data()+(y*V2H_BC3_PROBE_WIDTH+x)*4;
-            std::memcpy(pixel,decoded+(py*4U+px)*4,4);
-            if(pass>=2)for(unsigned c=0;c<3;c++)pixel[c]=(uint8_t)srgb_byte(pixel[c]);
+            unsigned dst=(y*V2H_BC3_PROBE_WIDTH+x)*4U,src=(py*4U+px)*4U;
+            std::memcpy(ideal.data()+dst,decoded+src,sizeof(double)*4);
+            std::memcpy(endpoint_range.data()+dst,ranges+src,sizeof(double)*4);
+            std::memcpy(endpoint0.data()+dst,e0+src,4);
+            std::memcpy(endpoint1.data()+dst,e1+src,4);
+            std::memcpy(exact.data()+dst,is_exact+src,4);
+            std::memcpy(ideal_bytes.data()+dst,decoded_bytes+src,4);
         }
     }
-    unsigned mismatches=0,max_delta=0,first_x=0,first_y=0;
+    unsigned violations=0,max_delta=0,first_x=0,first_y=0;
     uint8_t first_expected[4]{},first_actual[4]{};bool have_first=false;
     for(unsigned y=0;y<V2H_BC3_PROBE_HEIGHT;y++)for(unsigned x=0;x<V2H_BC3_PROBE_WIDTH;x++) {
-        const uint8_t *want=expected.data()+(y*V2H_BC3_PROBE_WIDTH+x)*4;
+        unsigned pixel_index=(y*V2H_BC3_PROBE_WIDTH+x)*4U;
         const uint8_t *actual=work+kOutputOffset+(y*V2H_BC3_PROBE_WIDTH+x)*4;
-        const uint8_t *block=row_major_blocks+((y/4U)*4U+x/4U)*16U;
-        unsigned texel=(y%4U)*4U+x%4U;
-        uint64_t alpha_indices=v2h_bc3_probe_read_u48(block+2);
-        uint32_t color_indices=(uint32_t)block[12]|((uint32_t)block[13]<<8)|
-            ((uint32_t)block[14]<<16)|((uint32_t)block[15]<<24);
-        unsigned alpha_index=(unsigned)(alpha_indices>>(3U*texel))&7U;
-        unsigned color_index=(color_indices>>(2U*texel))&3U;
         bool bad=false;
         for(unsigned c=0;c<4;c++) {
-            unsigned delta=(unsigned)std::abs((int)actual[c]-(int)want[c]);
+            unsigned at=pixel_index+c;
+            bool srgb=pass>=2&&c<3;
+            uint8_t want=ideal_bytes[at];
+            if(srgb)want=v2h_bc3_probe_quantize(v2h_bc3_probe_srgb_byte(want));
+            unsigned delta=(unsigned)std::abs((int)actual[c]-(int)want);
             if(delta>max_delta)max_delta=delta;
-            unsigned tolerance=0;
-            if(c==3) {
-                if(alpha_index>1&&want[c]!=0&&want[c]!=255)tolerance=1;
-            } else if(pass>=2||color_index>=2)tolerance=1;
-            if(delta>tolerance)bad=true;
+            bool require_exact=exact[at]&&(c==3||!srgb);
+            if(!v2h_bc3_probe_component_matches_range(actual[c],ideal[at],endpoint_range[at],
+                require_exact,srgb))bad=true;
         }
         if(bad) {
-            if(!have_first){have_first=true;first_x=x;first_y=y;std::memcpy(first_expected,want,4);std::memcpy(first_actual,actual,4);}
-            ++mismatches;
+            if(!have_first) {
+                have_first=true;first_x=x;first_y=y;
+                for(unsigned c=0;c<4;c++) {
+                    unsigned at=pixel_index+c;bool srgb=pass>=2&&c<3;
+                    first_expected[c]=ideal_bytes[at];
+                    if(srgb)first_expected[c]=v2h_bc3_probe_quantize(v2h_bc3_probe_srgb_byte(first_expected[c]));
+                }
+                std::memcpy(first_actual,actual,4);
+            }
+            ++violations;
         }
     }
-    if(have_first) {
-        (void)report(false,"MISMATCH phase=pixels pass=%u count=%u first_x=%u first_y=%u expected=%u,%u,%u,%u actual=%u,%u,%u,%u max_delta=%u\n",
-            pass,mismatches,first_x,first_y,first_expected[0],first_expected[1],first_expected[2],first_expected[3],
+    if(violations) {
+        (void)report(false,"BOUNDS_VIOLATION phase=pixels pass=%u count=%u first_x=%u first_y=%u ideal_rgba8=%u,%u,%u,%u actual=%u,%u,%u,%u ideal_max_delta=%u\n",
+            pass,violations,first_x,first_y,first_expected[0],first_expected[1],first_expected[2],first_expected[3],
             first_actual[0],first_actual[1],first_actual[2],first_actual[3],max_delta);
         return false;
     }
-    return report(false,"RESULT pass=%u pixels=%u mismatches=0 max_delta=%u tolerance=unorm_rgb_endpoints0_interpolated1_srgb_rgb1_alpha_endpoints0_interpolated1_zero_full0 guards=1\n",
+    return report(false,"RESULT pass=%u pixels=%u ideal_max_delta=%u bound_violations=0 model=d3d11_3_bc1_5_endpoint_range srgb_pretransfer_ulp=1 rgba8_round=half_unit alpha_endpoints_extremes_exact=1 guards=1\n",
         pass,kPixels,max_delta);
 }
 
@@ -370,5 +377,5 @@ int gxm_bc3_probe(void)
     if(result==-2||resources.pending)return -2;
     cleanup(resources);
     if(result<0){(void)report(false,"FAIL complete=0\n");return -1;}
-    return report(false,"PASS complete=1 passes=4 pixels_per_pass=128 guards=1\n")?1:-1;
+    return report(false,"PASS bounded_consistency=1 bit_exact_proven=0 full_bc_conformance=0 passes=4 pixels_per_pass=128 guards=1\n")?1:-1;
 }

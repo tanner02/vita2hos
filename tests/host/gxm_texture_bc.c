@@ -4,6 +4,45 @@
 #include "../../source/gxm_texture_layout.c"
 #include "gxm/bc3_probe_oracle.h"
 
+static void check_bc3_probe_bounds(void)
+{
+    volatile unsigned alpha0=255,alpha1=0,selector=2;
+    double ideal=((8U-selector)*alpha0+(selector-1U)*alpha1)/7.0;
+    unsigned range=alpha0-alpha1;uint8_t minimum,maximum;
+    v2h_bc3_probe_component_interval(ideal,(uint8_t)alpha0,(uint8_t)alpha1,false,
+        &minimum,&maximum);
+    assert(minimum==210&&maximum==227);
+    assert(v2h_bc3_probe_component_matches((uint8_t)minimum,ideal,255,0,false,false));
+    assert(v2h_bc3_probe_component_matches((uint8_t)maximum,ideal,255,0,false,false));
+    assert(!v2h_bc3_probe_component_matches((uint8_t)(minimum-1),ideal,255,0,false,false));
+    assert(!v2h_bc3_probe_component_matches((uint8_t)(maximum+1),ideal,255,0,false,false));
+    assert(range==255);
+
+    volatile unsigned rgb0=40,rgb1=210;
+    double rgb_ideal=(2.0*rgb0+rgb1)/3.0;
+    v2h_bc3_probe_component_interval(rgb_ideal,(uint8_t)rgb0,(uint8_t)rgb1,true,
+        &minimum,&maximum);
+    assert(minimum==26&&maximum==35); /* Includes one encoded ULP before sRGB transfer. */
+    assert(minimum<maximum);
+    assert(v2h_bc3_probe_component_matches((uint8_t)minimum,rgb_ideal,40,210,false,true));
+    assert(v2h_bc3_probe_component_matches((uint8_t)maximum,rgb_ideal,40,210,false,true));
+    assert(minimum>0&&!v2h_bc3_probe_component_matches((uint8_t)(minimum-1),rgb_ideal,40,210,false,true));
+    assert(maximum<255&&!v2h_bc3_probe_component_matches((uint8_t)(maximum+1),rgb_ideal,40,210,false,true));
+
+    assert(!v2h_bc3_probe_component_matches(1,0,0,0,false,false));
+    assert(!v2h_bc3_probe_component_matches(254,255,255,255,false,false));
+    assert(!v2h_bc3_probe_component_matches(1,0,0,0,false,true));
+    assert(!v2h_bc3_probe_component_matches(254,255,255,255,false,true));
+    assert(v2h_bc3_probe_component_matches(1,1.0/7.0,1,0,false,false));
+    assert(v2h_bc3_probe_component_matches(222,222,222,13,true,false));
+    assert(!v2h_bc3_probe_component_matches(221,222,222,13,true,false));
+
+    unsigned char range_block[16]={0};range_block[8]=0x00;range_block[9]=0x08;
+    double rgba[64],ranges[64];uint8_t e0[64],e1[64],exact[64];
+    v2h_bc3_probe_reference_block(range_block,rgba,e0,e1,ranges,exact);
+    assert(ranges[0]>8.22&&ranges[0]<8.23); /* Original 5-bit span exceeds promoted8 span. */
+}
+
 static void check_bc3_probe_oracle(void)
 {
     static const unsigned char known[16]={
@@ -35,6 +74,9 @@ static void check_bc3_probe_oracle(void)
         assert(pixel[2]==expected_rgb_reverse[texel&3][2]);
         assert(pixel[3]==expected_alpha_reverse[texel&7]);
     }
+    double rgba[64],ranges[64];unsigned char e0[64],e1[64],exact[64];
+    v2h_bc3_probe_reference_block(known_reverse,rgba,e0,e1,ranges,exact);
+    assert(fabs(rgba[2U*4U+3U]-6.0*255.0/7.0)<1e-9); /* Fractional alpha reference. */
 
     _Alignas(16) unsigned char blocks[V2H_BC3_PROBE_BLOCKS*16],swizzled[sizeof(blocks)];
     unsigned char packed[512];
@@ -76,6 +118,7 @@ static void check_bc3_probe_oracle(void)
 
 int main(void)
 {
+    check_bc3_probe_bounds();
     check_bc3_probe_oracle();
     const SceGxmTextureFormat formats[] = {SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
         SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
