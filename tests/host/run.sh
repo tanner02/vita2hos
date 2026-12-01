@@ -200,6 +200,7 @@ python3 tests/host/test_thread_probe_request.py
 python3 tests/host/test_shader_input_decode.py
 python3 tests/host/test_draw_state_decode.py
 python3 tests/host/test_draw_color.py
+python3 tests/host/test_color_capture_lifecycle.py
 
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"

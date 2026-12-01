@@ -92,3 +92,22 @@ between overlapping primitives, and requires an owned overlapping-primitive
 pixel regression before making game-rendering claims. No blend override was
 added. Both temporary capture flags were restored and HOME observed after the
 original-game run.
+
+## Native pre-draw snapshot check
+
+Runtime `3ac9af4` ran the owned framebuffer-read fixture successfully (18
+cases, 72 reported pixel samples, native process and cleanup both zero).
+Seven correlated 64x64 `.color` files contained the initial raw color
+`0x100c0804` at all 28,672 pixels. Six captures selected blending that changed
+post-draw pixels, so the initial-color readbacks distinguish the queued copies
+from post-draw output. All sidecars passed the strict header/correlation reader.
+Original guest, flags and reports were restored and closed HOME observed.
+This verifies those owned snapshots, not game rendering or Vita equivalence.
+
+`tests/host/test_color_capture_lifecycle.py` compiles the actual production
+lifecycle helper block against host hooks with ASan/UBSan and warnings as
+errors. It covers unsubmitted retention, clear-and-abort before a later
+submission, independent contexts, destroy, terminate and queue-error retention.
+These are host lifecycle checks; native queue-error and abort injection were
+not performed. Writer quota/filter/ticket tests and decoder/CLI tests are
+separate from GPU ordering verification.
