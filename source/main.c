@@ -5,6 +5,7 @@
 #include <deko3d.h>
 #include <elf.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <stdio.h>
@@ -283,18 +284,37 @@ static bool preflight_read(void *user,uint64_t offset,void *data,size_t size)
 static bool preflight_guest(uint64_t *tag)
 {
     *tag=0;
+    uint64_t start=armGetSystemTick();
     const u32 ids[]={InfoType_AliasRegionAddress,InfoType_AliasRegionSize,
                      InfoType_HeapRegionAddress,InfoType_HeapRegionSize};
     u64 values[4];
     for(unsigned i=0;i<4;++i)if(R_FAILED(svcGetInfo(&values[i],ids[i],CUR_PROCESS_HANDLE,0)))return false;
     LoadPreflightRegion regions[]={{values[0],values[1]},{values[2],values[3]}};
     FILE *file=fopen(VITA2HOS_EXE_FILE,"rb");if(!file)return false;
-    bool conflict=false;long size;
+    bool conflict=false;long size;size_t metadata_bytes=0;
+    LoadPreflightConflict detail={0};
     if(!fseek(file,0,SEEK_END) && (size=ftell(file))>=0) {
         PreflightFile input={file,0};
-        conflict=load_preflight_conflict(preflight_read,&input,(uint64_t)size,regions,2,tag);
-        if(*tag)LOG("LOAD_LAYOUT_PREFLIGHT conflict=%u metadata_bytes=%zu file_bytes=%ld",
-                    (unsigned)conflict,input.bytes,size);
+        conflict=load_preflight_conflict_detail(preflight_read,&input,(uint64_t)size,regions,2,tag,&detail);
+        metadata_bytes=input.bytes;
+        if(*tag) {
+            uint64_t now=armGetSystemTick();
+            uint64_t preflight_us=armTicksToNs(now-start)/1000;
+            uint64_t time_us=armTicksToNs(now)/1000;
+            LOG("LOAD_LAYOUT_PREFLIGHT conflict=%u metadata_bytes=%zu file_bytes=%ld",
+                (unsigned)conflict,metadata_bytes,size);
+            LOG("LOAD_LAYOUT_REGIONS alias_begin=0x%016" PRIx64 " alias_end=0x%016" PRIx64
+                " heap_begin=0x%016" PRIx64 " heap_end=0x%016" PRIx64
+                " preflight_us=%" PRIu64 " time_us=%" PRIu64,
+                regions[0].start,regions[0].start+regions[0].size,
+                regions[1].start,regions[1].start+regions[1].size,preflight_us,time_us);
+            if(conflict)
+                LOG("LOAD_LAYOUT_CONFLICT segment=%u guest_begin=0x%08" PRIx64
+                    " guest_end=0x%08" PRIx64 " region=%s region_begin=0x%016" PRIx64
+                    " region_end=0x%016" PRIx64 " time_us=%" PRIu64,
+                    detail.segment_index,detail.guest_start,detail.guest_end,
+                    detail.region_index==0?"alias":"heap",detail.region_start,detail.region_end,time_us);
+        }
     }
     fclose(file);return conflict;
 }

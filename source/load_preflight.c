@@ -11,9 +11,11 @@ static void hash_bytes(uint64_t *tag,const void *data,size_t size)
     const unsigned char *p=data;
     for(size_t i=0;i<size;++i)*tag=(*tag^p[i])*UINT64_C(1099511628211);
 }
-bool load_preflight_conflict(LoadPreflightRead read,void *user,uint64_t file_size,
-    const LoadPreflightRegion *regions,size_t region_count,uint64_t *layout_tag)
+bool load_preflight_conflict_detail(LoadPreflightRead read,void *user,uint64_t file_size,
+    const LoadPreflightRegion *regions,size_t region_count,uint64_t *layout_tag,
+    LoadPreflightConflict *detail)
 {
+    if(detail)*detail=(LoadPreflightConflict){0};
     if(layout_tag)*layout_tag=0;
     if(!read || !regions || !region_count || !layout_tag || file_size>UINT32_MAX)return false;
     for(size_t i=0;i<region_count;++i)
@@ -64,7 +66,16 @@ bool load_preflight_conflict(LoadPreflightRead read,void *user,uint64_t file_siz
         if(headers[i].p_type!=PT_LOAD || !headers[i].p_memsz)continue;
         uint64_t begin=headers[i].p_vaddr,end=begin+(((uint64_t)headers[i].p_memsz+4095)&~UINT64_C(4095));
         for(size_t r=0;r<region_count;++r)
-            if(regions[r].size && begin<regions[r].start+regions[r].size && regions[r].start<end)return true;
+            if(regions[r].size && begin<regions[r].start+regions[r].size && regions[r].start<end) {
+                if(detail)*detail=(LoadPreflightConflict){(uint32_t)i,(uint32_t)r,begin,end,
+                    regions[r].start,regions[r].start+regions[r].size};
+                return true;
+            }
     }
     return false;
+}
+bool load_preflight_conflict(LoadPreflightRead read,void *user,uint64_t file_size,
+    const LoadPreflightRegion *regions,size_t region_count,uint64_t *layout_tag)
+{
+    return load_preflight_conflict_detail(read,user,file_size,regions,region_count,layout_tag,NULL);
 }

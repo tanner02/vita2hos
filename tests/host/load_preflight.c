@@ -33,6 +33,19 @@ int main(void)
     in.read_bytes=0;
     assert(load_preflight_conflict(reader,&in,file_size,blocked,2,&tag) && tag==baseline);
     assert(in.read_bytes==4+sizeof(h)+sizeof(p)); /* No payload reads, including second segment beyond available. */
+    LoadPreflightConflict detail={UINT32_MAX,UINT32_MAX,1,2,3,4};
+    assert(load_preflight_conflict_detail(reader,&in,file_size,blocked,2,&tag,&detail) && tag==baseline);
+    assert(detail.segment_index==0 && detail.region_index==1 &&
+           detail.guest_start==UINT64_C(0x81000000) && detail.guest_end==UINT64_C(0x81002000) &&
+           detail.region_start==UINT64_C(0x80000000) && detail.region_end==UINT64_C(0xc0000000));
+    LoadPreflightRegion ordered[]={{0x81000000,0x1000},{0x81001000,0x1000}};
+    assert(load_preflight_conflict_detail(reader,&in,file_size,ordered,2,&tag,&detail));
+    assert(detail.segment_index==0 && detail.region_index==0 &&
+           detail.region_start==UINT64_C(0x81000000) && detail.region_end==UINT64_C(0x81001000));
+    memset(&detail,0xa5,sizeof(detail));
+    assert(!load_preflight_conflict_detail(reader,&in,file_size,clear,2,&tag,&detail) && tag==baseline);
+    const LoadPreflightConflict no_detail={0};assert(!memcmp(&detail,&no_detail,sizeof(detail)));
+    assert(load_preflight_conflict_detail(reader,&in,file_size,blocked,2,&tag,NULL) && tag==baseline);
     LoadPreflightRegion edges[]={{0x81001000,1}};
     assert(load_preflight_conflict(reader,&in,file_size,edges,1,&tag)); /* Rounded final page. */
     edges[0]=(LoadPreflightRegion){0x81003000,1};
@@ -45,7 +58,9 @@ int main(void)
     in.available=8192;in.fail=true;
     assert(!load_preflight_conflict(reader,&in,file_size,blocked,2,&tag) && !tag);in.fail=false;
     h.e_type=ET_SCE_RELEXEC;memcpy(in.bytes,&h,sizeof(h));
-    assert(!load_preflight_conflict(reader,&in,file_size,blocked,2,&tag) && !tag);
+    memset(&detail,0xa5,sizeof(detail));
+    assert(!load_preflight_conflict_detail(reader,&in,file_size,blocked,2,&tag,&detail) && !tag);
+    assert(!memcmp(&detail,&no_detail,sizeof(detail)));
     h=header();h.e_phnum=65;memcpy(in.bytes,&h,sizeof(h));
     assert(!load_preflight_conflict(reader,&in,file_size,blocked,2,&tag) && !tag);
     h=header();++h.e_phoff;memcpy(in.bytes,&h,sizeof(h));
@@ -77,8 +92,13 @@ int main(void)
     in.read_bytes=0;
     assert(load_preflight_conflict(reader,&in,file_size,blocked,2,&tag) && tag);
     assert(in.read_bytes==4+sizeof(self)+sizeof(h)+sizeof(many)+sizeof(info));
-    assert(!load_preflight_conflict(NULL,&in,file_size,blocked,2,&tag) && !tag);
+    memset(&detail,0xa5,sizeof(detail));
+    assert(!load_preflight_conflict_detail(NULL,&in,file_size,blocked,2,&tag,&detail) && !tag);
+    assert(!memcmp(&detail,&no_detail,sizeof(detail)));
     assert(!load_preflight_conflict(reader,&in,UINT64_MAX,blocked,2,&tag) && !tag);
     assert(!load_preflight_conflict(reader,&in,file_size,blocked,2,NULL));
+    memset(&detail,0xa5,sizeof(detail));
+    assert(!load_preflight_conflict_detail(reader,&in,file_size,blocked,2,NULL,&detail));
+    assert(!memcmp(&detail,&no_detail,sizeof(detail)));
     puts("Layout preflight: bounded header-only ELF/SELF reads, rounded ranges, identity, malformed/unsupported fallback and no payload access passed.");
 }

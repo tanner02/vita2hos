@@ -49,3 +49,27 @@ Primary sources:
 - [Region sizes and address limits](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/libraries/libvapours/include/vapours/svc/svc_memory_map.hpp)
 - [Process flag validation](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/libraries/libmesosphere/source/svc/kern_svc_process.cpp)
 - [Loader launch flags](https://github.com/Atmosphere-NX/Atmosphere/blob/1.8.0-prerelease/stratosphere/loader/source/ldr_process_creation.cpp)
+
+
+## Observed retry failure and conflict diagnostics
+
+An original-game trial on runtime `8a1aaa2` reached the reservation-error
+screen before any guest shader or display marker. Its 64-restart budget did
+not produce a usable launch. Best-effort UDP captured 59 restart lines with
+largest received attempt 63, and 63 positive preflight messages; those counts
+are received records, not an exact launch count. Remote stop was acknowledged
+from the final process and closed HOME was observed afterward. The original
+guest and corrected runtime remained installed. This trial yields no game
+visual or FPS result, and does not invalidate the separate owned gamma test.
+
+The boolean preflight record alone does not identify which reserved region or
+fixed segment collided, or show whether successive process layouts differ.
+The optional conflict-detail API preserves the old metadata check and tag,
+returns the first overlapping program-header index, rounded guest interval,
+region index and interval, and clears its output when no conflict is returned.
+No reservation or loader validation is removed. Native records log the queried
+alias/heap intervals and first conflict once per validated preflight, with
+preflight duration and a monotonic timestamp. They are bounded by the existing
+restart budget and contain no game-specific address constants. Observing these
+records is required before attributing the retry delay to a particular region
+or claiming that relaunch changes its placement.
