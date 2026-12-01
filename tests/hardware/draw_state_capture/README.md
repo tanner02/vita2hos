@@ -155,3 +155,13 @@ and `after-color.bin`. Successful decoding alone does not prove producer
 ordering, GPU completion, Vita equivalence, or that CPU texture/vertex snapshots
 match GPU-consumed inputs. Compare live post-draw pixels against a replay using
 that same pair's CPU inputs and initial framebuffer.
+
+The `d175e6d` paired implementation passed 25 capture writer modes, 12 extracted
+production lifecycle cases, and 10 color decoder/CLI tests, plus its ARM32
+native build/package checks. Its first owned native run reported saved before
+and after files, then the console became unreachable over both ping and the
+control service. The reports and snapshot bytes have not yet been collected;
+there is no paired native pixel-validation result or verified exit from that
+run. The original guest/runtime/flags remain backed up for restoration after
+closed HOME is observed. Do not treat the save log alone as proof of pixel
+ordering, a Vita result, or a rendering fix. Instrumentation also changes timing.

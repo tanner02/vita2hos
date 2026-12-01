@@ -223,3 +223,25 @@ do not treat an ideal-value mismatch alone as a runtime regression or silently
 widen the thresholds. See the hardware observations for the measured scope.
 
 The mip probe additionally repeats RGBA8/BC1/BC2/BC3 uploads within and across scenes, mutates source pixels in place, and draws green then red source versions into the left/right halves of one queued scene. Require each format tag with `_cache_reuse`, `_cache_mutation`, and `_cache_queued_versions` PASS suffixes in addition to the original tags. These pixel checks verify immutable upload reuse and mutation visibility only when collected from hardware; host cache tests alone do not establish native rendering correctness or performance.
+
+
+## Optional previous-color gamma roundtrip probe
+
+`VITA2HOS_FRAMEBUFFER_GAMMA_PROBE=ON` requires
+`VITA2HOS_FRAMEBUFFER_READ_PROBE=ON`. It adds two owned passthrough draws using
+varied initial RGBA8 bytes and explicit NONE/BGR color-surface gamma modes.
+The sRGB case uses a half-region clip, with four covered and two uncovered raw
+pixel samples per case. RGB preservation allows one UNORM8 rounding unit;
+alpha and untouched pixels must match exactly. Reports include actual/expected
+samples, maximum RGB difference, and alpha/outside mismatch counts before a
+failure. The ordinary probe remains unchanged when the option is OFF.
+
+This is an internal renderer roundtrip contract, not a Vita pixel oracle. A
+raw UNORM image load followed by sRGB render encoding can brighten nominal
+passthrough regions; the experiment checks that missing fetch/gamma combination
+separately from ordinary gamma output and compressed texture sampling. Do not
+infer a confirmed renderer fix from this hypothesis. The ON and OFF guests
+compiled under Vita SDK GCC 15.2.0 with warnings as errors, and both passed the
+66-import source-export/entry validation. The invalid gamma-only option pair
+was rejected. Native execution of the new gamma cases is pending console
+availability; no runtime gamma behavior has been changed for this test.
