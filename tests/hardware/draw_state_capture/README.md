@@ -165,3 +165,13 @@ there is no paired native pixel-validation result or verified exit from that
 run. The original guest/runtime/flags remain backed up for restoration after
 closed HOME is observed. Do not treat the save log alone as proof of pixel
 ordering, a Vita result, or a rendering fix. Instrumentation also changes timing.
+
+
+After network recovery, closed HOME was observed and the surviving first
+passthrough draw's `.draw`, `.inputs`, `.color`, and `.after-color` files were
+collected. Both strict-decoded 64x64 pixel buffers contained the initial
+`0x100c0804` at all 4,096 pixels. The recovered report was incomplete and had
+corrupt trailing bytes; it stopped during that first passthrough case. The
+reason for interruption is unknown. Equal before/after passthrough values do
+not distinguish phase ordering, so this remains a partial observation and the
+changed-output paired regression must be rerun before live-game conclusions.
