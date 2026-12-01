@@ -202,6 +202,7 @@ python3 tests/host/test_draw_state_decode.py
 python3 tests/host/test_draw_color.py
 python3 tests/host/test_color_capture_lifecycle.py
 python3 tests/host/test_native_replay_config.py
+python3 tests/host/test_framebuffer_gamma_report.py
 
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"

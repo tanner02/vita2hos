@@ -245,3 +245,13 @@ compiled under Vita SDK GCC 15.2.0 with warnings as errors, and both passed the
 66-import source-export/entry validation. The invalid gamma-only option pair
 was rejected. Native execution of the new gamma cases is pending console
 availability; no runtime gamma behavior has been changed for this test.
+
+
+Use `python tests/hardware/surface_probe/verify-framebuffer-gamma.py REPORT`
+to validate a collected gamma report. It first verifies the entire existing
+framebuffer-read suite, then checks the exact contiguous gamma section,
+independently computes every expected seed and summary, and rejects reordered,
+duplicated, missing, interleaved, malformed, or failed records. Its synthetic
+host tests exercise both allowed one-byte RGB rounding and rejection cases.
+This verifies report contents; executable provenance, observed process exit,
+readback collection, and native execution remain separate requirements.
