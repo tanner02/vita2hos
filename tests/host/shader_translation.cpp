@@ -12,6 +12,16 @@ static void *test_malloc(size_t size) { return fail_allocation ? nullptr : std::
 int main()
 {
     SceGxmProgram program;
+    assert(!gxp_reads_fragment_color_c(nullptr));
+    assert(!gxp_reads_fragment_color_c(&program));
+    program.fragment_color_used = true;
+    assert(!gxp_reads_fragment_color_c(&program));
+    program.fragment = true;
+    assert(gxp_reads_fragment_color_c(&program));
+    program.fragment_color_used = false;
+    assert(!gxp_reads_fragment_color_c(&program));
+    program.fragment = false;
+    assert(!gxp_reads_fragment_color_c(&program));
     GxmVertexInput input{};
     input.location = 99;
     input.integer_input = true;

@@ -15,9 +15,11 @@ constexpr int SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE = 0;
 struct SceGxmProgramParameter { int category; uint32_t resource_index, array_size; };
 struct SceGxmProgram {
     bool fragment = false;
+    bool fragment_color_used = false;
     unsigned parameter_count = 1;
     SceGxmProgramParameter parameters[1] = {{SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE,8,1}};
     bool is_fragment() const { return fragment; }
+    bool is_frag_color_used() const { return fragment_color_used; }
     const SceGxmProgramParameter *program_parameters() const { return parameters; }
 };
 struct SceGxmVertexAttribute {};
