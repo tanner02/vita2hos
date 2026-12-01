@@ -4,6 +4,36 @@ The normal `/vita2hos/shader-math-probe.enabled` flag selects this startup
 fixture, which exits before loading the guest. Its report uses the existing
 `shader-math-probe-v1.txt` path. Do not interpret completion as pixel correctness.
 
+When the ordinary math-probe build is enabled, the exact flag contents `bc3`
+or `bc3\n` select an owned BC3 sampling diagnostic. Missing flag behavior and
+the existing `opt=0` through `opt=3` packed-half modes are unchanged. The BC3
+mode generates eight 16-byte BC3 blocks for a 16x8 image; it uses both alpha
+endpoint orderings, every alpha selector, varied RGB565 endpoints, and distinct
+block positions. It exercises production linear and swizzled texture layouts
+and packing, then uploads packed bytes to native tiled BC3 images with the
+same buffer-to-image transfer geometry and one-GOB selection rule as the GXM
+upload path. Four passes sample linear/swizzled UNORM and sRGB layouts at
+nearest texel centers into an RGBA8 target with blending and depth disabled.
+
+The host oracle decodes the owned BC3 blocks independently of the GPU path.
+UNORM RGB endpoints and BC3 alpha endpoints, zero, and full alpha compare
+exactly; interpolated UNORM RGB and alpha allow at most one unit. The sRGB
+oracle applies the standard sRGB transfer to RGB and allows at most one output
+unit; alpha still uses the exact endpoint/extreme and one-unit interpolated
+rules. The report includes each phase, per-pass mismatch count, and first
+mismatching pixel. Each actual 512-byte RGBA readback is saved as
+`/vita2hos/bc3-probe-result-0.rgba` through `bc3-probe-result-3.rgba` after
+its fence completes; preserve and restore any files already at those paths.
+The host fixture also checks fixed BC3 vectors and linear versus swizzled pack
+order.
+
+This diagnostic contains only generated data and tests native compressed
+sampling, upload, and readback. It does not exercise the HLE draw path or
+validate captured/game assets. `tests/hardware/surface_probe/texture_alpha_probe.c`
+is a separate HLE-layer alpha fixture. A BC3 diagnostic pass is not a game fix
+or a performance result. A GPU fence timeout retains live allocations until
+the diagnostic process exits; reports are written to the same probe report.
+
 This diagnostic separates native compiler/GPU execution from the HLE draw path.
 It contains no game shaders or textures. Privately prepare these exact files in
 `/vita2hos/native-replay/` from validated captures:

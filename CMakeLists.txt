@@ -210,6 +210,10 @@ target_include_directories(vita2hos PRIVATE
     ${NX_ROOT}/include/uam/mesa-imported
 )
 
+if(NOT VITA2HOS_SHADER_REPLAY_PROBE)
+    target_sources(vita2hos PRIVATE source/gxm_bc3_probe.cpp)
+endif()
+
 # Only the GXM import adapters use the VFP variant PCS. Internal calls and
 # libnx/deko3d keep the existing base PCS; softfp allows the adapter instructions.
 set_source_files_properties(source/gxm_vfp.c PROPERTIES
@@ -229,7 +233,7 @@ set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 # The optional native fixture saves/restores FPSCR; retain the core-register
 # argument ABI while enabling its explicit VFP register instructions.
-set_source_files_properties(source/gxm_shader_math_probe.cpp tests/native/shader_replay.cpp PROPERTIES
+set_source_files_properties(source/gxm_shader_math_probe.cpp source/gxm_bc3_probe.cpp tests/native/shader_replay.cpp PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
 
 # Specialize only the two owned cache writers' stream creation. The adapter

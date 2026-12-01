@@ -18,6 +18,7 @@
 #include "uam_memory_writer.h"
 #include "uam_dksh.h"
 #include "gxm/shader_math_probe.h"
+#include "gxm/bc3_probe.h"
 extern "C" {
 #include "gxm/shader_code.h"
 #include "gxm/render_surface.h"
@@ -173,6 +174,9 @@ extern "C" int gxm_shader_math_probe(void)
     FILE *flag=std::fopen(FLAG,"rb");if(!flag)return 0;
     char setting[16]={0};size_t length=std::fread(setting,1,sizeof(setting)-1,flag);bool read_error=std::ferror(flag)!=0;
     if(std::fclose(flag) || read_error)return -1;
+    if((length==3&&!std::memcmp(setting,"bc3",3)) ||
+       (length==4&&!std::memcmp(setting,"bc3\n",4)))
+        return gxm_bc3_probe();
     math_optimization=3;
     constexpr char prefix[]="opt=";constexpr size_t prefix_length=sizeof(prefix)-1;
     if(length>=prefix_length && !std::memcmp(setting,prefix,prefix_length)){

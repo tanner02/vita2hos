@@ -2,9 +2,81 @@
 #include <stdio.h>
 #include "../../source/gxm_texture.c"
 #include "../../source/gxm_texture_layout.c"
+#include "gxm/bc3_probe_oracle.h"
+
+static void check_bc3_probe_oracle(void)
+{
+    static const unsigned char known[16]={
+        0x10,0xf0,0x88,0xc6,0xfa,0x88,0xc6,0xfa,
+        0x00,0xf8,0xe0,0x07,0xe4,0xe4,0xe4,0xe4};
+    static const unsigned char expected_alpha[8]={16,240,60,105,150,195,0,255};
+    static const unsigned char expected_rgb[4][3]={
+        {255,0,0},{0,255,0},{170,85,0},{85,170,0}};
+    static const unsigned char known_reverse[16]={
+        0xff,0x00,0x88,0xc6,0xfa,0x88,0xc6,0xfa,
+        0xe0,0x07,0x00,0xf8,0xe4,0xe4,0xe4,0xe4};
+    static const unsigned char expected_alpha_reverse[8]={255,0,218,182,145,109,72,36};
+    static const unsigned char expected_rgb_reverse[4][3]={
+        {0,255,0},{255,0,0},{85,170,0},{170,85,0}};
+    unsigned char decoded[64];
+    v2h_bc3_probe_decode_block(known,decoded);
+    for(unsigned texel=0;texel<16;texel++) {
+        const unsigned char *pixel=decoded+texel*4;
+        assert(pixel[0]==expected_rgb[texel&3][0]);
+        assert(pixel[1]==expected_rgb[texel&3][1]);
+        assert(pixel[2]==expected_rgb[texel&3][2]);
+        assert(pixel[3]==expected_alpha[texel&7]);
+    }
+    v2h_bc3_probe_decode_block(known_reverse,decoded);
+    for(unsigned texel=0;texel<16;texel++) {
+        const unsigned char *pixel=decoded+texel*4;
+        assert(pixel[0]==expected_rgb_reverse[texel&3][0]);
+        assert(pixel[1]==expected_rgb_reverse[texel&3][1]);
+        assert(pixel[2]==expected_rgb_reverse[texel&3][2]);
+        assert(pixel[3]==expected_alpha_reverse[texel&7]);
+    }
+
+    _Alignas(16) unsigned char blocks[V2H_BC3_PROBE_BLOCKS*16],swizzled[sizeof(blocks)];
+    unsigned char packed[512];
+    v2h_bc3_probe_make_blocks(blocks);
+    v2h_bc3_probe_make_swizzled(blocks,swizzled);
+    for(unsigned block=0;block<V2H_BC3_PROBE_BLOCKS;block++) {
+        uint64_t alpha=v2h_bc3_probe_read_u48(blocks+block*16+2);
+        uint32_t color=(uint32_t)blocks[block*16+12]|((uint32_t)blocks[block*16+13]<<8)|
+            ((uint32_t)blocks[block*16+14]<<16)|((uint32_t)blocks[block*16+15]<<24);
+        unsigned alpha_mask=0,color_mask=0;
+        for(unsigned texel=0;texel<16;texel++) {
+            alpha_mask|=1U<<((alpha>>(3*texel))&7U);
+            color_mask|=1U<<((color>>(2*texel))&3U);
+        }
+        assert(alpha_mask==0xff&&color_mask==0x0f);
+        assert((blocks[block*16]>blocks[block*16+1])==(block%2==0));
+    }
+
+    SceGxmTexture texture;GxmTextureLayout layout;
+    assert(!sceGxmTextureInitLinear(&texture,blocks,SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
+        V2H_BC3_PROBE_WIDTH,V2H_BC3_PROBE_HEIGHT,1));
+    assert(!gxm_texture_get_linear_layout((const SceGxmTextureInner *)&texture,&layout));
+    assert(layout.format==DkImageFormat_RGBA_BC3&&layout.block_bytes==16&&layout.source_size==128);
+    assert(!gxm_texture_pack_linear(&layout,blocks,sizeof(blocks),packed,sizeof(packed)));
+    for(unsigned block=0;block<V2H_BC3_PROBE_BLOCKS;block++)
+        assert(!memcmp(packed+(block/4)*layout.pitch+(block%4)*16,blocks+block*16,16));
+
+    assert(!sceGxmTextureInitSwizzled(&texture,swizzled,SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
+        V2H_BC3_PROBE_WIDTH,V2H_BC3_PROBE_HEIGHT,1));
+    assert(!gxm_texture_get_linear_layout((const SceGxmTextureInner *)&texture,&layout));
+    assert(!gxm_texture_pack_linear(&layout,swizzled,sizeof(swizzled),packed,sizeof(packed)));
+    for(unsigned block=0;block<V2H_BC3_PROBE_BLOCKS;block++)
+        assert(!memcmp(packed+(block/4)*layout.pitch+(block%4)*16,blocks+block*16,16));
+
+    assert(!sceGxmTextureSetGammaMode(&texture,SCE_GXM_TEXTURE_GAMMA_BGR));
+    assert(!gxm_texture_get_linear_layout((const SceGxmTextureInner *)&texture,&layout));
+    assert(layout.format==DkImageFormat_RGBA_BC3_sRGB&&layout.block_bytes==16&&layout.source_size==128);
+}
 
 int main(void)
 {
+    check_bc3_probe_oracle();
     const SceGxmTextureFormat formats[] = {SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
         SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
         SCE_GXM_TEXTURE_FORMAT_UBC4_R, SCE_GXM_TEXTURE_FORMAT_SBC4_R,
