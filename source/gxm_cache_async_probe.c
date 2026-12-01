@@ -13,6 +13,7 @@
 #include "gxm/shader_identity.h"
 #include "uam_dksh.h"
 #include "uam_shader_cache.h"
+#include "cache_file_layout.h"
 #include "vita_sha1.h"
 #define FLAG VITA2HOS_ROOT_PATH "/gxp-async-probe.enabled"
 #define REPORT VITA2HOS_ROOT_PATH "/gxp-async-probe-v1.txt"
@@ -67,8 +68,10 @@ static bool prepare(uint64_t epoch,unsigned pair,unsigned mode,unsigned item)
     key[SOURCE]=0;
     unsigned char hash[20];VitaSha1 sha;vita_sha1_init(&sha);vita_sha1_update(&sha,key,SOURCE);vita_sha1_finish(&sha,hash);
     char hex[41];for(unsigned i=0;i<20;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
-    n=snprintf(paths[owned],sizeof(paths[owned]),"%s/00000000-%s.vsc",probe_directory,hex);
-    if(n<0 || (unsigned)n>=sizeof(paths[owned]))return false;
+    char filename[54],shard_directory[256];
+    n=snprintf(filename,sizeof(filename),"00000000-%s.vsc",hex);
+    if(n!=53 || !v2h_cache_shard_path(probe_directory,filename,shard_directory,
+        sizeof(shard_directory),paths[owned],sizeof(paths[owned])))return false;
     errno=0;if(access(paths[owned],F_OK)==0 || errno!=ENOENT){paths[owned][0]=0;return false;}
     if(!report(false,"KEY %u %s\n",owned,paths[owned])){paths[owned][0]=0;return false;}
     ++owned;return true;

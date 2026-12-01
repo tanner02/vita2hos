@@ -11,6 +11,7 @@
 #include "uam_dksh.h"
 #include "vita_sha1.h"
 #include "cache_directory_scan.h"
+#include "cache_file_layout.h"
 #include "cache_file_rename.h"
 #ifdef VITA2HOS_CACHE_STORE_TIMING
 #ifndef V2H_CACHE_STORE_TIMING_STORE
@@ -41,7 +42,7 @@
 #define HEADER_SIZE 80U
 #define PATH_SIZE 768U
 
-static struct { char directory[PATH_SIZE];uint64_t bytes;unsigned entries;bool ready; } budget;
+static struct { char directory[PATH_SIZE];uint64_t bytes;unsigned entries;uint16_t shards;bool ready; } budget;
 
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "cache progress requires lock-free 32-bit atomics");
 static atomic_uint store_phase = ATOMIC_VAR_INIT(UAM_CACHE_STORE_IDLE);
@@ -97,15 +98,12 @@ static bool cache_key(const char *directory,const char *revision,uint32_t stage,
     return n>0&&(unsigned)n<PATH_SIZE;
 }
 
-bool uam_cache_load(const char *directory,const char *revision,uint32_t stage,
-    const char *source,uint32_t capacity,void **output,uint32_t *size)
+static bool load_path(const char *path,size_t length,const unsigned char rev[20],
+    const unsigned char src[20],uint32_t stage,const char *source,uint32_t capacity,
+    void **output,uint32_t *size)
 {
-    if(output)*output=NULL;
-    if(size)*size=0;
-    if(!output||!size||!capacity)return false;
-    char path[PATH_SIZE];size_t length;unsigned char rev[20],src[20],header[HEADER_SIZE];
-    if(!cache_key(directory,revision,stage,source,path,&length,rev,src))return false;
     FILE *file=fopen(path,"rb");if(!file)return false;
+    unsigned char header[HEADER_SIZE];
     void *data=NULL;bool ok=false;uint32_t bytes=0;
     if(fread(header,1,sizeof(header),file)!=sizeof(header)||memcmp(header,"V2SHDC01",8)||
         uam_read_u32(header+8)!=stage||uam_read_u32(header+12)!=length||
@@ -132,6 +130,26 @@ done:
     return ok;
 }
 
+bool uam_cache_load(const char *directory,const char *revision,uint32_t stage,
+    const char *source,uint32_t capacity,void **output,uint32_t *size)
+{
+    if(output)*output=NULL;
+    if(size)*size=0;
+    if(!output||!size||!capacity)return false;
+    char flat_path[PATH_SIZE],shard_directory[PATH_SIZE],shard_path[PATH_SIZE];
+    size_t length;unsigned char rev[20],src[20];
+    if(!cache_key(directory,revision,stage,source,flat_path,&length,rev,src))return false;
+    const char *filename=strrchr(flat_path,'/');filename=filename?filename+1:flat_path;
+    if(v2h_cache_shard_path(directory,filename,shard_directory,sizeof(shard_directory),
+        shard_path,sizeof(shard_path))) {
+        void *shard_data=NULL;uint32_t shard_size=0;
+        if(load_path(shard_path,length,rev,src,stage,source,capacity,&shard_data,&shard_size)) {
+            *output=shard_data;*size=shard_size;return true;
+        }
+    }
+    return load_path(flat_path,length,rev,src,stage,source,capacity,output,size);
+}
+
 static bool owned_name(const char *name)
 {
     if(strlen(name)!=53||name[8]!='-'||strcmp(name+49,".vsc"))return false;
@@ -149,7 +167,11 @@ static bool owned_temporary(const char *name)
     return true;
 }
 #if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
-typedef struct { uint32_t error; } NativeBudgetScan;
+typedef struct {
+    uint32_t error;
+    const char *directory;
+    bool root;
+} NativeBudgetScan;
 static void native_scan_before_read(void *context)
 { (void)context;progress_phase(UAM_CACHE_STORE_SCAN_READ); }
 static void native_scan_before_close(void *context)
@@ -158,8 +180,15 @@ static bool native_scan_entry(void *opaque,const char *name,int32_t type,int64_t
 {
     NativeBudgetScan *scan=opaque;
     progress_increment(&store_scan_entries);
+    if(scan->root) {
+        int shard=v2h_cache_shard_directory_index(name);
+        if(shard>=0) {
+            if(type==FsDirEntryType_Dir)budget.shards|=(uint16_t)(1U<<shard);
+            return true;
+        }
+    }
     if(!owned_name(name)&&!owned_temporary(name))return true;
-    char path[PATH_SIZE];int n=snprintf(path,sizeof(path),"%s/%s",budget.directory,name);
+    char path[PATH_SIZE];int n=snprintf(path,sizeof(path),"%s/%s",scan->directory,name);
     if(n<=0||(unsigned)n>=sizeof(path))return true;
     if(owned_temporary(name)) {
         if(!unlink(path)||errno==ENOENT)return true;
@@ -175,6 +204,83 @@ static bool native_scan_entry(void *opaque,const char *name,int32_t type,int64_t
 }
 #endif
 
+#if !defined(__SWITCH__) && !defined(V2H_NATIVE_SCAN_TEST)
+static bool budget_add_file(uint64_t size)
+{
+    if(budget.bytes>UINT64_MAX-(uint64_t)size||budget.entries==UINT32_MAX)return false;
+    budget.bytes+=(uint64_t)size;++budget.entries;
+    atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
+    return true;
+}
+#endif
+
+#if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
+static bool scan_native_directory(const char *directory,bool root,uint32_t *error)
+{
+    NativeBudgetScan scan={.directory=directory,.root=root};uint32_t native_error=0;
+    if(!uam_cache_directory_scan_native(directory,native_scan_entry,native_scan_before_read,
+        native_scan_before_close,&scan,&native_error)) {
+        if(error)*error=scan.error?scan.error:(native_error?native_error:(uint32_t)EIO);
+        return false;
+    }
+    return true;
+}
+#else
+static bool scan_posix_directory(const char *directory,bool root,uint32_t *error)
+{
+    DIR *dir=opendir(directory);
+    if(!dir){if(error)*error=(uint32_t)errno;return false;}
+    struct dirent *entry;int read_error=0;
+    for(;;) {
+        progress_phase(UAM_CACHE_STORE_SCAN_READ);
+        errno=0;entry=readdir(dir);
+        if(!entry){read_error=errno;break;}
+        progress_increment(&store_scan_entries);
+        if(root) {
+            int shard=v2h_cache_shard_directory_index(entry->d_name);
+            if(shard>=0) {
+                char path[PATH_SIZE];struct stat info;
+                int n=snprintf(path,sizeof(path),"%s/%s",directory,entry->d_name);
+                if(n>0&&(size_t)n<sizeof(path)) {
+                    if(lstat(path,&info)) {
+                        if(errno!=ENOENT){if(error)*error=(uint32_t)errno;closedir(dir);return false;}
+                    } else if(S_ISDIR(info.st_mode)&&!S_ISLNK(info.st_mode))
+                        budget.shards|=(uint16_t)(1U<<shard);
+                }
+                continue;
+            }
+        }
+        if(!owned_name(entry->d_name)&&!owned_temporary(entry->d_name))continue;
+        char path[PATH_SIZE];int n=snprintf(path,sizeof(path),"%s/%s",directory,entry->d_name);
+        struct stat info;
+        if(n<=0||(size_t)n>=sizeof(path))continue;
+        /* Calls are serialized and a directory scan precedes temp creation, so
+         * matching files are abandoned writes from an interrupted process. */
+        if(owned_temporary(entry->d_name)&&!unlink(path))continue;
+        progress_phase(UAM_CACHE_STORE_SCAN_STAT);
+        if(stat(path,&info)) {
+            if(errno==ENOENT)continue;
+            int stat_error=errno;progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
+            if(error)*error=(uint32_t)stat_error;
+            return false;
+        }
+        if(!S_ISREG(info.st_mode)||info.st_size<0)continue;
+        if(!budget_add_file((uint64_t)info.st_size)) {
+            progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
+            if(error)*error=UAM_CACHE_STORE_ERROR_BUDGET;
+            return false;
+        }
+    }
+    progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);
+    bool close_failed=closedir(dir)!=0;int close_error=close_failed?errno:0;
+    if(close_failed||read_error) {
+        if(error)*error=(uint32_t)(read_error?read_error:close_error);
+        return false;
+    }
+    return true;
+}
+#endif
+
 static bool scan_budget(const char *directory)
 {
     progress_phase(UAM_CACHE_STORE_SCAN_OPEN);
@@ -182,62 +288,28 @@ static bool scan_budget(const char *directory)
         atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
         return true;
     }
-    budget.ready=false;budget.bytes=0;budget.entries=0;
+    budget.ready=false;budget.bytes=0;budget.entries=0;budget.shards=0;
     if(strlen(directory)>=sizeof(budget.directory))
         return scan_failure(UAM_CACHE_STORE_ERROR_PATH);
-#if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
     strcpy(budget.directory,directory);
-    NativeBudgetScan scan={0};uint32_t error=0;
-    if(!uam_cache_directory_scan_native(directory,native_scan_entry,
-        native_scan_before_read,native_scan_before_close,&scan,&error))
-        return scan_failure(scan.error?scan.error:(error?error:(uint32_t)EIO));
+#if defined(__SWITCH__) || defined(V2H_NATIVE_SCAN_TEST)
+    uint32_t error=0;
+    if(!scan_native_directory(directory,true,&error))return scan_failure(error?error:(uint32_t)EIO);
+    for(unsigned shard=0;shard<V2H_CACHE_SHARD_COUNT;shard++)if(budget.shards&(1U<<shard)) {
+        char shard_directory[PATH_SIZE];int n=snprintf(shard_directory,sizeof(shard_directory),"%s/s%x",directory,shard);
+        if(n<=0||(size_t)n>=sizeof(shard_directory))return scan_failure(UAM_CACHE_STORE_ERROR_PATH);
+        if(!scan_native_directory(shard_directory,false,&error))return scan_failure(error?error:(uint32_t)EIO);
+    }
     budget.ready=true;return true;
 #else
-    DIR *dir=opendir(directory);
-    if(!dir)return scan_failure((uint32_t)errno);
-    struct dirent *entry;
-    int read_error=0;
-    for(;;) {
-        progress_phase(UAM_CACHE_STORE_SCAN_READ);
-        errno=0;entry=readdir(dir);
-        if(!entry){read_error=errno;break;}
-        progress_increment(&store_scan_entries);
-        /* Calls are serialized and this scan precedes creation of our temp
-         * file, so these are abandoned writes from an interrupted process. */
-        if(!owned_name(entry->d_name)&&!owned_temporary(entry->d_name))continue;
-        char path[PATH_SIZE];int n=snprintf(path,sizeof(path),"%s/%s",directory,entry->d_name);
-        struct stat info;
-        if(n<=0||(unsigned)n>=sizeof(path))continue;
-        if(owned_temporary(entry->d_name)&&!unlink(path))continue;
-        progress_phase(UAM_CACHE_STORE_SCAN_STAT);
-        if(stat(path,&info)) {
-            if(errno==ENOENT)continue;
-            int error=errno;progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
-            return scan_failure((uint32_t)error);
-        }
-        if(!S_ISREG(info.st_mode)||info.st_size<0)continue;
-        if(budget.bytes>UINT64_MAX-(uint64_t)info.st_size) {
-            progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
-            return scan_failure(UAM_CACHE_STORE_ERROR_BUDGET);
-        }
-        budget.bytes+=(uint64_t)info.st_size;
-        if(budget.entries==UINT32_MAX) {
-            progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);closedir(dir);
-            return scan_failure(UAM_CACHE_STORE_ERROR_BUDGET);
-        }
-        budget.entries++;
-        atomic_store_explicit(&store_owned_entries,budget.entries,memory_order_relaxed);
+    uint32_t error=0;
+    if(!scan_posix_directory(directory,true,&error))return scan_failure(error?error:(uint32_t)EIO);
+    for(unsigned shard=0;shard<V2H_CACHE_SHARD_COUNT;shard++)if(budget.shards&(1U<<shard)) {
+        char shard_directory[PATH_SIZE];int n=snprintf(shard_directory,sizeof(shard_directory),"%s/s%x",directory,shard);
+        if(n<=0||(size_t)n>=sizeof(shard_directory))return scan_failure(UAM_CACHE_STORE_ERROR_PATH);
+        if(!scan_posix_directory(shard_directory,false,&error))return scan_failure(error?error:(uint32_t)EIO);
     }
-    progress_phase(UAM_CACHE_STORE_SCAN_CLOSE);
-    bool close_failed=closedir(dir)!=0;
-    int close_error=close_failed?errno:0;
-    if(close_failed||read_error) {
-        uint32_t error=(uint32_t)UAM_CACHE_STORE_ERROR_CLOSE;
-        if(read_error)error=(uint32_t)read_error;
-        if(close_error)error=(uint32_t)close_error;
-        return scan_failure(error);
-    }
-    strcpy(budget.directory,directory);budget.ready=true;return true;
+    budget.ready=true;return true;
 #endif
 }
 
@@ -254,15 +326,36 @@ void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
     if(size>BINARY_LIMIT||!uam_dksh_valid(data,size)) {
         progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_INVALID_DATA);return;
     }
-    char path[PATH_SIZE];size_t length;unsigned char rev[20],src[20],header[HEADER_SIZE]={0};
+    char path[PATH_SIZE];
+#if defined(__SWITCH__) || defined(V2H_CACHE_SHARD_TEST)
+    char shard_directory[PATH_SIZE],shard_path[PATH_SIZE];
+#endif
+    size_t length;unsigned char rev[20],src[20],header[HEADER_SIZE]={0};
     if(!cache_key(directory,revision,stage,source,path,&length,rev,src)) {
         progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_INVALID_KEY);return;
     }
+#if defined(__SWITCH__) || defined(V2H_CACHE_SHARD_TEST)
+    const char *filename=strrchr(path,'/');filename=filename?filename+1:path;
+    if(!v2h_cache_shard_path(directory,filename,shard_directory,sizeof(shard_directory),
+        shard_path,sizeof(shard_path))) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_PATH);return;
+    }
+#endif
     progress_phase(UAM_CACHE_STORE_MKDIR);
     if(mkdir(directory,0700)&&errno!=EEXIST) {
         int error=errno;progress_finish(UAM_CACHE_STORE_FAILED,(uint32_t)error);return;
     }
     if(!scan_budget(directory))return;
+#if defined(__SWITCH__) || defined(V2H_CACHE_SHARD_TEST)
+    int shard=v2h_cache_shard_directory_index(strrchr(shard_directory,'/')?
+        strrchr(shard_directory,'/')+1:shard_directory);
+    if(shard<0||!v2h_cache_ensure_shard_directory(shard_directory,
+        (budget.shards&(1U<<shard))!=0)) {
+        progress_finish(UAM_CACHE_STORE_FAILED,UAM_CACHE_STORE_ERROR_PATH);return;
+    }
+    budget.shards|=(uint16_t)(1U<<shard);
+    memcpy(path,shard_path,strlen(shard_path)+1);
+#endif
     progress_phase(UAM_CACHE_STORE_SCAN_STAT);
     struct stat previous;bool exists=!stat(path,&previous)&&S_ISREG(previous.st_mode)&&previous.st_size>=0;
     uint64_t old_size=exists?(uint64_t)previous.st_size:0;
