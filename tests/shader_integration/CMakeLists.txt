@@ -26,6 +26,8 @@ include("${REPO}/cmake/Vita3KUniformShuffle.cmake")
 vita2hos_fix_uniform_shuffle("${REPO}")
 include("${REPO}/cmake/Vita3KVertexLocations.cmake")
 vita2hos_fix_vertex_locations("${REPO}")
+include("${REPO}/cmake/Vita3KFramebufferGamma.cmake")
+vita2hos_add_framebuffer_gamma("${REPO}")
 add_executable(shader_integration main.cpp
     "${REPO}/source/vita3k_shader_recompiler_iface_c.cpp" "${REPO}/source/gxm_uniform_layout.c"
     "${REPO}/source/gxm_texture_usage.c")
@@ -54,4 +56,7 @@ add_test(NAME captured_input_hints COMMAND "${Python3_EXECUTABLE}"
     "${REPO}/external/Vita3K/tools/native-tool/src/shaders/texture_v.gxp")
 add_test(NAME framebuffer_read_translation COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_framebuffer_read.py" "$<TARGET_FILE:shader_integration>"
+    "${REPO}/external/Vita3K/tools/native-tool/src/shaders/clear_f.gxp")
+add_test(NAME framebuffer_gamma_translation COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_framebuffer_gamma.py" "$<TARGET_FILE:shader_integration>"
     "${REPO}/external/Vita3K/tools/native-tool/src/shaders/clear_f.gxp")

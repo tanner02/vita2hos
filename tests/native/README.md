@@ -82,7 +82,7 @@ It contains no game shaders or textures. Privately prepare these exact files in
 | `indices.bin` | Six U16 indices, all less than four |
 | `vertex-uniform.bin` | 208-byte vertex SSBO at binding 0 |
 | `vertex-common.bin` | 36-byte vertex UBO at binding 2 |
-| `fragment-common.bin` | 20-byte fragment UBO at binding 3 |
+| `fragment-common.bin` | 20-byte legacy prefix or 24-byte fragment UBO at binding 3; gamma field at byte offset 20 |
 | `atlas.bin` | 1024×2048 tightly packed R8, repeat, linear, RRR1, texture 0 |
 | `clip.bin` | 2×2 tightly packed R8, clamp to edge, linear, RRR1, texture 15 |
 | `expected.bin` | 960×544 tightly packed RGBA8 reference |
@@ -90,7 +90,13 @@ It contains no game shaders or textures. Privately prepare these exact files in
 Vertex data, indices, uniforms, dimensions, and shader bindings must be checked
 by the fixture preparer. This is a constrained diagnostic, not a general draw
 replayer. It currently checks extents and index bounds, not shader semantics.
-Missing or malformed inputs fail before submission. Only use trusted shaders.
+The fragment-common input must contain exactly 20 or 24 bytes; the loader
+copies the provided size into a zero-initialized 256-byte UBO region and reports
+the loaded size. The 20-byte form preserves compatibility with old captured
+shaders that use only the existing prefix. A shader that reads the appended
+gamma field requires a trusted preparer to provide all 24 bytes and set the
+field at offset 20. Missing or malformed inputs fail before device creation.
+Only use trusted shaders.
 
 Pass 0 draws a constant magenta coverage control with the captured vertex shader.
 Passes 1–4 execute the fragment source at optimization levels 0–3. Each pass

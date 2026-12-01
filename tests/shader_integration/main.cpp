@@ -401,9 +401,9 @@ static GxmUniformLayout check_layout(const SceGxmProgram *program, const std::st
         found_fragment_control = true;
         const auto &type = reflection.get_type(resource.base_type_id);
         const char *members[] = {"back_disabled", "front_disabled", "writing_mask",
-                                 "use_raw_image", "res_multiplier"};
-        require(type.member_types.size() == 5, "fragment control block has unexpected members");
-        for (unsigned i = 0; i < 5; ++i) {
+                                 "use_raw_image", "res_multiplier", "color_surface_gamma"};
+        require(type.member_types.size() == 6, "fragment control block has unexpected members");
+        for (unsigned i = 0; i < 6; ++i) {
             require(reflection.get_member_name(type.self, i) == members[i],
                     "fragment control uniform order disagrees with runtime");
             require(reflection.type_struct_member_offset(type, i) == i * sizeof(float),

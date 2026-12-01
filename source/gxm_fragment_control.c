@@ -1,5 +1,10 @@
 #include "gxm/fragment_control.h"
 
+float gxm_fragment_color_surface_gamma(bool enabled,uint32_t gamma)
+{
+    return enabled && gamma==1U ? 1.0f : 0.0f;
+}
+
 int gxm_fragment_control_set(GxmFragmentControl *control, bool back, SceGxmFragmentProgramMode mode)
 {
     if (!control) return SCE_GXM_ERROR_INVALID_POINTER;

@@ -269,3 +269,17 @@ RGB channel. The native process returned 1 for the regression, cleanup returned
 roundtrip defect, not Vita equivalence or a game-rendering fix. No renderer
 correction was included in this trial. All original payloads and flags and the
 normal runtime were restored and verified afterward.
+
+
+The generic correction appends `color_surface_gamma` at byte 20 of the native
+and translated fragment-control block. The GLSL texture-barrier fetch path
+uses it to decode RGB with the piecewise sRGB transfer before the guest shader
+reads previous color; alpha remains unchanged. Gamma NONE takes the original
+branch and skips the decode. The sRGB render view continues to encode output.
+The pinned Vita3K checkout remains untouched: CMake generates a validated
+uniform-header overlay and translator copy after the existing source patches.
+Six real-translator integration tests and native uniform-layout host checks
+passed. Executing the generated passthrough GLSL on Mesa preserved a 4,096-pixel
+full-range pattern exactly for gamma NONE and BGR; disabling the gamma field
+reproduced a 73-byte maximum error. Native corrected-runtime validation is
+still required before a hardware fix claim.

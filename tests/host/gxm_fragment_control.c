@@ -6,10 +6,17 @@
 
 int main(void)
 {
-    assert(sizeof(GxmFragmentUniform) == 20);
+    assert(sizeof(GxmFragmentUniform) == 24);
     assert(offsetof(GxmFragmentUniform, back_disabled) == 0);
     assert(offsetof(GxmFragmentUniform, front_disabled) == 4);
     assert(offsetof(GxmFragmentUniform, res_multiplier) == 16);
+    assert(offsetof(GxmFragmentUniform, color_surface_gamma) == 20);
+    const uint32_t gamma_modes[]={0,1,2,3,UINT32_MAX};
+    for (unsigned i=0;i<sizeof(gamma_modes)/sizeof(gamma_modes[0]);++i) {
+        assert(gxm_fragment_color_surface_gamma(false,gamma_modes[i])==0.0f);
+        assert(gxm_fragment_color_surface_gamma(true,gamma_modes[i])==
+               (gamma_modes[i]==1 ? 1.0f : 0.0f));
+    }
     for (unsigned config = 0; config < 8; ++config) {
         bool front = config & 1, back = config & 2, two_sided = config & 4;
         GxmFragmentControl control = {0};
@@ -30,6 +37,7 @@ int main(void)
             assert(uniform.back_disabled == (back_colors ? 0 : 1));
         }
         assert(uniform.res_multiplier == 1 && uniform.writing_mask == 0 && uniform.use_raw_image == 0);
+        assert(uniform.color_surface_gamma == 0);
         GxmFragmentControl saved = control;
         assert(gxm_fragment_control_set(&control, false, 123) != 0);
         assert(memcmp(&control, &saved, sizeof(control)) == 0);

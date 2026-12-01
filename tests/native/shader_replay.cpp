@@ -126,8 +126,10 @@ static int run(Resources &r)
     if(vertex.empty() || fragment.empty() || reference.empty())return -1;
     vertex.push_back(0);fragment.push_back(0);
     struct Part {const char *name;unsigned size,offset;};
-    const std::array<Part,5> parts{{{"vertex.bin",224,0},{"indices.bin",12,512},{"vertex-uniform.bin",208,768},{"vertex-common.bin",36,1024},{"fragment-common.bin",20,1280}}};
+    const std::array<Part,5> parts{{{"vertex.bin",224,0},{"indices.bin",12,512},{"vertex-uniform.bin",208,768},{"vertex-common.bin",36,1024},{"fragment-common.bin",0,1280}}};
     std::array<std::vector<char>,5> part_data;for(unsigned i=0;i<parts.size();++i){part_data[i]=input(parts[i].name,parts[i].size);if(part_data[i].empty())return -1;}
+    if(part_data[4].size()!=20 && part_data[4].size()!=24)return -1;
+    if(!report(false,"REPLAY_FRAGMENT_COMMON bytes=%zu gamma_field_offset=20\n",part_data[4].size()))return -1;
     for(unsigned i=0;i<6;++i){uint16_t index;std::memcpy(&index,part_data[1].data()+i*2,2);if(index>=4)return -1;}
     gpu_error.store(false);DkDeviceMaker maker;dkDeviceMakerDefaults(&maker);
     maker.flags=DkDeviceFlags_YAxisPointsDown;maker.cbDebug=debug;r.device=dkDeviceCreate(&maker);if(!r.device)return -1;

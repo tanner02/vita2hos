@@ -1389,8 +1389,11 @@ static void set_vita3k_gxm_uniform_blocks(SceGxmContext *context, float width, f
     dkCmdBufSetViewports(context->cmdbuf, 0, &viewport, 1);
 
     bool color_enabled;
-    const GXMRenderFragUniformBlock frag_unif = gxm_fragment_control_uniform(
+    GXMRenderFragUniformBlock frag_unif = gxm_fragment_control_uniform(
         &context->state.fragment_control, context->state.two_sided_mode, &color_enabled);
+    frag_unif.color_surface_gamma=gxm_fragment_color_surface_gamma(
+        gxm_color_surface_enabled(context->state.color_surface),
+        context->state.color_surface ? context->state.color_surface->gamma : 0U);
 
     dkCmdBufPushConstants(context->cmdbuf,
                           dkMemBlockGetGpuAddr(context->gxm_vert_unif_block_memblock),
@@ -2852,6 +2855,9 @@ static GxmColorCapturePending *capture_draw_state(SceGxmContext *context,const u
     bool color_enabled;
     GXMRenderFragUniformBlock frag=gxm_fragment_control_uniform(&context->state.fragment_control,
         context->state.two_sided_mode,&color_enabled);
+    frag.color_surface_gamma=gxm_fragment_color_surface_gamma(
+        gxm_color_surface_enabled(context->state.color_surface),
+        context->state.color_surface ? context->state.color_surface->gamma : 0U);
     inputs[count++]=(GxmDrawCaptureInput){3,2,sizeof(vert),&vert};
     inputs[count++]=(GxmDrawCaptureInput){4,3,sizeof(frag),&frag};
     for(unsigned i=0;i<32;++i)if((s.used_textures|s.expected_textures)&(1U<<i)) {
