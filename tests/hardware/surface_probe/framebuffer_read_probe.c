@@ -200,6 +200,83 @@ int probe_framebuffer_read(SceGxmContext *context,SceGxmRenderTarget *target,
         }
         hooks->record("PASS framebuffer_mode_");hooks->record(mode_names[m]);hooks->record("\n");
     }
+#ifdef VITA2HOS_FRAMEBUFFER_GAMMA_PROBE
+    /* Owned renderer roundtrip contract only: previous-color passthrough
+     * must preserve the seeded RGBA8 bytes with either attachment mode.
+     * This is not a Vita hardware oracle. */
+    {
+        hooks->record("SCOPE owned renderer gamma/fetch roundtrip contract; not a Vita oracle\n");
+        const SceGxmColorSurfaceGammaMode gamma_modes[2]={
+            SCE_GXM_COLOR_SURFACE_GAMMA_NONE,SCE_GXM_COLOR_SURFACE_GAMMA_BGR};
+        const char *gamma_names[2]={"linear","srgb"};
+        const unsigned inside[4]={40*64+40,48*64+48,56*64+56,36*64+60};
+        const unsigned outside[2]={16*64+8,48*64+16};
+        indices16[0]=0;indices16[1]=1;indices16[2]=2;
+        sceGxmSetCullMode(context,SCE_GXM_CULL_NONE);
+        sceGxmSetFrontPolygonMode(context,SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+        sceGxmSetVertexProgram(context,vertex);
+        sceGxmSetFragmentProgram(context,fragments[0]);
+        for(unsigned pass=0;pass<2;++pass) {
+            SceGxmColorSurface gamma_surface=*surface;
+            CHECK(sceGxmColorSurfaceSetGammaMode(&gamma_surface,gamma_modes[pass]));
+            for(unsigned i=0;i<64*64;++i)pixels[i]=pattern(i);
+            hooks->record("RUN framebuffer_gamma_passthrough_");
+            hooks->record(gamma_names[pass]);hooks->record("\n");
+            hooks->result("framebuffer_gamma_mode",(int)gamma_modes[pass]);
+            CHECK(sceGxmBeginScene(context,0,target,NULL,NULL,NULL,&gamma_surface,NULL));active=1;
+            sceGxmSetViewport(context,32,32,32,-32,0.5f,0.5f);
+            if(pass==0)
+                sceGxmSetRegionClip(context,SCE_GXM_REGION_CLIP_NONE,0,0,63,63);
+            else
+                sceGxmSetRegionClip(context,SCE_GXM_REGION_CLIP_OUTSIDE,32,0,63,63);
+            CHECK(sceGxmSetVertexStream(context,0,positions));
+            CHECK(sceGxmSetVertexStream(context,1,coords));
+            void *uniform;
+            CHECK(sceGxmReserveVertexDefaultUniformBuffer(context,&uniform));
+            CHECK(sceGxmSetUniformDataF(uniform,matrix,0,16,identity));
+            CHECK(sceGxmReserveFragmentDefaultUniformBuffer(context,&uniform));
+            CHECK(sceGxmSetUniformDataF(uniform,clear_color,0,4,secondary_color));
+            CHECK(sceGxmDraw(context,SCE_GXM_PRIMITIVE_TRIANGLES,
+                SCE_GXM_INDEX_FORMAT_U16,indices16,3));
+            CHECK(sceGxmEndScene(context,NULL,NULL));active=0;sceGxmFinish(context);
+            int failed=0;
+            unsigned max_rgb_delta=0,alpha_mismatches=0,outside_mismatches=0;
+            for(unsigned i=0;i<4;++i) {
+                unsigned pixel=inside[i];
+                uint32_t expected=pattern(pixel),actual=pixels[pixel];
+                hooks->result("framebuffer_gamma_inside_pixel",(int)pixel);
+                hooks->result("framebuffer_gamma_actual",(int)actual);
+                hooks->result("framebuffer_gamma_expected",(int)expected);
+                for(unsigned channel=0;channel<4;++channel) {
+                    int delta=(int)((actual>>(channel*8))&255)-
+                              (int)((expected>>(channel*8))&255);
+                    int tolerance=channel==3 ? 0 : 1;
+                    unsigned magnitude=(unsigned)(delta<0 ? -delta : delta);
+                    if(channel<3 && magnitude>max_rgb_delta)max_rgb_delta=magnitude;
+                    if(channel==3 && delta)++alpha_mismatches;
+                    if(delta < -tolerance || delta > tolerance)failed=1;
+                }
+            }
+            for(unsigned i=0;i<2;++i) {
+                unsigned pixel=outside[i];
+                uint32_t expected=pattern(pixel),actual=pixels[pixel];
+                hooks->result("framebuffer_gamma_outside_pixel",(int)pixel);
+                hooks->result("framebuffer_gamma_actual",(int)actual);
+                hooks->result("framebuffer_gamma_expected",(int)expected);
+                if(actual!=expected){failed=1;++outside_mismatches;}
+            }
+            hooks->result("framebuffer_gamma_max_rgb_delta",(int)max_rgb_delta);
+            hooks->result("framebuffer_gamma_alpha_mismatches",(int)alpha_mismatches);
+            hooks->result("framebuffer_gamma_outside_mismatches",(int)outside_mismatches);
+            if(failed) {
+                hooks->record("FAIL framebuffer_gamma_passthrough_");
+                hooks->record(gamma_names[pass]);hooks->record("\n");goto done;
+            }
+            hooks->record("PASS framebuffer_gamma_passthrough_");
+            hooks->record(gamma_names[pass]);hooks->record("\n");
+        }
+    }
+#endif
     ret=0;
 done:
 #define CLEANUP(call) do{int error=(call);if(error){hooks->record("FAIL framebuffer_read_cleanup " #call "\n");hooks->result("error",error);ret=-1;}}while(0)
