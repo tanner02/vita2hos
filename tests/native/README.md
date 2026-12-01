@@ -127,3 +127,58 @@ shader, textures, live buffer lifetime, full scene, or Vita equivalence. Two
 other prepared cases had software references only and were not run on Switch.
 The ordinary runtime and all previous replay files/absences were restored,
 with exact runtime, guest and modules readbacks; closed HOME was observed.
+
+## Configured texture and initial-color replay
+
+The optional replay build also accepts `replay-config.bin` in `native-replay`.
+Only an absent file selects the legacy R8 fixture above. An empty, malformed,
+unsupported, or unreadable config fails instead of falling back. This remains a
+constrained diagnostic: geometry/uniform layouts, two textures, no blending or
+depth, one six-index draw, and the 960x544 attachment are fixed. It is not the
+ordinary runtime or a general game importer.
+
+The config is exactly 80 bytes, little endian:
+
+| Offset | Field |
+| --- | --- |
+| 0 | Eight ASCII bytes `V2HRP001` |
+| 8 | Six u32 values: width=960, height=544, pitch=3840, gamma=0 or 1, texture count=2, reserved=0 |
+| 32, 56 | Each texture: u32 fragment slot, four raw Vita descriptor words, u32 complete source byte count |
+
+Texture slots must differ and be below 16. `texture-0.bin` and `texture-1.bin`
+replace `atlas.bin`/`clip.bin`, and must contain exactly the respective declared
+complete source bytes, at most 128 KiB each. Source size must also agree with
+the production descriptor-derived mip chain. Supported 2D layouts use the
+production layout, packing, swizzle, mip upload, and sampler conversion rules;
+palettes and YUV inputs are rejected. Guest addresses are never dereferenced.
+Unsupported address/filter values fail validation before device creation.
+
+`initial-color.bin` must contain exactly 960x544 raw RGBA8 pixels, top row first
+in the native attachment convention, with no row padding. Each pass copies it
+to the raw UNORM attachment before drawing; no black clear follows. Image
+binding 0 remains raw UNORM. Gamma=1 selects an sRGB render view, preserving
+the runtime's distinction between image loads/copies and render writes.
+Configured copies and staging allocations stay alive through queue completion;
+a timeout retains them until process exit. The legacy fixture still starts
+from transparent black.
+
+All original geometry, shader, uniform, and reference files remain required.
+The report identifies the mode and validated texture state. Its byte counts
+compare against one `expected.bin` for every pass; a constant coverage pass
+therefore needs its own independent interpretation when that file describes
+the fragment output. A nonzero background also makes `visible` unsuitable as
+a coverage count: compare changed pixels against the initial buffer instead.
+A reference must preserve the attachment gamma, sampler state, complete mips,
+and image-coordinate convention. CPU captures do not establish which bytes
+an asynchronous live GPU consumed.
+
+Run `python tests/native/prepare-configured.py --output /private/new-fixture`
+for an entirely owned configured test. It uses fragment slots 7 and 3, nine
+constant-color BC3 sRGB levels, an R8 texture with RRR1 swizzle, and a varying
+initial framebuffer. Pass 0 must be full-frame magenta. Passes 1-4 must match
+`expected.bin` exactly in R/G/A and within one UNORM8 unit in B for sRGB
+conversion rounding. Alternating red mip values check level selection; the
+varying raw initial red/alpha check image reads and render gamma independently.
+It does not test BC3 interpolation, live guest resource lifetime, or Vita
+pixel equivalence. Keep private captures out of source control and restore all
+previous replay paths, flags, and ordinary runtime after observed closure.
