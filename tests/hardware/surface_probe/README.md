@@ -283,3 +283,33 @@ passed. Executing the generated passthrough GLSL on Mesa preserved a 4,096-pixel
 full-range pattern exactly for gamma NONE and BGR; disabling the gamma field
 reproduced a 73-byte maximum error. Native corrected-runtime validation is
 still required before a hardware fix claim.
+
+
+### Corrected native gamma/fetch result
+
+Runtime `8a1aaa2` passed the same owned gamma guest that failed on `d175e6d`.
+The strict report verifier accepted all 18 existing framebuffer cases (72
+samples), both new gamma cases (12 samples), and the ring guards. Native
+process result was zero and closed HOME was observed. Independent downloads
+of all eight paired captures passed correlation checks. In the gamma-1
+half-region draw, the entire varied 64x64 RGBA8 buffer matched the initial
+buffer exactly, replacing the previous covered RGB error of up to 73 with
+zero differences at all 4,096 pixels. The captured 24-byte fragment-control
+blocks also carried the expected gamma float at byte 20 for every pair.
+
+All original guest, module, flag and report paths were restored with exact
+readbacks and the controller detached. The corrected normal `8a1aaa2` runtime
+was retained; closed HOME was observed again. This verifies the owned gamma
+roundtrip correction, not the game's scene, Vita equivalence, or FPS. The
+frontend cache revision changed to
+`9e2b123d9298f6b39ac8f2e392ec5139fd941c96f26125112968cc7b32643e85`;
+the backend revision stayed
+`20b5322c6aa10df17c9580b6f68f24919e8109fad2e28ddbb546b4e0ffc3bce4`.
+The next original-game launch therefore uses a fresh frontend namespace.
+
+The capture decoder accepts the exact old 20-byte or appended 24-byte
+fragment-common payload in both input-sidecar versions. It rejects other sizes
+and truncated/trailing data; it does not truncate or synthesize the gamma field.
+The optional replay fixture likewise accepts either exact size before creating
+a device. Its updated translation unit compiled for ARM32; that compile check
+alone is not a new hardware replay result.
