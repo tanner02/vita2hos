@@ -255,3 +255,17 @@ duplicated, missing, interleaved, malformed, or failed records. Its synthetic
 host tests exercise both allowed one-byte RGB rounding and rejection cases.
 This verifies report contents; executable provenance, observed process exit,
 readback collection, and native execution remain separate requirements.
+
+
+The first complete gamma trial ran the `a2296ed` owned guest on runtime
+`d175e6d`. All preceding framebuffer cases passed. Gamma NONE passthrough
+preserved every reported raw sample. Gamma BGR passthrough failed: covered RGB
+changed by up to 73 byte values, while alpha and outside pixels remained exact.
+A complete paired 64x64 snapshot independently confirmed the varying initial
+pattern and unchanged left half; the 2,048 covered right-half pixels matched
+raw UNORM loads followed by sRGB render encoding within one byte for every
+RGB channel. The native process returned 1 for the regression, cleanup returned
+0, and closed HOME was observed. This establishes an owned backend gamma/fetch
+roundtrip defect, not Vita equivalence or a game-rendering fix. No renderer
+correction was included in this trial. All original payloads and flags and the
+normal runtime were restored and verified afterward.

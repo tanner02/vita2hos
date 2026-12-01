@@ -175,3 +175,19 @@ corrupt trailing bytes; it stopped during that first passthrough case. The
 reason for interruption is unknown. Equal before/after passthrough values do
 not distinguish phase ordering, so this remains a partial observation and the
 changed-output paired regression must be rerun before live-game conclusions.
+
+
+A fresh `d175e6d` retry with the owned gamma guest completed all 16 original
+framebuffer-read cases and both refused polygon-mode checks before reaching
+the new gamma regression. Eight complete pairs were downloaded and strictly
+decoded. Independent full-buffer checks for the passthrough and U16/U32
+six-index draws confirmed 4,096 initial `0x100c0804` pixels before each draw;
+the two changed-output draws had `0x40302010` at all 4,096 pixels afterward.
+Those changed draws distinguish before/after command placement and show that
+the post snapshot includes both primitives. Four additional partial captures
+changed 1,128 pixels, and the gamma half-region capture changed 2,048.
+This verifies the owned queued snapshots, not live guest GPU input identity.
+The run then failed the intended gamma roundtrip regression, exited with
+process result 1 and cleanup result 0, and returned to observed closed HOME.
+All original payloads, flags and reports and the normal runtime were restored
+with exact guest/runtime/modules downloads; the controller was detached.
