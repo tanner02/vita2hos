@@ -73,4 +73,37 @@ for candidate in [build([(5, 4, 87408, bytes(65536))], version=2),
         pass
     else:
         raise AssertionError('Invalid versioned prefix accepted')
+
+# The runtime common fragment block grew from 20 to 24 bytes. Both supported
+# sidecar versions preserve all bytes verbatim, including the float at offset
+# 20; the legacy 20-byte form remains valid.
+legacy_common = bytes(range(20))
+metadata, payloads = decoder.decode_inputs(
+    build([(4, 3, 20, legacy_common)], version=1), state)
+assert metadata[0]['size'] == 20 and payloads == [legacy_common]
+for version in (1, 2):
+    common24 = bytes(range(24))
+    metadata, payloads = decoder.decode_inputs(
+        build([(4, 3, 24, common24)], version=version), state)
+    assert metadata[0]['size'] == 24 and metadata[0]['saved'] == 24
+    assert payloads == [common24] and payloads[0][20:24] == common24[20:24]
+
+for version in (1, 2):
+    for full in (0, 19, 21, 23, 25, 32):
+        candidate = build([(4, 3, full, bytes(full))], version=version)
+        try:
+            decoder.decode_inputs(candidate, state)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'Unsupported fragment common size accepted: {full}')
+    truncated24 = build([(4, 3, 24, bytes(23))], version=version)
+    trailing24 = build([(4, 3, 24, bytes(24))], version=version) + b'x'
+    for candidate in (truncated24, trailing24):
+        try:
+            decoder.decode_inputs(candidate, state)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Truncated or trailing fragment common payload accepted')
 print('PASS legacy/V2 prefixes, U16/U32 requests, correlation and malformed sidecars')

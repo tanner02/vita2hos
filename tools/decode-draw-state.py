@@ -95,7 +95,7 @@ def decode_inputs(raw, state):
                 raise ValueError("Index payload disagrees with draw request")
         if kind == 3 and full != 36:
             raise ValueError("Unexpected vertex common-uniform layout")
-        if kind == 4 and full != 20:
+        if kind == 4 and full not in (20, 24):
             raise ValueError("Unexpected fragment common-uniform layout")
         if kind == 5:
             texture = next((t for t in state.get('textures', []) if t['slot'] == unit), None)
