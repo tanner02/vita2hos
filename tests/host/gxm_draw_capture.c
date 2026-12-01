@@ -34,9 +34,16 @@ static size_t capture_fwrite(const void *p,size_t s,size_t n,FILE *f){return fai
 static GxmDrawCaptureState state;
 static const uint32_t call[5]={4,0,6,1,0x42};
 static unsigned char vertex[70000],fragment[16];
+static unsigned char texture[131073];
 static void emit(void){gxm_draw_capture_record(&state,call,vertex,state.vertex_layout.size,fragment,16);}
 static void path_for(char *path,size_t size,unsigned index)
 {assert(snprintf(path,size,"%s/0000123456789abc-%04u.draw",directory,index)>0);}
+static void assert_empty_directory(void)
+{
+    DIR *dir=opendir(directory);assert(dir);struct dirent *entry;
+    while((entry=readdir(dir)))assert(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."));
+    assert(!closedir(dir));
+}
 static void flag(void){FILE *f=fopen(flag_path,"wb");assert(f && fputs("1\n",f)>=0 && !fclose(f));}
 static void *concurrent(void *unused){(void)unused;emit();return NULL;}
 int main(int argc,char **argv)
@@ -61,35 +68,61 @@ int main(int argc,char **argv)
             for(unsigned i=0;i<3;++i){state.context=i+1;emit();}
             assert(attempted==2); /* Byte budget reached before record-count cap. */
         } else if(!strcmp(mode,"inputs")) {
-            GxmDrawCaptureInput inputs[]={{1,3,sizeof(vertex),vertex},{2,0,16,fragment},{5,15,16,fragment}};
+            GxmDrawCaptureInput inputs[]={{1,3,sizeof(vertex),vertex},{2,0,16,fragment},{5,15,87408,texture}};
             gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,NULL,1);assert(!attempted);
             inputs[0].data=NULL;
             gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,2);assert(!attempted);
             inputs[0].data=vertex;
             gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,3);
-            assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+48+65536+32);
+            assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+48+65536+16+87408);
             memset(vertex,0xff,sizeof(vertex));
             char path[768];assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0000.inputs",directory)>0);
             FILE *f=fopen(path,"rb");assert(f);unsigned char h[40];
-            assert(fread(h,1,sizeof(h),f)==sizeof(h) && !memcmp(h,"V2GXI001",8));
+            assert(fread(h,1,sizeof(h),f)==sizeof(h) && !memcmp(h,"V2GXI002",8));
             assert(h[20]==3 && h[24]==1 && h[28]==3);
             assert(h[32]==0x70 && h[33]==0x11 && h[34]==1); /* full 70000 */
             assert(h[36]==0 && h[37]==0 && h[38]==1); /* stored 65536 */
             for(unsigned i=0;i<65536;++i)assert(fgetc(f)==0x31);
             assert(fread(h,1,16,f)==16 && h[0]==2 && h[8]==16 && h[12]==16);
             for(unsigned i=0;i<16;++i)assert(fgetc(f)==0x72);
-            assert(fread(h,1,16,f)==16 && h[0]==5 && h[4]==15 && h[8]==16 && h[12]==16);
-            for(unsigned i=0;i<16;++i)assert(fgetc(f)==0x72);
+            assert(fread(h,1,16,f)==16 && h[0]==5 && h[4]==15 && h[8]==0x70 && h[9]==0x55 && h[10]==1 && h[12]==0x70 && h[13]==0x55 && h[14]==1);
+            for(unsigned i=0;i<87408;++i)assert(fgetc(f)==0);
+            assert(fgetc(f)==EOF && !fclose(f));
+            state.context++;
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,inputs,3);
+            assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+48+65536+16+87408);
+        } else if(!strcmp(mode,"texture-cap")) {
+            memset(texture,0x55,sizeof(texture));
+            GxmDrawCaptureInput input={5,4,sizeof(texture),texture};
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,&input,1);
+            assert(attempted==1 && charged_bytes==60+GXM_DRAW_CAPTURE_METADATA_SIZE+32+24+16+131072);
+            char path[768];assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0000.inputs",directory)>0);
+            FILE *f=fopen(path,"rb");assert(f);unsigned char h[40];
+            assert(fread(h,1,40,f)==40 && !memcmp(h,"V2GXI002",8));
+            assert(h[24]==5 && h[28]==4 && h[32]==1 && h[33]==0 && h[34]==2 && h[35]==0);
+            assert(h[36]==0 && h[37]==0 && h[38]==2 && h[39]==0);
+            for(unsigned i=0;i<131072;++i)assert(fgetc(f)==0x55);
             assert(fgetc(f)==EOF && !fclose(f));
         } else if(!strcmp(mode,"collision")) {
             assert(!mkdir(directory,0700));char path[768];path_for(path,sizeof(path),0);
             FILE *f=fopen(path,"wb");assert(f && fputs("sentinel",f)>=0 && !fclose(f));emit();
             char text[9]={0};f=fopen(path,"rb");assert(f && fread(text,1,8,f)==8 && !strcmp(text,"sentinel") && !fclose(f));
             state.context++;emit();assert(attempted==2);
+        } else if(!strcmp(mode,"input-collision")) {
+            assert(!mkdir(directory,0700));
+            char path[768];assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0000.inputs",directory)>0);
+            FILE *f=fopen(path,"wb");assert(f && fputs("sentinel",f)>=0 && !fclose(f));
+            GxmDrawCaptureInput input={5,4,16,fragment};
+            gxm_draw_capture_record_inputs(&state,call,vertex,16,fragment,16,&input,1);
+            path_for(path,sizeof(path),0);assert(access(path,F_OK)==-1);
+            assert(snprintf(path,sizeof(path),"%s/0000123456789abc-0000.inputs",directory)>0);
+            char text[9]={0};f=fopen(path,"rb");assert(f && fread(text,1,8,f)==8 && !strcmp(text,"sentinel") && !fclose(f));
+            assert(attempted==1 && logged==1);
         } else if(!strcmp(mode,"stream-fail") || !strcmp(mode,"write-fail")) {
             fail_stream=!strcmp(mode,"stream-fail");fail_write=!fail_stream;
             for(unsigned i=0;i<4;++i){state.context=i;emit();}
             assert(attempted==3 && logged==3 && fcntl(opened_fd,F_GETFD)==-1 && errno==EBADF);
+            assert_empty_directory();
         } else if(!strcmp(mode,"concurrent")) {
             pthread_t threads[8];for(unsigned i=0;i<8;++i)assert(!pthread_create(&threads[i],NULL,concurrent,NULL));
             for(unsigned i=0;i<8;++i)assert(!pthread_join(threads[i],NULL));

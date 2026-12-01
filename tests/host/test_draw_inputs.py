@@ -10,8 +10,9 @@ state = dict(epoch='0000000012345678', index=7, streams=[{}],
              call=dict(index_format=0, index_count=3))
 
 
-def build(entries, epoch=0x12345678, index=7):
-    return struct.pack('<8sQII', b'V2GXI001', epoch, index, len(entries)) + b''.join(
+def build(entries, epoch=0x12345678, index=7, version=1):
+    magic = {1: b'V2GXI001', 2: b'V2GXI002'}.get(version, b'BADMAGIC')
+    return struct.pack('<8sQII', magic, epoch, index, len(entries)) + b''.join(
         struct.pack('<4I', kind, unit, full, len(data)) + data for kind, unit, full, data in entries)
 
 
@@ -46,4 +47,30 @@ for candidate in [build([(5, 14, 2097152, bytes(65536))]),
         pass
     else:
         raise AssertionError('Invalid texture descriptor correlation accepted')
-print('PASS input prefixes, U16/U32 requests, correlation and 12 malformed sidecars')
+
+# V2 increases only texture prefixes; legacy V1 keeps the original 64 KiB cap.
+state['textures'] = [dict(slot=4, layout=[0, 63, 2, 3, 4, 5, 256, 256, 87408, 9])]
+metadata, payloads = decoder.decode_inputs(
+    build([(5, 4, 87408, bytes(87408))], version=2), state)
+assert metadata[0]['sidecar_version'] == 2 and metadata[0]['saved'] == 87408
+for full, stored, truncated in [(131072, 131072, False), (131073, 131072, True)]:
+    state['textures'][0]['layout'][8] = full
+    metadata, payloads = decoder.decode_inputs(
+        build([(5, 4, full, bytes(stored))], version=2), state)
+    assert metadata[0]['saved'] == stored and metadata[0]['truncated'] is truncated
+metadata, payloads = decoder.decode_inputs(
+    build([(1, 0, 70000, b'v' * 65536), (5, 4, 131073, b't' * 131072)], version=2), state)
+assert metadata[0]['saved'] == 65536 and metadata[0]['truncated']
+assert metadata[1]['saved'] == 131072 and metadata[1]['truncated']
+state['textures'][0]['layout'][8] = 87408
+for candidate in [build([(5, 4, 87408, bytes(65536))], version=2),
+                  build([(1, 0, 70000, b'v' * 65537)], version=2),
+                  build([(5, 4, 131073, bytes(131073))], version=2),
+                  build([(5, 4, 87408, bytes(87408))], version=3)]:
+    try:
+        decoder.decode_inputs(candidate, state)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Invalid versioned prefix accepted')
+print('PASS legacy/V2 prefixes, U16/U32 requests, correlation and malformed sidecars')

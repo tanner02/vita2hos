@@ -7,7 +7,8 @@ when the corresponding GXP inputs are also needed.
 `GXM_DRAW_STATE_CAPTURE` logs name `<epoch>-<index>.draw` files under
 `/vita2hos/draw-state-capture/`. Each process allows 128 attempts and 32 MiB.
 Exclusive creation prevents overwriting earlier captures. Failed writes consume
-quota and their key is deduplicated too; partial files remain for inspection.
+quota and their key is deduplicated too; files created by an incomplete write
+are removed, while pre-existing exclusive-create collisions are preserved.
 Deduplication includes program identities, descriptors, blend/viewport/stream
 and scissor state and uniform layouts. It intentionally excludes uniform
 values and draw counts, so later values for the same pipeline are not captured.
@@ -32,8 +33,16 @@ Decode with `python tools/decode-draw-state.py INPUT.draw --output NEW_DIRECTORY
 It writes `state.json` and two exact uniform prefix files. The decoder validates
 the versioned carrier, bounded sizes, identity encoding and layout spans, and
 never overwrites an existing output directory. Retain raw records and digests.
-No GPU execution, texture pixels, vertex/index payloads, renderer-common uniform
-blocks, or GPU-state readback are captured. Successful decoding does not prove
+The correlated `.inputs` sidecar is versioned independently from `.draw`:
+`V2GXI001` records remain readable with their 64 KiB per-input cap, while new
+`V2GXI002` records allow up to 128 KiB for raw texture sources and retain the
+64 KiB cap for every other input kind. Actual stored bytes count against the
+same 32 MiB process quota. This can capture some complete small mip chains;
+larger textures remain explicitly truncated.
+
+No GPU execution, pre-draw framebuffer contents, GPU-consumed vertex/index
+payloads, or GPU-state readback are captured. Common renderer uniforms in the
+sidecar are reconstructed from CPU state. Successful decoding does not prove
 Vita equivalence, shader correctness, draw completion or a rendering fix.
 
 This hook changes the conservatively hashed renderer source, so a new derived

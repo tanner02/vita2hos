@@ -26,6 +26,7 @@
 #define GXM_DRAW_CAPTURE_BYTES (32U*1024U*1024U)
 #endif
 #define PREFIX_LIMIT 65536U
+#define TEXTURE_PREFIX_LIMIT (128U*1024U)
 static Mutex capture_lock;
 static atomic_uint configured;
 static uint64_t epoch;
@@ -43,6 +44,10 @@ static void words(Encoder *out,const uint32_t *data,size_t count)
     for(size_t i=0;i<count;++i) {
         uint32_t n=data[i];unsigned char bytes[4]={n,n>>8,n>>16,n>>24};put(out,bytes,4);
     }
+}
+static uint32_t input_prefix_limit(uint32_t kind)
+{
+    return kind==5?TEXTURE_PREFIX_LIMIT:PREFIX_LIMIT;
 }
 static bool encode(const GxmDrawCaptureState *s,unsigned char output[GXM_DRAW_CAPTURE_METADATA_SIZE])
 {
@@ -94,7 +99,8 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
     size_t input_cost=input_count?24U:0;
     for(unsigned i=0;i<input_count;++i) {
         if(!inputs[i].kind || inputs[i].kind>5 || (inputs[i].size && !inputs[i].data))return;
-        input_cost+=16U+(inputs[i].size>PREFIX_LIMIT?PREFIX_LIMIT:inputs[i].size);
+        uint32_t limit=input_prefix_limit(inputs[i].kind);
+        input_cost+=16U+(inputs[i].size>limit?limit:inputs[i].size);
     }
     uint32_t vs=vertex_size>PREFIX_LIMIT?PREFIX_LIMIT:vertex_size;
     uint32_t fs=fragment_size>PREFIX_LIMIT?PREFIX_LIMIT:fragment_size;
@@ -114,10 +120,11 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
     uint32_t ticks[2]={(uint32_t)epoch,(uint32_t)(epoch>>32)};words(&out,ticks,2);
     uint32_t fields[6]={index,sizeof(metadata),vertex_size,fragment_size,vs,fs};words(&out,fields,6);words(&out,call,5);
     char path[768];int n=snprintf(path,sizeof(path),"%s/%016" PRIx64 "-%04u.draw",GXM_DRAW_CAPTURE_DIRECTORY,epoch,index);
-    bool okay=false;
+    bool okay=false,draw_created=false,input_created=false;
     if(n>0 && (size_t)n<sizeof(path) && (!mkdir(GXM_DRAW_CAPTURE_DIRECTORY,0700) || errno==EEXIST)) {
         int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600);
         if(fd>=0) {
+            draw_created=true;
             FILE *file=fdopen(fd,"wb");
             if(file) {
                 okay=fwrite(header,1,sizeof(header),file)==sizeof(header) &&
@@ -131,15 +138,17 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
         n=snprintf(path,sizeof(path),"%s/%016" PRIx64 "-%04u.inputs",GXM_DRAW_CAPTURE_DIRECTORY,epoch,index);
         okay=n>0 && (size_t)n<sizeof(path);
         int fd=okay?open(path,O_WRONLY|O_CREAT|O_EXCL,0600):-1;
+        if(fd>=0)input_created=true;
         okay=false;
         if(fd>=0) {
             FILE *file=fdopen(fd,"wb");
             if(file) {
-                unsigned char h[24];Encoder e={h,sizeof(h),0,true};put(&e,"V2GXI001",8);
+                unsigned char h[24];Encoder e={h,sizeof(h),0,true};put(&e,"V2GXI002",8);
                 words(&e,ticks,2);uint32_t fields[]={index,input_count};words(&e,fields,2);
                 okay=fwrite(h,1,sizeof(h),file)==sizeof(h);
                 for(unsigned i=0;okay && i<input_count;++i) {
-                    uint32_t stored=(inputs[i].size>PREFIX_LIMIT?PREFIX_LIMIT:inputs[i].size);
+                    uint32_t limit=input_prefix_limit(inputs[i].kind);
+                    uint32_t stored=(inputs[i].size>limit?limit:inputs[i].size);
                     unsigned char descriptor[16];Encoder d={descriptor,sizeof(descriptor),0,true};
                     uint32_t fields[]={inputs[i].kind,inputs[i].unit,inputs[i].size,stored};words(&d,fields,4);
                     okay=fwrite(descriptor,1,sizeof(descriptor),file)==sizeof(descriptor) &&
@@ -147,6 +156,13 @@ void gxm_draw_capture_record_inputs(const GxmDrawCaptureState *state,const uint3
                 }
                 if(fclose(file))okay=false;
             } else close(fd);
+        }
+    }
+    if(!okay) {
+        if(input_created)unlink(path);
+        if(draw_created) {
+            n=snprintf(path,sizeof(path),"%s/%016" PRIx64 "-%04u.draw",GXM_DRAW_CAPTURE_DIRECTORY,epoch,index);
+            if(n>0 && (size_t)n<sizeof(path))unlink(path);
         }
     }
     mutexUnlock(&capture_lock);

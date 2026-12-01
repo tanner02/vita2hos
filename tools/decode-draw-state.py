@@ -7,17 +7,22 @@ from pathlib import Path
 import re
 import struct
 
-METADATA_SIZE, PREFIX_LIMIT = 2600, 65536
+METADATA_SIZE, PREFIX_LIMIT, TEXTURE_PREFIX_LIMIT = 2600, 65536, 131072
 MAX_SIZE = 60 + METADATA_SIZE + 2 * PREFIX_LIMIT
-MAX_INPUT_SIZE = 24 + 51 * (16 + PREFIX_LIMIT)
+MAX_INPUT_SIZE = 24 + 51 * 16 + 32 * TEXTURE_PREFIX_LIMIT + 19 * PREFIX_LIMIT
 
 
 def decode_inputs(raw, state):
     if not 24 <= len(raw) <= MAX_INPUT_SIZE:
         raise ValueError("Invalid input sidecar size")
     magic, epoch, index, count = struct.unpack_from('<8sQII', raw)
-    if magic != b'V2GXI001' or not 1 <= count <= 51 or index >= 128:
+    if magic not in (b'V2GXI001', b'V2GXI002') or not 1 <= count <= 51 or index >= 128:
         raise ValueError("Invalid input sidecar header")
+    version = 1 if magic == b'V2GXI001' else 2
+    max_size = 24 + count * 16 + (min(count, 32) * TEXTURE_PREFIX_LIMIT if version == 2 else 0) + \
+        (count - (min(count, 32) if version == 2 else 0)) * PREFIX_LIMIT
+    if len(raw) > max_size:
+        raise ValueError("Input sidecar exceeds versioned size bound")
     if f'{epoch:016x}' != state['epoch'] or index != state['index']:
         raise ValueError("Input sidecar belongs to another draw")
     cursor, entries, payloads, seen = 24, [], [], set()
@@ -31,7 +36,8 @@ def decode_inputs(raw, state):
             raise ValueError("Invalid or repeated input kind/unit")
         if (kind == 1 and unit >= len(state['streams'])) or (kind == 2 and unit != 0) or (kind in (3, 4) and unit != kind - 1):
             raise ValueError("Invalid input unit")
-        if stored != min(full, PREFIX_LIMIT) or cursor + stored > len(raw):
+        limit = TEXTURE_PREFIX_LIMIT if version == 2 and kind == 5 else PREFIX_LIMIT
+        if stored != min(full, limit) or cursor + stored > len(raw):
             raise ValueError("Incomplete or inconsistent input prefix")
         if kind == 2:
             call = state['call']
@@ -50,6 +56,7 @@ def decode_inputs(raw, state):
         cursor += stored
         seen.add((kind, unit))
         entries.append(dict(kind=names[kind], unit=unit, size=full, saved=stored,
+                            sidecar_version=version,
                             truncated=stored < full, sha256=hashlib.sha256(data).hexdigest()))
         payloads.append(data)
     if cursor != len(raw):
@@ -127,7 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("record", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--inputs", type=Path, help="Correlated V2GXI001 input sidecar")
+    parser.add_argument("--inputs", type=Path, help="Correlated versioned V2GXI001/V2GXI002 input sidecar")
     args = parser.parse_args()
     with args.record.open("rb") as source:
         metadata, vertex, fragment = decode(source.read(MAX_SIZE + 1))
