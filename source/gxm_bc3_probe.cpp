@@ -171,7 +171,7 @@ static bool prepare_image(Resources &r,unsigned pass,const GxmTextureLayout &lay
         stage_bytes+kGuard,layout.size);
     if(packed||dkMemBlockFlushCpuCache(r.staging[pass],0,stage_size)!=DkResult_Success)return false;
 
-    DkCmdBufClear(r.commands);dkCmdBufAddMemory(r.commands,r.command_memory,0,65536);
+    dkCmdBufClear(r.commands);dkCmdBufAddMemory(r.commands,r.command_memory,0,65536);
     DkImageRect image_rect={0,0,0,V2H_BC3_PROBE_WIDTH,V2H_BC3_PROBE_HEIGHT,1};
     DkCopyBuf input_buffer={dkMemBlockGetGpuAddr(r.staging[pass])+kGuard,layout.pitch,layout.size};
     dkCmdBufBarrier(r.commands,DkBarrier_Full,DkInvalidateFlags_L2Cache);
