@@ -70,3 +70,8 @@ build_release/
 # VSCode
 .vscode/
 tools/__pycache__/
+
+# Local development artifacts
+__pycache__/
+*.py[cod]
+/work/

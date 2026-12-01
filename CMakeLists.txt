@@ -49,8 +49,6 @@ add_library(vita_mspace STATIC external/dlmalloc/dlmalloc.cc)
 target_compile_definitions(vita_mspace PRIVATE ONLY_MSPACES=1 USE_LOCKS=0
     HAVE_MMAP=0 HAVE_MORECORE=0 NO_MALLOC_STATS=1)
 
-option(VITA2HOS_SHADER_REPLAY_PROBE "Replace optional math probe with fixed-layout private shader replay" OFF)
-option(VITA2HOS_CACHE_STORE_TIMING "Emit bounded per-store phase timing records to netlog" OFF)
 add_executable(vita2hos
     source/savedata_identity.c
     source/savedata_mount.c
@@ -58,7 +56,6 @@ add_executable(vita2hos
     source/vita_sha1.c
     source/uam_shader_cache.c
     source/cache_stream.c
-    source/cache_stream_probe.c
     source/trophy_archive.c
     source/guest_tls.c
     source/guest_cleanup.c
@@ -104,11 +101,8 @@ add_executable(vita2hos
     source/gxm_texture_cache.c
     source/codec_pool.c
     source/gxm_shader_identity.c
-    source/gxm_shader_input_capture.c
-    source/gxm_draw_capture.c
     source/gxm_compiled_cache.c
     source/gxm_cache_async.c
-    source/gxm_cache_async_probe.c
     source/deko_utils.c
     source/load.c
     source/load_bind.c
@@ -166,12 +160,8 @@ add_executable(vita2hos
     source/load_image.c
     source/load_retry.c
     source/load_preflight.c
-    source/host_control.c
-    source/native_thread_context.c
-    source/native_context_svc.s
+    source/native_thread_affinity.S
     source/native_fpscr.S
-    source/thread_probe.c
-    source/thread_probe_request.c
     source/load_layout.c
     source/load_format.c
     source/load_relocate.c
@@ -182,8 +172,6 @@ add_executable(vita2hos
     source/module.c
     source/netlog.c
     source/uam_compiler_iface_c.cpp
-    source/uam_output_probe.cpp
-    $<IF:$<BOOL:${VITA2HOS_SHADER_REPLAY_PROBE}>,tests/native/shader_replay.cpp,source/gxm_shader_math_probe.cpp>
     source/util.c
     source/vita3k_shader_recompiler_iface_c.cpp
     source/modules/SceCtrl.c
@@ -210,10 +198,6 @@ target_include_directories(vita2hos PRIVATE
     ${NX_ROOT}/include/uam/mesa-imported
 )
 
-if(NOT VITA2HOS_SHADER_REPLAY_PROBE)
-    target_sources(vita2hos PRIVATE source/gxm_bc3_probe.cpp)
-endif()
-
 # Only the GXM import adapters use the VFP variant PCS. Internal calls and
 # libnx/deko3d keep the existing base PCS; softfp allows the adapter instructions.
 set_source_files_properties(source/gxm_vfp.c PROPERTIES
@@ -231,28 +215,18 @@ set_source_files_properties(source/gxm_texture_layout.c PROPERTIES
 # in this object, as for the conversion helpers above.
 set_source_files_properties(source/gxm_texture_cache.c PROPERTIES
     COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
-# The optional native fixture saves/restores FPSCR; retain the core-register
-# argument ABI while enabling its explicit VFP register instructions.
-set_source_files_properties(source/gxm_shader_math_probe.cpp source/gxm_bc3_probe.cpp tests/native/shader_replay.cpp PROPERTIES
-    COMPILE_OPTIONS "-mfpu=neon;-mfloat-abi=softfp")
-
 # Specialize only the two owned cache writers' stream creation. The adapter
 # changes stdio buffering, not serialization, validation or shader generation.
 # Keep those implementation inputs and both binary compatibility keys intact.
 set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
     PROPERTY COMPILE_DEFINITIONS fdopen=v2h_cache_fdopen)
-if(VITA2HOS_CACHE_STORE_TIMING)
-    set_property(SOURCE source/uam_shader_cache.c source/gxm_compiled_cache.c APPEND
-        PROPERTY COMPILE_DEFINITIONS VITA2HOS_CACHE_STORE_TIMING=1)
-endif()
 # Storage scheduling only: keep compiler output and the validated atomic disk
 # format unchanged, using the existing bounded background cache worker.
 set_property(SOURCE source/uam_compiler_iface_c.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     uam_cache_load=v2h_uam_cache_load uam_cache_store=v2h_uam_cache_store)
 set_property(SOURCE source/modules/SceGxm.c APPEND PROPERTY COMPILE_DEFINITIONS
     gxm_compiled_cache_load=v2h_gxp_cache_load
-    gxm_compiled_cache_store=v2h_gxp_cache_store
-    gxm_shader_identity=v2h_shader_input_identity)
+    gxm_compiled_cache_store=v2h_gxp_cache_store)
 
 target_compile_options(vita2hos PRIVATE
     -Wextra

@@ -43,5 +43,4 @@ does not modify SDK metadata.
 rows, progress row, and final count. The verifier rejects missing, reordered,
 extra, malformed or FAIL rows. Fresh execution and native process exit0 require
 separate evidence; a passing report alone proves neither. The builder does not execute the fixture. A separate Switch run on runtime
-`9f97e7f` passed all 47 checks and exited natively with status0; see
-`docs/net-control.md`. No Vita execution has been performed.
+`9f97e7f` passed all 47 checks and exited natively with status0. No Vita execution has been performed.

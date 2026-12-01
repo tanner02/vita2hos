@@ -14,8 +14,6 @@ void media_probe_focus_current_thread(void);
 bool media_probe_claim_kernel_event(void);
 /* Separate first-four sleep budget on metadata-focused native threads. */
 bool media_probe_claim_delay_event(void);
-/* Optional native observer. Invoked once per focused thread/epoch, unlocked. */
-void media_probe_set_focus_callback(void (*callback)(void));
 #ifdef __cplusplus
 }
 #endif

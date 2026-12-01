@@ -38,12 +38,6 @@ static void *writer(void *opaque)
     return NULL;
 }
 static pthread_barrier_t focus_gate;
-static atomic_uint callback_count;
-static void focus_callback_mock(void)
-{
-    assert(mutexTryLock(&media_probe_lock));mutexUnlock(&media_probe_lock);
-    atomic_fetch_add(&callback_count,1);
-}
 static void *focus_worker(void *unused)
 {
     (void)unused;assert(!media_probe_claim_kernel_event());assert(!media_probe_claim_delay_event());
@@ -57,7 +51,6 @@ static void *focus_worker(void *unused)
 }
 static void focus_tests(void)
 {
-    media_probe_set_focus_callback(focus_callback_mock);
     assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
     for(unsigned i=0;i<4;++i)assert(media_probe_claim_delay_event());
     assert(!media_probe_claim_delay_event());
@@ -65,7 +58,6 @@ static void focus_tests(void)
     assert(!media_probe_claim_kernel_event());media_probe_focus_current_thread();
     assert(!media_probe_claim_kernel_event()); /* repeated queries do not reset the budget */
     assert(!media_probe_claim_delay_event());
-    assert(atomic_load(&callback_count)==1);
     assert(!pthread_barrier_init(&focus_gate,NULL,2));pthread_t thread;
     assert(!pthread_create(&thread,NULL,focus_worker,NULL));
     (void)pthread_barrier_wait(&focus_gate);media_probe_finish();
@@ -74,7 +66,6 @@ static void focus_tests(void)
     assert(!pthread_join(thread,NULL) && !pthread_barrier_destroy(&focus_gate));
     media_probe_focus_current_thread();assert(media_probe_claim_kernel_event());
     assert(media_probe_claim_delay_event());
-    assert(atomic_load(&callback_count)==3);media_probe_set_focus_callback(NULL);
 }
 static void normal_module_cycle(void)
 {

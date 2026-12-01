@@ -13,23 +13,6 @@
 #include "cache_directory_scan.h"
 #include "cache_file_layout.h"
 #include "cache_file_rename.h"
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-#ifndef V2H_CACHE_STORE_TIMING_STORE
-#define V2H_CACHE_STORE_TIMING_STORE "uam"
-#endif
-#ifndef V2H_CACHE_STORE_TIMING_NOW_NS
-#define V2H_CACHE_STORE_TIMING_NOW_NS() armTicksToNs(armGetSystemTick())
-#endif
-#ifndef V2H_CACHE_STORE_TIMING_EMIT
-#ifdef __SWITCH__
-#include "netlog.h"
-#define V2H_CACHE_STORE_TIMING_EMIT(record,size) ((void)netlog_write((record),(size)))
-#else
-#define V2H_CACHE_STORE_TIMING_EMIT(record,size) ((void)(record),(void)(size))
-#endif
-#endif
-#include "cache_store_timing.h"
-#endif
 
 #ifndef UAM_CACHE_MAX_BYTES
 #define UAM_CACHE_MAX_BYTES (128U*1024U*1024U)
@@ -52,18 +35,12 @@ static atomic_uint store_error = ATOMIC_VAR_INIT(UAM_CACHE_STORE_ERROR_NONE);
 
 static void progress_phase(uint32_t phase)
 {
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-    v2h_cache_store_timing_phase(phase);
-#endif
     atomic_store_explicit(&store_phase,phase,memory_order_relaxed);
 }
 static void progress_finish(uint32_t phase,uint32_t error)
 {
     atomic_store_explicit(&store_error,error,memory_order_relaxed);
     progress_phase(phase);
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-    v2h_cache_store_timing_finish(error);
-#endif
 }
 static void progress_increment(atomic_uint *counter)
 {
@@ -316,9 +293,6 @@ static bool scan_budget(const char *directory)
 void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
     const char *source,const void *data,uint32_t size)
 {
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-    v2h_cache_store_timing_begin();
-#endif
     progress_phase(UAM_CACHE_STORE_VALIDATE);
     atomic_store_explicit(&store_scan_entries,0,memory_order_relaxed);
     atomic_store_explicit(&store_owned_entries,0,memory_order_relaxed);
@@ -394,9 +368,6 @@ void uam_cache_store(const char *directory,const char *revision,uint32_t stage,
             int rename_error=errno;
             /* Some SD filesystem backends cannot replace an existing name. */
             if(rename_error==EEXIST&&exists) {
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-                v2h_cache_store_timing_note_rename_eexist();
-#endif
                 if(!unlink(path)) {
                     budget.bytes=retained;if(budget.entries)budget.entries--;exists=false;
                     if(uam_cache_rename_known_file_retry(temporary,path)) {ok=false;error=errno?(uint32_t)errno:UAM_CACHE_STORE_ERROR_RENAME;}

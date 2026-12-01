@@ -55,5 +55,5 @@ uses one synthetic good report and eleven corrupt variants. Synthetic tests
 do not constitute hardware execution.
 
 A separate Switch run on runtime `7cc7a55` passed all 32 ordered checks and
-returned native exit status0; see `docs/netcheck-dialog.md`. Vita execution
+returned native exit status0. Vita execution
 and full interactive backend conformance remain unverified.

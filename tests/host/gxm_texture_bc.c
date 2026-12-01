@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include "../../source/gxm_texture.c"
 #include "../../source/gxm_texture_layout.c"
-#include "gxm/bc3_probe_oracle.h"
+#include "bc3_oracle.h"
 
 static void check_bc3_probe_bounds(void)
 {

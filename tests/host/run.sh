@@ -64,7 +64,7 @@ for source in "$atrac9_source"/*.c; do
 done
 ar rcs "$build_dir/libvita_atrac9.a" "$build_dir"/atrac9-*.o
 
-for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle net_control ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_output_layout uam_shader_cache cache_store_timing cache_shards cache_shards_native cache_file_rename_native gxm_draw gxm_ordered_draw gxm_packed_input gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_gamma gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_shader_input_capture gxm_draw_capture gxm_compiled_cache cache_store_progress cache_directory_native gxm_cache_async libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
+for test in guest_memory mp4_box mp4_input mp4_input_control mp4_session mp4_exports mp4_movie mp4_samples mp4_avc mp4_sps mp4_audio mp4_time video_frame videodec_disabled apputil_slots savedata_identity savedata_slots gxm_ring display_state vita_sha1 trophy_context trophy_archive trophy_lifecycle trophy_unlock net_errno net_p2p net_horizon_cmsg net_horizon_message net_message_native net_socket net_datagram net_exports net_lifecycle net_control ngs audio_out audio_in audiodec native_pad ctrl fios_overlay file_paths file_metadata standard_io file_io file_io_threads file_io_positioned util_io log_file module_exports missing_imports media_probe media_perf module_info process_params power_tick gxm_uniform gxm_uniform_layout gxm_uniform_staging gxm_staging_pool uam_output_layout uam_shader_cache cache_shards cache_shards_native cache_file_rename_native gxm_draw gxm_ordered_draw gxm_packed_input gxm_driver_memory gxm_render_surface gxm_viewport gxm_region_clip gxm_blend gxm_surface gxm_diagnostics gxm_depth_transfer gxm_depth_staging gxm_notification gxm_fragment_control gxm_shader_code gxm_program_registry gxm_program_ref gxm_program gxm_texture gxm_texture_layout gxm_texture_gamma gxm_texture_yuv gxm_texture_packing gxm_texture_usage gxm_texture_mips gxm_texture_bc gxm_texture_staging gxm_texture_cache gxm_shader_identity gxm_compiled_cache cache_store_progress cache_directory_native gxm_cache_async libc_exports clib_exports libm_exports sysmem sysmem_threads event_flags semaphores lwmutex mutex lwcond cond rwlock mspace kernel_time rtc load_exports load_module_info load_bind load_process load_process_run launch_mode load_module_paths load_layout load_fixed load_retry load_format load_relocate guest_tls guest_tp guest_tp_plan thread_events thread_runtime module_start_threads tls_probe; do
 extra_objects=
 test_cflags=
 if [ "$test" = mp4_session ] || [ "$test" = mp4_exports ]; then
@@ -91,14 +91,11 @@ audiodec) extra_objects="$build_dir/libvita_atrac9.a"; test_cflags="-no-pie -I$a
 uam_shader_cache) extra_objects="$build_dir/vita_sha1.o" ;;
 cache_shards) extra_objects="$build_dir/vita_sha1.o" ;;
 cache_shards_native) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c -pthread" ;;
-cache_store_timing) extra_objects="$build_dir/vita_sha1.o" ;;
 cache_file_rename_native) extra_objects="$build_dir/vita_sha1.o" ;;
 gxm_compiled_cache) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c" ;;
 cache_store_progress) extra_objects="$build_dir/vita_sha1.o $build_dir/uam_shader_cache.o -pthread" ;;
 cache_directory_native) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c -pthread" ;;
 gxm_cache_async) extra_objects="$build_dir/vita_sha1.o source/uam_shader_cache.c -pthread" ;;
-gxm_draw_capture) extra_objects="$build_dir/vita_sha1.o -pthread" ;;
-gxm_shader_input_capture) extra_objects="$build_dir/vita_sha1.o" ;;
 apputil_slots|savedata_slots) extra_objects="$build_dir/vita_sha1.o" ;;
 trophy_archive|vita_sha1) extra_objects="$build_dir/vita_sha1.o -lcrypto" ;;
 trophy_lifecycle|trophy_context|trophy_unlock)
@@ -115,18 +112,8 @@ esac
     -Itests/host/stubs -Iinclude -Iexternal/mlib -Iexternal/vita-headers/include \
     $test_cflags "tests/host/$test.c" $extra_objects "$build_dir/guest_cleanup.o" "$build_dir/savedata_mount.o" -o "$build_dir/$test" -lm -pthread
 "$build_dir/$test"
-if [ "$test" = gxm_draw_capture ]; then
-    for mode in disabled bytes collision input-collision stream-fail write-fail concurrent inputs texture-cap color-match color-nonmatch color-quota color-bad-width color-bad-pitch color-bad-format color-bad-gamma color-bad-overflow color-bad-scratch pair-success pair-collision pair-post-fail pair-quota pair-skip pair-invalid; do
-        "$build_dir/$test" "$mode"
-    done
-fi
-if [ "$test" = gxm_shader_input_capture ]; then
-    for mode in disabled bytes collision stream-fail write-fail concurrent text; do
-        "$build_dir/$test" "$mode"
-    done
-fi
 if [ "$test" = gxm_cache_async ]; then
-      for mode in create-fail start-fail close-fail wait-fail cold-finish quiet forced forced-stop uam affinity-7 affinity-15 affinity-5 affinity-2 affinity-1 affinity-empty affinity-query-fail affinity-set-fail; do
+    for mode in create-fail start-fail close-fail wait-fail cold-finish quiet forced forced-stop uam affinity-7 affinity-15 affinity-5 affinity-2 affinity-1 affinity-empty affinity-query-fail affinity-set-fail; do
         "$build_dir/$test" "$mode"
     done
 fi
@@ -163,19 +150,10 @@ for section in TestLibrary_func_table exported_libraries exported_variables; do
         awk -v name="$section" '{ for (i=1; i+6<=NF; ++i) if ($i == name && $(i+6) ~ /W/) found=1 } END { exit !found }'
 done
 
-"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Itests/host/stubs -Iinclude tests/host/host_control.c -pthread -o "$build_dir/host_control"
-"$build_dir/host_control"
-python3 tests/host/test_remote_stop.py
-python3 tests/host/test_remote_cache_status.py
-python3 tests/host/test_draw_inputs.py
-python3 tests/host/test_shader_text.py
+python3 tests/host/test_report_imports.py
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Itests/host/stubs -Iinclude tests/host/guest_stack_candidates.c -o "$build_dir/guest_stack_candidates"
 "$build_dir/guest_stack_candidates"
-"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Itests/host/stubs -Iinclude -Iexternal/vita-headers/include tests/host/lwmutex_trace.c -pthread -o "$build_dir/lwmutex_trace"
-"$build_dir/lwmutex_trace"
 
 python3 tests/host/test_gxp_cache_revision.py
 
@@ -187,22 +165,6 @@ python3 tests/host/test_gxp_cache_revision.py
     -Iinclude tests/host/byte_equal.c -o "$build_dir/byte_equal"
 "$build_dir/byte_equal"
 
-"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Iinclude tests/host/native_thread_context.c -o "$build_dir/native_thread_context"
-"$build_dir/native_thread_context"
-"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Itests/host/stubs -Iinclude tests/host/thread_probe.c source/thread_probe_request.c -pthread -o "$build_dir/thread_probe"
-"$build_dir/thread_probe"
-"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Itests/host/stubs -Iinclude tests/host/thread_probe_requests.c source/thread_probe_request.c -pthread -o "$build_dir/thread_probe_requests"
-"$build_dir/thread_probe_requests"
-python3 tests/host/test_thread_probe_request.py
-python3 tests/host/test_shader_input_decode.py
-python3 tests/host/test_draw_state_decode.py
-python3 tests/host/test_draw_color.py
-python3 tests/host/test_color_capture_lifecycle.py
-python3 tests/host/test_native_replay_config.py
-python3 tests/host/test_framebuffer_gamma_report.py
 
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Iinclude tests/host/codec_pool.c -o "$build_dir/codec_pool"

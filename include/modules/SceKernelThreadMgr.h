@@ -6,7 +6,6 @@
 #include "guest_tls.h"
 #include "load_process_params.h"
 #include "thread_events.h"
-#include "native_thread_context.h"
 
 typedef struct {
     uint32_t index;
@@ -38,7 +37,6 @@ int SceKernelThreadMgr_finish(void);
 /* Called on the current guest thread immediately before its nonreturning exit. */
 void SceKernelThreadMgr_prepare_current_exit(int status);
 VitaThreadInfo *SceKernelThreadMgr_get_thread_info(void);
-int SceKernelThreadMgr_probe_context(uint32_t uid,NativeThreadSample *out);
 /* Runs one dependency start on a fresh guest thread, joins it, and returns its
  * return/explicit-exit status. Inherits the calling guest thread's priority.
  * Once started, a failed host wait is retried: live guest mappings cannot be

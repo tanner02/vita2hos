@@ -4,7 +4,6 @@
 #include <assert.h>
 #include <deko3d.h>
 #include <elf.h>
-#include <errno.h>
 #include <inttypes.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
@@ -26,15 +25,8 @@
 #include "log.h"
 #include "module.h"
 #include "netlog.h"
-#include "host_control.h"
-#include "cache_stream_probe.h"
 #include "gxm/cache_async.h"
-#include "gxm/cache_async_probe.h"
-#include "uam_output_probe.h"
-#include "gxm/shader_math_probe.h"
 #include "netcheck_dialog.h"
-#include "thread_probe.h"
-#include "media_probe.h"
 
 #include "modules/SceCtrl.h"
 #include "modules/SceCodecEngine.h"
@@ -116,17 +108,7 @@ static void NORETURN exit_native_process(bool report)
     __builtin_unreachable();
 }
 static void NORETURN exit_retained_process(void) {exit_native_process(true);}
-static void NORETURN remote_stop_process(void) {exit_native_process(false);}
-static void focus_probe_current(void)
-{
-    VitaThreadInfo *thread=SceKernelThreadMgr_get_thread_info();
-    if(thread)thread_probe_focus((uint32_t)thread->uid);
-}
-static void stop_thread_probe(void)
-{
-    media_probe_set_focus_callback(NULL);
-    if(thread_probe_finish()!=0)remote_stop_process();
-}
+static void NORETURN exit_process_now(void) {exit_native_process(false);}
 
 static int launch(LoadProcess *process)
 {
@@ -167,9 +149,6 @@ static int launch(LoadProcess *process)
     ret = SceKernelThreadMgr_init(&process->images[0].tls, process->guest_tp_retargeted);
     if (ret != 0)
         goto done;
-    int probe_status=thread_probe_start(SceKernelThreadMgr_probe_context,remote_stop_process);
-    if(probe_status==1)media_probe_set_focus_callback(focus_probe_current);
-    if(probe_status)LOG("THREAD_CONTEXT_PROBE start=%d",probe_status);
     ret = SceDisplay_init(dk_device);
     if (ret != 0)
         goto done;
@@ -188,7 +167,6 @@ static int launch(LoadProcess *process)
     ret = SceKernelThreadMgr_main_entry_configured(guest_process_entry, sizeof(process), &process,
                                                    &process->images[0].parameters);
 
-    stop_thread_probe();
     LOG("SceKernelThreadMgr returned...");
 
     if(SceKernelThreadMgr_quiesce()!=0) {
@@ -230,7 +208,6 @@ static int launch(LoadProcess *process)
     LOG("Process finished! Returned: %d", ret);
 
 done:
-    stop_thread_probe();
     if(SceCtrl_finish()!=0) {
         LOG("PROCESS_EXIT_WITH_CTRL_SAMPLER status=0x%x launch_rollback=1 native_process_exit=1 teardown_skipped=1",ret);
         exit_retained_process();
@@ -348,48 +325,6 @@ int main(int argc, char *argv[])
     strftime(timestr, sizeof(timestr), "%c", localtime(&now));
     LOG("Starting at %s", timestr);
     LOG("HOST_NETWORK sockets_result=0x%x",sockets_result);
-    errno=0;
-    int control=SceNet_host_ready()?host_control_start(remote_stop_process):
-        (host_control_enabled()?-1:0);
-    int control_errno=errno;
-    LOG("HOST_CONTROL status=%d errno=%d",control,control<0?control_errno:0);
-    if(control<0) {
-        LOG("Requested native stop control unavailable; ending title before guest launch");
-        remote_stop_process();
-    }
-
-    int math_probe=gxm_shader_math_probe();
-    if(math_probe) {
-        if(math_probe==-2)remote_stop_process();
-        LOG("SHADER_MATH_PROBE result=%d",math_probe);
-        if(host_control_finish()<0)remote_stop_process();
-        return math_probe<0?1:0;
-    }
-    int output_probe=uam_output_probe();
-    if(output_probe) {
-        LOG("UAM_OUTPUT_PROBE result=%d",output_probe);
-        if(host_control_finish()<0)remote_stop_process();
-        return output_probe<0?1:0;
-    }
-    int async_probe=uam_cache_async_probe();
-    if(async_probe) {
-        LOG("UAM_ASYNC_PROBE result=%d",async_probe);
-        if(async_probe==-2 || host_control_finish()<0)remote_stop_process();
-        return async_probe<0?1:0;
-    }
-    async_probe=gxp_cache_async_probe();
-    if(async_probe) {
-        LOG("GXP_ASYNC_PROBE result=%d",async_probe);
-        if(async_probe==-2 || host_control_finish()<0)remote_stop_process();
-        return async_probe<0?1:0;
-    }
-    int cache_probe=cache_stream_probe();
-    if(cache_probe) {
-        LOG("CACHE_STREAM_PROBE result=%d",cache_probe);
-        if(host_control_finish()<0)remote_stop_process();
-        return cache_probe<0?1:0;
-    }
-
     bool dependencies_only=false;
     if(launch_mode_file(VITA2HOS_LAUNCH_MODE_FILE,&dependencies_only)<0)
         fatal_error("Invalid launch mode.","Use normal or dependencies-only in /vita2hos/launch-mode.txt.");
@@ -412,15 +347,12 @@ int main(int argc, char *argv[])
             load_retry_next(&previous_retry, retry_tag, program_id, &next)) {
             LOG("Restarting vita2hos for a compatible address layout: attempt %u/%u",
                 next.attempts, LOAD_LAYOUT_RETRY_LIMIT);
-            /* Successful appletRestartProgram need not return. Release the
-             * outgoing endpoint and status before its successor can start. */
-            if(host_control_finish()<0)remote_stop_process();
+            /* Successful appletRestartProgram need not return. */
             result = appletRestartProgram(&next, sizeof(next));
             LOG("Address-layout restart request returned: 0x%x", result);
             if (R_SUCCEEDED(result)) return 0;
-            /* The outgoing control service is already retired. Do not leave
-             * an unattended error dialog with no remaining stop endpoint. */
-            remote_stop_process();
+            /* The restart failed after this title committed to exiting. */
+            exit_process_now();
         }
         LOG("Fixed-address layout unavailable; restart count %u, request result 0x%x",
             load_retry_count(&previous_retry, retry_tag), result);
@@ -438,7 +370,7 @@ int main(int argc, char *argv[])
         ret = launch(&process);
         if(v2h_gxp_cache_finish()<0) {
             LOG("GXP_CACHE_ASYNC active writer retained; native process exit required");
-            remote_stop_process();
+            exit_process_now();
         }
 
         LOG("Returned from launch with result: %d", ret);
@@ -453,7 +385,6 @@ int main(int argc, char *argv[])
                     "Make sure to place it to '" VITA2HOS_EXE_FILE "'");
     }
 
-    if(host_control_finish()<0)remote_stop_process();
     return 0;
 }
 

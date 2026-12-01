@@ -94,7 +94,6 @@ def main():
         if name in ("draw_probe", "visible_cube"):
             files["DRAW-PROBE-COPYING.txt"] = (repository / "tests/hardware/surface_probe/COPYING.txt").read_bytes()
 
-    files["tools/capture-netlog.ps1"] = (repository / "tools/capture-netlog.ps1").read_bytes()
     instructions = (repository / "tests/hardware/README.md").read_text(encoding="utf-8")
     files["HARDWARE-TEST.md"] = (
         f"Runtime commit: `{args.commit}`\n\nBuild: {args.build_run}\n\n" + instructions

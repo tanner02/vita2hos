@@ -16,13 +16,7 @@
 #define uam_cache_load gxm_cache_load_owned
 #define uam_cache_store gxm_cache_store_owned
 #define uam_cache_store_progress_get gxm_cache_store_progress_get_owned
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-#define V2H_CACHE_STORE_TIMING_STORE "gxp"
-#endif
 #include "uam_shader_cache.c"
-#ifdef VITA2HOS_CACHE_STORE_TIMING
-#undef V2H_CACHE_STORE_TIMING_STORE
-#endif
 #undef uam_cache_load
 #undef uam_cache_store
 #undef uam_cache_store_progress_get
